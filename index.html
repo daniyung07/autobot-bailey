@@ -306,6 +306,17 @@
       display: none;
     }
 
+    .notice.err {
+      border-color: rgba(185, 28, 28, 0.35);
+      background: rgba(185, 28, 28, 0.1);
+      color: var(--red);
+    }
+
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
     footer {
       max-width: 960px;
       margin: 2rem auto 0;
@@ -405,10 +416,13 @@
           <p class="sub">No second screen needed. Enter your number with country code (e.g. <code>2348012345678</code>).</p>
           <div class="input-row">
             <input type="text" id="pair-phone-input" placeholder="2348012345678" aria-label="WhatsApp phone number" />
-            <button type="button" class="btn btn-blue" onclick="requestPairingCode()">Get 8-Digit Code</button>
+            <button type="button" id="btn-pair" class="btn btn-blue" onclick="requestPairingCode()">Get 8-Digit Code</button>
           </div>
+          <div id="pair-status" class="notice"></div>
+          <div id="pair-error" class="notice err"></div>
           <div id="pair-code-wrap" style="display:none;">
             <div id="pair-code" class="code-box"></div>
+            <p id="pair-meta" class="sub" style="text-align:center;margin-top:0.4rem;"></p>
             <div style="text-align:center;margin-top:0.45rem;">
               <button type="button" class="btn" onclick="copyText(document.getElementById('pair-code').textContent)">Copy 8-Digit Code</button>
             </div>
@@ -459,6 +473,7 @@
   <script>
     let isPaused = false;
     let lastQrRefresh = 0;
+    let pairInFlight = false;
 
     if (localStorage.getItem('bailey_theme') === 'dark') {
       document.body.classList.add('dark');
@@ -501,11 +516,27 @@
     }
 
     async function requestPairingCode() {
+      if (pairInFlight) return;
       const phone = (document.getElementById('pair-phone-input').value || '').trim();
       if (!phone) {
         showToast('Enter your WhatsApp phone number first');
         return;
       }
+      const btn = document.getElementById('btn-pair');
+      const stEl = document.getElementById('pair-status');
+      const errEl = document.getElementById('pair-error');
+      const pcWrap = document.getElementById('pair-code-wrap');
+      const pcEl = document.getElementById('pair-code');
+      const metaEl = document.getElementById('pair-meta');
+
+      pairInFlight = true;
+      btn.disabled = true;
+      btn.textContent = 'Requesting...';
+      errEl.style.display = 'none';
+      pcWrap.style.display = 'none';
+      stEl.textContent = 'Connecting to WhatsApp and verifying your 8-digit code...';
+      stEl.style.display = 'block';
+
       try {
         const r = await fetch('/api/pair', {
           method: 'POST',
@@ -513,14 +544,33 @@
           body: JSON.stringify({ phone }),
         });
         const d = await r.json();
-        if (!r.ok) {
-          showToast(d.error || 'Could not request code');
+        if (!r.ok || !d.ok) {
+          stEl.style.display = 'none';
+          errEl.textContent = d.error || 'WhatsApp rejected the pairing code request. Try scanning the QR code instead.';
+          errEl.style.display = 'block';
+          showToast('Pairing code rejected');
           return;
         }
-        showToast(d.message || 'Generating 8-digit code...');
-        setTimeout(refreshMonitor, 2500);
+        if (d.pairing_code) {
+          stEl.style.display = 'none';
+          pcEl.textContent = d.pairing_code;
+          metaEl.textContent = `Confirmed by WhatsApp for +${d.phone}. Enter now — don't click Get 8-Digit Code again unless it expires.`;
+          pcWrap.style.display = 'block';
+          showToast('Code confirmed: ' + d.pairing_code);
+        } else {
+          stEl.textContent = d.message || 'Waiting for WhatsApp confirmation...';
+          showToast(d.message || 'Generating 8-digit code...');
+        }
+        setTimeout(refreshMonitor, 1500);
       } catch (e) {
+        stEl.style.display = 'none';
+        errEl.textContent = 'Could not reach Project Bailey backend. Please retry in a moment.';
+        errEl.style.display = 'block';
         showToast('Backend offline');
+      } finally {
+        pairInFlight = false;
+        btn.disabled = false;
+        btn.textContent = 'Get 8-Digit Code';
       }
     }
 
@@ -574,16 +624,37 @@
         const qrEmpty = document.getElementById('qr-empty');
         const pcWrap = document.getElementById('pair-code-wrap');
         const pcEl = document.getElementById('pair-code');
+        const metaEl = document.getElementById('pair-meta');
+        const stEl = document.getElementById('pair-status');
+        const errEl = document.getElementById('pair-error');
 
         if (w.connected) {
           pairSec.style.display = 'none';
         } else {
           pairSec.style.display = 'block';
-          if (w.pairing_code) {
-            pcWrap.style.display = 'block';
-            pcEl.textContent = w.pairing_code;
-          } else {
-            pcWrap.style.display = 'none';
+          if (!pairInFlight) {
+            if (w.pairing_pending) {
+              stEl.textContent = `Connecting to WhatsApp and verifying code for +${w.pairing_phone || ''}...`;
+              stEl.style.display = 'block';
+              errEl.style.display = 'none';
+              pcWrap.style.display = 'none';
+            } else if (w.pairing_code) {
+              stEl.style.display = 'none';
+              errEl.style.display = 'none';
+              pcWrap.style.display = 'block';
+              pcEl.textContent = w.pairing_code;
+              const phoneLabel = w.pairing_phone ? ` for +${w.pairing_phone}` : '';
+              metaEl.textContent = `Confirmed by WhatsApp${phoneLabel}. Enter now — don't click Get 8-Digit Code again unless it expires.`;
+            } else if (w.pairing_error) {
+              stEl.style.display = 'none';
+              pcWrap.style.display = 'none';
+              errEl.textContent = w.pairing_error;
+              errEl.style.display = 'block';
+            } else {
+              stEl.style.display = 'none';
+              errEl.style.display = 'none';
+              pcWrap.style.display = 'none';
+            }
           }
           if (w.qr_file) {
             qrImg.style.display = 'block';

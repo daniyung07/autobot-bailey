@@ -731,9 +731,30 @@ def _start_callback_and_monitor_server(
     index_path = os.path.join(bot.project_dir, "index.html")
     auth_dir = os.path.abspath(os.getenv("BAILEYS_AUTH_DIR") or os.path.join(bot.project_dir, "baileys_auth"))
     worker_ctrl_lock = threading.Lock()
+    pairing_state = {"pending": False, "phone": "", "started_at": 0.0}
+
+    def _normalize_pair_phone(raw_phone: str) -> str:
+        digits = re.sub(r"\D", "", str(raw_phone or ""))
+        if not digits:
+            return ""
+        if digits.startswith("00") and len(digits) > 4:
+            digits = digits[2:]
+        if len(digits) == 11 and digits.startswith("0") and digits[1] in ("7", "8", "9"):
+            digits = "234" + digits[1:]
+        elif len(digits) == 10 and digits[0] in ("7", "8", "9"):
+            digits = "234" + digits
+        elif len(digits) == 14 and digits.startswith("2340"):
+            digits = "234" + digits[4:]
+        if digits.startswith("0") or len(digits) < 10 or len(digits) > 15:
+            return ""
+        return digits
 
     def _restart_worker(pair_phone: str = "", clear_auth: bool = False):
         with worker_ctrl_lock:
+            clean_phone = _normalize_pair_phone(pair_phone) if pair_phone else ""
+            pairing_state["pending"] = bool(clean_phone)
+            pairing_state["phone"] = clean_phone
+            pairing_state["started_at"] = time.time() if clean_phone else 0.0
             bot.quit()
             if clear_auth:
                 try:
@@ -744,10 +765,12 @@ def _start_callback_and_monitor_server(
                         os.remove(qr_path)
                 except Exception as exc:
                     record_activity("sys", "System", f"Auth reset warning: {exc}")
-            bot.pair_phone = re.sub(r"\D", "", str(pair_phone or ""))
+            bot.pair_phone = clean_phone
             FATAL_EVENT_FLAG["code"] = 0
             FATAL_EVENT_FLAG["reason"] = ""
             bot.start_worker()
+            # Clear pair_phone immediately so future cloud auto-restarts NEVER spam WhatsApp pairing requests
+            bot.pair_phone = ""
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -797,6 +820,23 @@ def _start_callback_and_monitor_server(
             if path_only == "/api/monitor":
                 with ACTIVITY_LOCK:
                     activity = list(RECENT_ACTIVITY)
+                worker_st = dict(bot.get_status() or {})
+                if pairing_state["pending"]:
+                    elapsed = time.time() - pairing_state["started_at"]
+                    if (
+                        worker_st.get("pairing_code")
+                        or worker_st.get("pairing_error")
+                        or worker_st.get("connected")
+                        or elapsed > 20.0
+                    ):
+                        pairing_state["pending"] = False
+                    else:
+                        worker_st["pairing_code"] = ""
+                        worker_st["pairing_error"] = ""
+                        worker_st["pairing_pending"] = True
+                        worker_st["pairing_phone"] = pairing_state["phone"]
+                else:
+                    worker_st["pairing_pending"] = False
                 return self._send_json(200, {
                     "ok": True,
                     "app": "autobot-bailey",
@@ -804,7 +844,7 @@ def _start_callback_and_monitor_server(
                     "login_required": False,
                     "api_keys_configured": bool(Config.ALL_KEYS),
                     "pause_mode": pause_mode,
-                    "worker": bot.get_status(),
+                    "worker": worker_st,
                     "pacer": pacer.get_stats(),
                     "activity": activity,
                 })
@@ -844,18 +884,40 @@ def _start_callback_and_monitor_server(
                     payload = json.loads(raw.decode("utf-8"))
                 except Exception:
                     return self._send_json(400, {"ok": False, "error": "Invalid JSON body"})
-                digits = re.sub(r"\D", "", str(payload.get("phone") or ""))
-                if len(digits) == 11 and digits.startswith("0"):
-                    digits = "234" + digits[1:]
-                if len(digits) < 10 or len(digits) > 15:
-                    return self._send_json(400, {"ok": False, "error": "Enter a valid WhatsApp phone number (e.g. 2348012345678)."})
-                record_activity("sys", "Pairing", f"Requesting 8-digit pairing code for +{digits}")
-                threading.Thread(
-                    target=_restart_worker,
-                    kwargs={"pair_phone": digits, "clear_auth": True},
-                    daemon=True,
-                ).start()
-                return self._send_json(200, {"ok": True, "phone": digits, "message": "Requesting 8-digit WhatsApp pairing code..."})
+                digits = _normalize_pair_phone(payload.get("phone") or "")
+                if not digits:
+                    return self._send_json(400, {"ok": False, "error": "Enter a valid WhatsApp phone number with country code (e.g. 2348012345678)."})
+                record_activity("sys", "Pairing", f"Requesting verified 8-digit code for +{digits}")
+                _restart_worker(pair_phone=digits, clear_auth=True)
+
+                deadline = time.time() + 12.0
+                while time.time() < deadline:
+                    time.sleep(0.35)
+                    st = bot.get_status()
+                    if st.get("connected"):
+                        pairing_state["pending"] = False
+                        return self._send_json(200, {"ok": True, "connected": True, "phone": digits, "message": "WhatsApp is already connected."})
+                    if st.get("pairing_code"):
+                        pairing_state["pending"] = False
+                        return self._send_json(200, {
+                            "ok": True,
+                            "phone": digits,
+                            "pairing_code": st["pairing_code"],
+                            "message": f"WhatsApp confirmed 8-digit code for +{digits}. Enter it now.",
+                        })
+                    if st.get("pairing_error"):
+                        pairing_state["pending"] = False
+                        return self._send_json(400, {
+                            "ok": False,
+                            "phone": digits,
+                            "error": st["pairing_error"],
+                        })
+                return self._send_json(200, {
+                    "ok": True,
+                    "pending": True,
+                    "phone": digits,
+                    "message": f"Waiting for WhatsApp to confirm 8-digit code for +{digits}...",
+                })
             if path_only == "/api/reset-session":
                 record_activity("sys", "System", "Resetting WhatsApp session & generating fresh QR")
                 threading.Thread(
@@ -888,10 +950,21 @@ def _start_callback_and_monitor_server(
                 ev_type = data.get("type", "")
                 if ev_type == "online":
                     phone = data.get("phone") or data.get("user_jid")
+                    pairing_state["pending"] = False
                     print(f"🟢 [Baileys] Socket online ({phone})")
                     record_activity("sys", "Baileys", f"Online as {phone}")
+                elif ev_type == "pairing_code":
+                    pairing_state["pending"] = False
+                    record_activity("sys", "Pairing", f"WhatsApp confirmed code {data.get('code')} for +{data.get('phone')}")
+                elif ev_type == "pairing_error":
+                    pairing_state["pending"] = False
+                    record_activity("sys", "Pairing", f"Rejected: {data.get('error')}")
+                elif ev_type == "pairing_accepted":
+                    pairing_state["pending"] = False
+                    record_activity("sys", "Pairing", "Pairing accepted on phone! Finalizing encrypted session...")
                 elif ev_type in ("logged_out", "fatal_disconnect"):
                     msg = data.get("message") or ev_type
+                    pairing_state["pending"] = False
                     FATAL_EVENT_FLAG["code"] = 42
                     FATAL_EVENT_FLAG["reason"] = msg
                     record_activity("sys", "Baileys", f"Fatal event: {msg}")
