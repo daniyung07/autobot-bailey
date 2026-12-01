@@ -1,6 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
+  "buildCommand": "mkdir -p .vercel_public && cp index.html .vercel_public/index.html",
+  "outputDirectory": ".vercel_public",
   "rewrites": [
     { "source": "/health", "destination": "https://autobot-web-production-215cee2a.up.railway.app/health" },
     { "source": "/qr.png", "destination": "https://autobot-web-production-215cee2a.up.railway.app/qr.png" },
