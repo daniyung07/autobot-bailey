@@ -1,0 +1,1051 @@
+"""
+main_baileys.py
+Event-driven Project Bailey runner for autobot-bailey (Udo Bot).
+Features:
+- Real-time Baileys WebSocket push + per-chat burst aggregation & live typing wait
+- Shared HumanPacer (cold/active notice delays, reading delays, mid-thought pauses, rate guard)
+- Filtered 48-hour silent history backfill (/history-sync)
+- Built-in lightweight Local Live Monitor (http://127.0.0.1:8766) with live QR, feed & Pause/Resume
+- Automatic port fallback + clean exit code 42 on fatal logout/protocol failure for run_udo.py failover
+"""
+
+import argparse
+import html
+import json
+import os
+import random
+import re
+import secrets
+import shutil
+import socket
+import sys
+import threading
+import time
+import traceback
+from collections import deque
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+try:
+    import winsound
+except ImportError:
+    winsound = None
+
+try:
+    import keyboard
+except ImportError:
+    keyboard = None
+
+from PIL import Image
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
+except Exception:
+    pass
+
+from config import Config
+from baileys_bot import BaileysBot, append_contact_vcf
+from human_pacer import HumanPacer
+from brain import AIBrain
+import dm_logic
+import group_logic
+from alarm_system import trigger_custom_alarm, check_for_alarms, start_schedule_checker
+from database import UdoDB
+from admin_notifier import AdminNotifier
+
+pause_mode = None  # None, 'keyboard', 'admin', or 'monitor'
+GLOBAL_MESSAGE_CACHE = {}
+RECENT_ACTIVITY = deque(maxlen=50)
+ACTIVITY_LOCK = threading.Lock()
+FATAL_EVENT_FLAG = {"code": 0, "reason": ""}
+db = UdoDB()
+
+
+def record_activity(direction: str, contact: str, text: str):
+    with ACTIVITY_LOCK:
+        RECENT_ACTIVITY.appendleft({
+            "time": datetime.now().strftime("%H:%M:%S"),
+            "dir": direction,
+            "contact": str(contact or "System")[:40],
+            "text": str(text or "")[:240],
+        })
+
+
+def set_pause(state: str, method: str = "keyboard"):
+    global pause_mode
+    if state == "pause" and pause_mode != method:
+        pause_mode = method
+        print(f"\n⏸️ PAUSED! ({method.upper()} Method) - Udo is sleeping.")
+        record_activity("sys", "System", f"Paused ({method})")
+        if winsound:
+            try:
+                winsound.Beep(500, 200)
+            except Exception:
+                pass
+    elif state == "resume" and (pause_mode == method or method == "monitor"):
+        pause_mode = None
+        print(f"\n▶️ RESUMED! ({method.upper()} Method) - Udo is back to work.")
+        record_activity("sys", "System", f"Resumed ({method})")
+        if winsound:
+            try:
+                winsound.Beep(1000, 200)
+            except Exception:
+                pass
+
+
+def _find_free_port(preferred: int) -> int:
+    for port in (preferred, 0):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", port))
+                return s.getsockname()[1]
+        except OSError:
+            continue
+    return preferred
+
+
+def clean_name(n: str) -> str:
+    return "".join(e for e in str(n or "") if e.isalnum()).lower()
+
+
+def extract_schedule_events(brain: AIBrain, m: dict):
+    text_lower = m.get("text", "").lower()
+    sender_lower = m.get("sender", "").lower()
+    is_vip = any(v.lower() in sender_lower for v in Config.VIP_PEOPLE)
+
+    if is_vip and any(k in text_lower for k in Config.EVENT_KEYWORDS):
+        event = brain.extract_event_data(m["text"], m["sender"])
+        if event:
+            t_val = str(event.get("time")).upper()
+            if t_val == "ASK":
+                print(f"   ⚠️ Event detected ({event.get('event')}) but TIME missing.")
+                m["text"] += " [SYSTEM: The user mentioned an event but didn't specify the TIME. Ask them 'What time?' or 'When?']"
+                return None
+            elif t_val == "PASSED":
+                print(f"   ⚠️ Past Event detected ({event.get('event')}).")
+                m["text"] += f" [SYSTEM: The user is talking about '{event.get('event')}' which has already happened. Do NOT say it's late. Discuss the outcome/score or ask how it went.]"
+                return None
+            else:
+                brain.schedule.add_event(
+                    event["event"], event["course"], event["date"], event["time"], event["note"]
+                )
+                print(f"   ✅ Event Saved: {event['event']}")
+                return event["event"]
+    return None
+
+
+def _is_target_group(group_name: str) -> bool:
+    g_clean = clean_name(group_name)
+    for tg in getattr(Config, "TARGET_GROUPS", []):
+        t_clean = clean_name(tg)
+        if t_clean and (t_clean == g_clean or t_clean in g_clean or g_clean in t_clean):
+            return True
+    return False
+
+
+def _resolve_friendly_identity(brain: AIBrain, raw_name: str, phone: str) -> str:
+    admin_phone = re.sub(r"\D", "", str(getattr(Config, "ADMIN_PHONE", "") or ""))
+    incoming_digits = re.sub(r"\D", "", str(phone or ""))
+    if admin_phone and incoming_digits and incoming_digits[-10:] == admin_phone[-10:]:
+        return Config.ADMINS[0] if Config.ADMINS else "Nexus-prime"
+
+    for probe in (phone, raw_name):
+        if not probe:
+            continue
+        try:
+            resolved, known = brain.data.contacts.resolve_name(probe)
+            if known and resolved and resolved.lower() not in ("unknown", "nan"):
+                return resolved
+        except Exception:
+            pass
+    return raw_name or phone or "Unknown"
+
+
+def _load_pil_image(image_path: str):
+    if not image_path or not os.path.exists(image_path):
+        return None
+    try:
+        img = Image.open(image_path)
+        img.load()
+        return img
+    except Exception as e:
+        print(f"   ⚠️ Failed loading image {image_path}: {e}")
+        return None
+
+
+class UdoBaileysProcessor:
+    """Collects per-chat bursts, waits while user types, applies HumanPacer, and runs Udo's pipeline."""
+
+    def __init__(self, bot: BaileysBot, brain: AIBrain, pacer: HumanPacer):
+        self.bot = bot
+        self.brain = brain
+        self.pacer = pacer
+        self._lock = threading.Lock()
+        self._process_lock = threading.Lock()
+        self._buffers = {}
+        self._timers = {}
+        self._typing_waits = {}
+        self.dm_burst_window = float(getattr(Config, "BAILEYS_DM_BURST_WAIT", 2.2))
+        self.group_burst_window = float(getattr(Config, "BAILEYS_GROUP_BURST_WAIT", 1.2))
+        self.max_typing_wait = 8.0
+
+    def handle_history_sync(self, items: list):
+        """Silently backfills recent pre-boot messages without triggering any replies."""
+        if not items:
+            return
+        by_chat = {}
+        for it in items:
+            contact = _resolve_friendly_identity(
+                self.brain, it.get("contact") or "", it.get("sender_phone") or ""
+            ) if not str(it.get("chat_jid", "")).endswith("@g.us") else (it.get("contact") or it.get("chat_jid"))
+            sender = "Me" if it.get("sender") == "Me" else _resolve_friendly_identity(
+                self.brain, it.get("sender") or "", it.get("sender_phone") or ""
+            )
+            ts_str = datetime.fromtimestamp(it.get("timestamp_epoch") or time.time()).strftime("[%d/%m/%y %H:%M]")
+            text = str(it.get("text") or "").strip()
+            if not contact or not text:
+                continue
+            by_chat.setdefault(contact, []).append({"sender": sender, "text": text, "timestamp": ts_str})
+            if sender != "Me":
+                db.mark_message_processed(sender, ts_str, text)
+
+        for contact, entries in by_chat.items():
+            try:
+                self.brain.history.backfill_history(contact, entries)
+            except Exception:
+                pass
+        print(f"   📚 [History Sync] Silently backfilled {len(items)} recent messages across {len(by_chat)} chats.")
+        record_activity("sys", "History Sync", f"Backfilled {len(items)} recent msgs ({len(by_chat)} chats)")
+
+    def enqueue_inbound(self, ev: dict):
+        chat_jid = ev.get("chat_jid") or ""
+        if not chat_jid:
+            return
+        is_group = bool(ev.get("is_group"))
+        wait_sec = self.group_burst_window if is_group else self.dm_burst_window
+
+        with self._lock:
+            self._buffers.setdefault(chat_jid, []).append(ev)
+            old_timer = self._timers.get(chat_jid)
+            if old_timer:
+                old_timer.cancel()
+            t = threading.Timer(wait_sec, self._flush_chat, args=(chat_jid,))
+            t.daemon = True
+            self._timers[chat_jid] = t
+            t.start()
+
+    def _flush_chat(self, chat_jid: str):
+        with self._lock:
+            events = self._buffers.get(chat_jid, [])
+            if not events:
+                return
+            is_group = bool(events[0].get("is_group"))
+
+        if not is_group and self.bot.is_contact_typing(chat_jid):
+            now = time.time()
+            first_wait = self._typing_waits.get(chat_jid, now)
+            self._typing_waits[chat_jid] = first_wait
+            if now - first_wait < self.max_typing_wait:
+                print(f"   ✍️ [Baileys] Contact is still typing in {chat_jid}, waiting briefly...")
+                with self._lock:
+                    t = threading.Timer(1.5, self._flush_chat, args=(chat_jid,))
+                    t.daemon = True
+                    self._timers[chat_jid] = t
+                    t.start()
+                return
+
+        with self._lock:
+            events = self._buffers.pop(chat_jid, [])
+            self._timers.pop(chat_jid, None)
+            self._typing_waits.pop(chat_jid, None)
+
+        if not events:
+            return
+
+        with self._process_lock:
+            try:
+                self._process_batch(chat_jid, events)
+            except Exception as err:
+                print(f"   ⚠️ [Baileys] Batch processing error: {err}")
+                traceback.print_exc()
+
+    def _process_batch(self, chat_jid: str, events: list):
+        if pause_mode in ("keyboard", "monitor"):
+            return
+
+        first = events[0]
+        is_group = bool(first.get("is_group"))
+        is_restricted = bool(first.get("is_restricted_group"))
+        resolved_chat_jid = first.get("resolved_chat_jid") or chat_jid
+
+        if is_group:
+            contact = first.get("contact") or chat_jid
+        else:
+            contact = _resolve_friendly_identity(
+                self.brain, first.get("contact") or first.get("push_name") or "", first.get("sender_phone") or ""
+            )
+
+        self.bot.remember_chat(contact, resolved_chat_jid)
+
+        stick_target = getattr(Config, "DEBUG_STICK_TO_CHAT", None)
+        if stick_target and stick_target.lower() not in contact.lower():
+            return
+
+        if contact not in GLOBAL_MESSAGE_CACHE:
+            GLOBAL_MESSAGE_CACHE[contact] = set()
+
+        msgs_to_process = []
+        history_entries = []
+        msg_ids = []
+
+        for ev in events:
+            sender_name = (
+                _resolve_friendly_identity(self.brain, ev.get("sender") or ev.get("push_name") or "", ev.get("sender_phone") or "")
+                if is_group
+                else contact
+            )
+            msg_id = str(ev.get("msg_id") or "")
+            text = str(ev.get("text") or "").strip()
+            ts_epoch = ev.get("timestamp_epoch") or time.time()
+            ts_str = datetime.fromtimestamp(ts_epoch).strftime("[%d/%m/%y %H:%M]")
+            quote_text = ev.get("quote_text") or None
+            is_reply_to_me = bool(ev.get("is_reply_to_me"))
+            mentioned_bot = bool(ev.get("mentioned_bot"))
+
+            if is_group and mentioned_bot and Config.MY_NICKNAMES:
+                primary_nick = Config.MY_NICKNAMES[0]
+                if primary_nick.lower() not in text.lower():
+                    text = f"@{primary_nick} {text}".strip()
+
+            msg_hash = (msg_id, sender_name, text[:50]) if msg_id else (sender_name, ts_str, text[:50])
+            if msg_hash in GLOBAL_MESSAGE_CACHE[contact]:
+                continue
+            if db.is_message_processed(sender_name, ts_str, text):
+                GLOBAL_MESSAGE_CACHE[contact].add(msg_hash)
+                continue
+
+            GLOBAL_MESSAGE_CACHE[contact].add(msg_hash)
+            db.mark_message_processed(sender_name, ts_str, text)
+
+            img_path = ev.get("image_path") or ""
+            img_obj = _load_pil_image(img_path) if img_path else None
+            doc_path = ev.get("document_path") or None
+            aud_path = ev.get("audio_path") or None
+
+            item = {
+                "id": msg_id,
+                "sender": sender_name,
+                "timestamp": ts_str,
+                "text": text,
+                "quote": quote_text,
+                "is_reply_to_me": is_reply_to_me or mentioned_bot,
+                "image_path": img_path,
+                "image_data": img_obj,
+                "document_path": doc_path,
+                "audio_path": aud_path,
+                "element": msg_id,
+            }
+            msgs_to_process.append(item)
+            if msg_id:
+                msg_ids.append(msg_id)
+            history_entries.append({
+                "sender": sender_name,
+                "text": text,
+                "quote": quote_text,
+                "timestamp": ts_str,
+            })
+            record_activity("in", f"{contact}" + (f" / {sender_name}" if is_group else ""), text)
+
+        if not msgs_to_process:
+            return
+
+        self.brain.history.backfill_history(contact, history_entries)
+
+        latest = msgs_to_process[-1]
+        self.bot.set_active_chat(
+            chat_jid=resolved_chat_jid,
+            contact_name=contact,
+            msg_id=latest.get("id", ""),
+            image_path=latest.get("image_path", ""),
+            is_restricted=is_restricted,
+        )
+
+        if not pause_mode:
+            print(f"\n🔔 [Baileys] {contact} {'(Group)' if is_group else '(DM)'} ({len(msgs_to_process)} msg)")
+
+        if is_group and is_restricted:
+            is_academic_group = any(k in contact.lower() for k in ("mct", "faculty", "engineering", "300lvl", "200lvl", "department"))
+            if is_academic_group:
+                for m in msgs_to_process:
+                    txt = m.get("text", "").replace("[Image Attached]", "").strip()
+                    if txt and any(k in txt.lower() for k in Config.EVENT_KEYWORDS):
+                        AdminNotifier.queue_notification(
+                            f"📢 *Academic Alert ({contact})*\nFrom: {m['sender']}\n\"{txt[:200]}\""
+                        )
+            print(f"   🚫 Group '{contact}' is announcement-only. Logged without replying.")
+            AdminNotifier.process_notifications(self.bot)
+            return
+
+        # Burst aggregation (distinct chats run independently; same-chat DM bursts merge cleanly)
+        if not is_group and len(msgs_to_process) > 1:
+            first_msg = msgs_to_process[0].copy()
+            first_msg["burst_count"] = len(msgs_to_process)
+            combined_texts = []
+            for m in msgs_to_process:
+                t = m.get("text", "").strip()
+                if t:
+                    combined_texts.append(t)
+                if m.get("image_data"):
+                    first_msg["image_data"] = m["image_data"]
+                    first_msg["image_path"] = m["image_path"]
+                if m.get("document_path"):
+                    first_msg["document_path"] = m["document_path"]
+                if m.get("audio_path"):
+                    first_msg["audio_path"] = m["audio_path"]
+                if m.get("id"):
+                    first_msg["id"] = m["id"]
+                    first_msg["element"] = m["id"]
+            first_msg["text"] = "\n".join(combined_texts)
+            msgs_to_process = [first_msg]
+            print(f"   📦 Collapsed {first_msg['burst_count']} DM messages into 1 unified prompt.")
+        elif is_group and len(msgs_to_process) > 1:
+            target_m = None
+            for m in msgs_to_process:
+                if m.get("is_reply_to_me") or any(n.lower() in m.get("text", "").lower() for n in Config.MY_NICKNAMES):
+                    target_m = m
+                    break
+            msgs_to_process = [target_m or msgs_to_process[-1]]
+
+        # --- HUMAN-PACED NOTICE & READING DELAYS (SKIP BLUE TICKS ON VIP MANUAL HOLD) ---
+        is_admin_dm = (not is_group) and any(a.lower() in contact.lower() for a in Config.ADMINS)
+        is_vip_hold = (not is_group) and any(v.lower() in contact.lower() for v in getattr(Config, "DM_VIPS", []))
+        if not is_vip_hold and pause_mode != "admin":
+            n_delay = self.pacer.notice_delay(resolved_chat_jid, is_admin=is_admin_dm)
+            r_delay = self.pacer.reading_delay(msgs_to_process[0].get("text", ""), is_admin=is_admin_dm)
+            print(f"   ⏱️  [HumanPacer] Notice {n_delay:.1f}s -> Blue ticks -> Read {r_delay:.1f}s")
+            time.sleep(n_delay)
+            self.bot.mark_read(msg_ids, jid=chat_jid)
+            time.sleep(r_delay)
+        self.pacer.record_inbound(resolved_chat_jid)
+
+        # --- ADMIN OVERRIDE COMMANDS (DM ONLY) ---
+        if not is_group:
+            for m in msgs_to_process:
+                is_admin_sender = any(admin.lower() in m["sender"].lower() for admin in Config.ADMINS)
+                if not is_admin_sender:
+                    continue
+                msg_text_lower = m["text"].lower()
+                if "udo stop running" in msg_text_lower:
+                    set_pause("pause", "admin")
+                    self.bot.send_msg("I don sleep.", reply_to_id=m["id"], is_group=False)
+                    return
+                elif "udo start running" in msg_text_lower:
+                    set_pause("resume", "admin")
+                    self.bot.send_msg("I don wake.", reply_to_id=m["id"], is_group=False)
+                    return
+                elif msg_text_lower.startswith(("send ", "explain ", "tell ", "message ")):
+                    print(f"   👑 Admin Send Command Detected: {m['text']}")
+                    targets, msg_to_send, sch_time = self.brain.parse_admin_command(m["text"])
+                    if targets and msg_to_send:
+                        for tgt in targets:
+                            db.add_scheduled_message(tgt, msg_to_send, sch_time or 0)
+                        target_names_str = ", ".join(targets)
+                        if sch_time:
+                            time_fmt = datetime.fromtimestamp(sch_time).strftime("%I:%M %p")
+                            self.bot.send_msg(
+                                f"✅ Scheduled to send to {target_names_str} at {time_fmt}.",
+                                reply_to_id=m["id"],
+                                is_group=False,
+                            )
+                        else:
+                            self.bot.send_msg(
+                                f"✅ Queued to send immediately to {target_names_str}.",
+                                reply_to_id=m["id"],
+                                is_group=False,
+                            )
+                    else:
+                        self.bot.send_msg(
+                            "❌ Failed to parse send command. Format: send [msg] to [name1, name2] by [time]",
+                            reply_to_id=m["id"],
+                            is_group=False,
+                        )
+                    return
+                elif msg_text_lower.startswith(("save contact ", "add contact ", "update contact ", "save number ")):
+                    from bot_utils import resolve_contact_name
+                    cmd_text = m["text"]
+                    phone_match = re.search(
+                        r"(\+?234\s?[789][01]\d[\d\s-]{7,10}|0[789][01]\d[\d\s-]{7,9}|\+?\d[\d\s-]{9,15})",
+                        cmd_text,
+                    )
+                    if phone_match:
+                        phone_val = re.sub(r"[\s-]", "", phone_match.group(1))
+                        name_cand = re.sub(
+                            r"^(?:save\s+contact|add\s+contact|update\s+contact|save\s+number)\s+",
+                            "",
+                            cmd_text,
+                            flags=re.IGNORECASE,
+                        )
+                        name_cand = (
+                            name_cand.replace(phone_match.group(0), "")
+                            .replace("for ", "")
+                            .replace("as ", "")
+                            .replace("to ", "")
+                            .strip(" :,-")
+                        )
+                        resolved_name = resolve_contact_name(name_cand) if name_cand else "Contact"
+                        self.brain.data.contacts.save_new_identity(phone_val, resolved_name)
+                        append_contact_vcf(self.bot.project_dir, resolved_name, phone_val)
+                        self.bot.send_msg(
+                            f"✅ Saved contact *{resolved_name}* (`{phone_val}`) & exported to `new_contacts.vcf`.",
+                            reply_to_id=m["id"],
+                            is_group=False,
+                        )
+                    else:
+                        self.bot.send_msg(
+                            "❌ Please provide name and phone number (e.g. save contact Lovely Mum 08012345678)",
+                            reply_to_id=m["id"],
+                            is_group=False,
+                        )
+                    return
+
+        # --- SOFT SLEEP (ADMIN PAUSE) ---
+        if pause_mode == "admin":
+            print(f"   💤 Bot is sleeping. Filtering {len(msgs_to_process)} messages for Admin...")
+            for m in msgs_to_process:
+                scheduled_event = extract_schedule_events(self.brain, m)
+                if scheduled_event:
+                    AdminNotifier.queue_notification(
+                        f"📅 *Schedule Alert (Sleeping):*\n{scheduled_event}\nFrom: {m['sender']}"
+                    )
+                is_admin_sender = any(admin.lower() in m["sender"].lower() for admin in Config.ADMINS)
+                if not is_admin_sender:
+                    is_direct_mention = m.get("is_reply_to_me", False) or any(
+                        nick.lower() in m["text"].lower() for nick in Config.MY_NICKNAMES
+                    )
+                    if not is_group or is_direct_mention:
+                        ctx_label = f"Group: {contact}" if is_group else "DM"
+                        AdminNotifier.queue_notification(
+                            f"💤 *Missed Msg ({ctx_label}):*\nFrom: {m['sender']}\nMsg: {m['text'][:150]}"
+                        )
+            AdminNotifier.process_notifications(self.bot)
+            return
+
+        # --- PROCESS VIA dm_logic / group_logic ---
+        is_target_grp = _is_target_group(contact) if is_group else False
+        for m in msgs_to_process:
+            scheduled_event = extract_schedule_events(self.brain, m)
+            if scheduled_event:
+                trigger_custom_alarm(self.bot, f"📅 Event: {scheduled_event}\nFrom: {m['sender']}")
+                AdminNotifier.queue_notification(
+                    f"📅 *New Event Scheduled:*\n{scheduled_event}\nAdded by: {m['sender']}"
+                )
+
+            quote_info = f" [Replying to: {m['quote'][:30]}...]" if m.get("quote") else ""
+            print(f"   💬 {m['sender']}{quote_info}: {m['text']}")
+
+            reply = None
+            if is_group:
+                reply = group_logic.handle_group(
+                    self.bot,
+                    self.brain,
+                    contact,
+                    m["sender"],
+                    m["text"],
+                    m.get("image_data"),
+                    quote_element=m["id"],
+                    quote_text=m.get("quote"),
+                    is_quote_reply_to_me=m.get("is_reply_to_me", False),
+                    is_target_group=is_target_grp,
+                    document_path=m.get("document_path"),
+                    audio_path=m.get("audio_path"),
+                    quote_id=m["id"],
+                )
+                if reply is None:
+                    print("        (Silent - No Trigger)")
+                    is_admin_sender = any(admin.lower() in m["sender"].lower() for admin in Config.ADMINS)
+                    is_name_mentioned = any(nick.lower() in m.get("text", "").lower() for nick in Config.MY_NICKNAMES)
+                    if not is_admin_sender and (m.get("is_reply_to_me") or is_name_mentioned):
+                        AdminNotifier.queue_notification(
+                            f"📢 *Mentioned in '{contact}' by {m['sender']}*:\n\"{m['text'][:140]}\""
+                        )
+            else:
+                is_question = any(
+                    q in m.get("text", "").lower()
+                    for q in ("?", "wetin", "how", "why", "who", "where", "when", "what", "describe", "tell me")
+                )
+                should_quote = (
+                    (m.get("burst_count", 1) > 1)
+                    or bool(m.get("image_data") or m.get("document_path") or m.get("audio_path"))
+                    or is_question
+                    or (random.random() < 0.50)
+                )
+                reply = dm_logic.handle_dm(
+                    self.bot,
+                    self.brain,
+                    contact,
+                    m["sender"],
+                    m["text"],
+                    m.get("image_data"),
+                    quote_element=m["id"],
+                    document_path=m.get("document_path"),
+                    audio_path=m.get("audio_path"),
+                    quote_id=m["id"],
+                    quote_text=m.get("quote"),
+                    should_quote=should_quote,
+                )
+
+            if reply and not str(reply).startswith(("[", "VOICENOTE::", "VIDEO::", "VIEWONCE::")):
+                self.brain.history.backfill_history(
+                    contact,
+                    [{"sender": "Me", "text": str(reply), "timestamp": datetime.now().strftime("[%d/%m/%y %H:%M]")}],
+                )
+
+            check_for_alarms(reply, m["sender"], m["text"], self.bot)
+
+        if pause_mode not in ("keyboard", "monitor"):
+            AdminNotifier.process_notifications(self.bot)
+
+        self.bot.close_chat()
+
+
+MONITOR_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Project Bailey — Udo Live Monitor</title>
+<style>
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,sans-serif; background:#0b1117; color:#e6edf3; }
+  .wrap { max-width:900px; margin:24px auto; padding:0 16px; }
+  .top { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; border-bottom:1px solid #21262d; padding-bottom:14px; }
+  .badge { display:inline-block; padding:4px 10px; border-radius:999px; font-size:12px; font-weight:700; background:#1f6feb; color:#fff; }
+  .badge.ok { background:#1a7f37; }
+  .badge.warn { background:#1f6feb; }
+  .badge.err { background:#b91c1c; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; margin:16px 0; }
+  .card { background:#161b22; border:1px solid #30363d; border-radius:10px; padding:14px; }
+  .label { font-size:11px; text-transform:uppercase; color:#8b949e; letter-spacing:.05em; }
+  .val { font-size:18px; font-weight:700; margin-top:4px; }
+  button { cursor:pointer; border:0; border-radius:8px; padding:9px 14px; font-weight:600; background:#1a7f37; color:#fff; }
+  button.sec { background:#1f6feb; }
+  .qr-box { text-align:center; margin:16px 0; }
+  .qr-box img { max-width:260px; border-radius:12px; background:#fff; padding:10px; }
+  .code { font-size:28px; font-weight:800; letter-spacing:4px; color:#3fb950; margin:8px 0; }
+  .feed { background:#161b22; border:1px solid #30363d; border-radius:10px; padding:12px; max-height:420px; overflow-y:auto; }
+  .row { padding:8px 6px; border-bottom:1px solid #21262d; font-size:13px; display:flex; gap:10px; }
+  .row:last-child { border-bottom:0; }
+  .tag { font-weight:700; min-width:34px; }
+  .tag.in { color:#58a6ff; }
+  .tag.out { color:#3fb950; }
+  .tag.sys { color:#8b949e; }
+  .tm { color:#8b949e; font-family:monospace; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div>
+      <h2 style="margin:0">Project Bailey — Udo Live Monitor</h2>
+      <div style="font-size:12px;color:#8b949e;margin-top:4px">Baileys Primary Engine • Human Pacer Active • Zero Chrome RAM</div>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center">
+      <span id="status-badge" class="badge">STARTING</span>
+      <button id="btn-toggle" onclick="togglePause()">Pause Bot</button>
+    </div>
+  </div>
+  <div class="grid">
+    <div class="card"><div class="label">WhatsApp Line</div><div class="val" id="phone">—</div></div>
+    <div class="card"><div class="label">Replies (10m)</div><div class="val" id="rate">0 / 18</div></div>
+    <div class="card"><div class="label">Known Contacts / Groups</div><div class="val" id="dir">0 / 0</div></div>
+    <div class="card"><div class="label">Bot State</div><div class="val" id="pause-state">Active</div></div>
+  </div>
+  <div id="qr-panel" class="card qr-box" style="display:none">
+    <div class="label">Link WhatsApp Device</div>
+    <div id="pair-code" class="code" style="display:none"></div>
+    <img id="qr-img" src="" alt="WhatsApp QR" style="display:none">
+    <div style="font-size:12px;color:#8b949e;margin-top:8px">Open WhatsApp &rarr; Linked Devices &rarr; Link a Device</div>
+  </div>
+  <h3 style="margin:16px 0 8px;font-size:14px;color:#8b949e">Live Activity Feed</h3>
+  <div id="feed" class="feed"><div style="color:#8b949e;font-size:13px">Waiting for messages...</div></div>
+</div>
+<script>
+let isPaused = false;
+async function togglePause() {
+  await fetch(isPaused ? '/api/resume' : '/api/pause', { method: 'POST' });
+  refresh();
+}
+function esc(s){return String(s||'').replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));}
+async function refresh() {
+  try {
+    const r = await fetch('/api/monitor');
+    const d = await r.json();
+    const st = d.worker?.status || 'OFFLINE';
+    const b = document.getElementById('status-badge');
+    b.textContent = st;
+    b.className = 'badge ' + (d.worker?.connected ? 'ok' : (st === 'NEEDS_QR' ? 'warn' : 'err'));
+    document.getElementById('phone').textContent = d.worker?.phone || 'Not linked';
+    document.getElementById('rate').textContent = `${d.pacer.replies_last_10m} / ${d.pacer.max_replies_10m}`;
+    document.getElementById('dir').textContent = `${d.worker?.contacts_count || 0} / ${d.worker?.groups_count || 0}`;
+    isPaused = Boolean(d.pause_mode);
+    document.getElementById('pause-state').textContent = isPaused ? `Paused (${d.pause_mode})` : (d.pacer.quiet_hours_active ? 'Quiet Hours' : 'Active');
+    const btn = document.getElementById('btn-toggle');
+    btn.textContent = isPaused ? 'Resume Bot' : 'Pause Bot';
+    btn.className = isPaused ? 'sec' : '';
+    const qp = document.getElementById('qr-panel');
+    const qi = document.getElementById('qr-img');
+    const pc = document.getElementById('pair-code');
+    if (st === 'NEEDS_QR' && (d.worker?.qr_file || d.worker?.pairing_code)) {
+      qp.style.display = 'block';
+      if (d.worker.pairing_code) { pc.style.display = 'block'; pc.textContent = d.worker.pairing_code; }
+      else { pc.style.display = 'none'; }
+      if (d.worker.qr_file) { qi.style.display = 'inline-block'; qi.src = '/qr.png?t=' + Date.now(); }
+      else { qi.style.display = 'none'; }
+    } else {
+      qp.style.display = 'none';
+    }
+    const feed = document.getElementById('feed');
+    if (d.activity && d.activity.length) {
+      feed.innerHTML = d.activity.map(a =>
+        `<div class="row"><span class="tm">${esc(a.time)}</span><span class="tag ${esc(a.dir)}">${esc(a.dir.toUpperCase())}</span><div><strong>${esc(a.contact)}</strong>: ${esc(a.text)}</div></div>`
+      ).join('');
+    }
+  } catch(e) {}
+}
+refresh();
+setInterval(refresh, 2500);
+</script>
+</body>
+</html>
+"""
+
+
+def _start_callback_and_monitor_server(
+    port: int,
+    secret: str,
+    processor: UdoBaileysProcessor,
+    bot: BaileysBot,
+    pacer: HumanPacer,
+    bind_host: str = "127.0.0.1",
+) -> ThreadingHTTPServer:
+    qr_path = os.path.join(bot.project_dir, "whatsapp_qr.png")
+    index_path = os.path.join(bot.project_dir, "index.html")
+    auth_dir = os.path.abspath(os.getenv("BAILEYS_AUTH_DIR") or os.path.join(bot.project_dir, "baileys_auth"))
+    worker_ctrl_lock = threading.Lock()
+
+    def _restart_worker(pair_phone: str = "", clear_auth: bool = False):
+        with worker_ctrl_lock:
+            bot.quit()
+            if clear_auth:
+                try:
+                    if os.path.isdir(auth_dir):
+                        shutil.rmtree(auth_dir, ignore_errors=True)
+                    os.makedirs(auth_dir, exist_ok=True)
+                    if os.path.exists(qr_path):
+                        os.remove(qr_path)
+                except Exception as exc:
+                    record_activity("sys", "System", f"Auth reset warning: {exc}")
+            bot.pair_phone = re.sub(r"\D", "", str(pair_phone or ""))
+            FATAL_EVENT_FLAG["code"] = 0
+            FATAL_EVENT_FLAG["reason"] = ""
+            bot.start_worker()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def _send_json(self, code: int, obj: dict):
+            body = json.dumps(obj).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def do_HEAD(self):
+            self.do_GET()
+
+        def do_GET(self):
+            path_only = (self.path or "/").split("?")[0]
+            if path_only in ("/", "/index.html"):
+                if os.path.exists(index_path):
+                    body = open(index_path, "rb").read()
+                else:
+                    body = MONITOR_HTML.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+                return
+
+            if path_only == "/health":
+                st = bot.get_status()
+                return self._send_json(200, {
+                    "ok": True,
+                    "app": "autobot-bailey",
+                    "engine": "baileys",
+                    "login_required": False,
+                    "api_keys_configured": bool(Config.ALL_KEYS),
+                    "worker_status": st.get("status", "STARTING"),
+                    "connected": bool(st.get("connected")),
+                })
+
+            if path_only == "/api/monitor":
+                with ACTIVITY_LOCK:
+                    activity = list(RECENT_ACTIVITY)
+                return self._send_json(200, {
+                    "ok": True,
+                    "app": "autobot-bailey",
+                    "engine": "baileys",
+                    "login_required": False,
+                    "api_keys_configured": bool(Config.ALL_KEYS),
+                    "pause_mode": pause_mode,
+                    "worker": bot.get_status(),
+                    "pacer": pacer.get_stats(),
+                    "activity": activity,
+                })
+
+            if path_only == "/qr.png":
+                if os.path.exists(qr_path):
+                    data = open(qr_path, "rb").read()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    if self.command != "HEAD":
+                        self.wfile.write(data)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                return
+
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self):
+            path_only = (self.path or "/").split("?")[0]
+
+            # Open no-login Monitor UI controls
+            if path_only == "/api/pause":
+                set_pause("pause", "monitor")
+                return self._send_json(200, {"ok": True, "pause_mode": pause_mode})
+            if path_only == "/api/resume":
+                set_pause("resume", "monitor")
+                return self._send_json(200, {"ok": True, "pause_mode": pause_mode})
+            if path_only == "/api/pair":
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                raw = self.rfile.read(length) if length > 0 else b"{}"
+                try:
+                    payload = json.loads(raw.decode("utf-8"))
+                except Exception:
+                    return self._send_json(400, {"ok": False, "error": "Invalid JSON body"})
+                digits = re.sub(r"\D", "", str(payload.get("phone") or ""))
+                if len(digits) == 11 and digits.startswith("0"):
+                    digits = "234" + digits[1:]
+                if len(digits) < 10 or len(digits) > 15:
+                    return self._send_json(400, {"ok": False, "error": "Enter a valid WhatsApp phone number (e.g. 2348012345678)."})
+                record_activity("sys", "Pairing", f"Requesting 8-digit pairing code for +{digits}")
+                threading.Thread(
+                    target=_restart_worker,
+                    kwargs={"pair_phone": digits, "clear_auth": True},
+                    daemon=True,
+                ).start()
+                return self._send_json(200, {"ok": True, "phone": digits, "message": "Requesting 8-digit WhatsApp pairing code..."})
+            if path_only == "/api/reset-session":
+                record_activity("sys", "System", "Resetting WhatsApp session & generating fresh QR")
+                threading.Thread(
+                    target=_restart_worker,
+                    kwargs={"pair_phone": "", "clear_auth": True},
+                    daemon=True,
+                ).start()
+                return self._send_json(200, {"ok": True, "message": "Session reset. Fresh QR generating..."})
+
+            # Internal worker -> Python endpoints require shared X-Udo-Secret
+            if secret and self.headers.get("X-Udo-Secret", "") != secret:
+                return self._send_json(401, {"ok": False, "error": "unauthorized"})
+
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except Exception:
+                return self._send_json(400, {"ok": False, "error": "bad_json"})
+
+            if path_only == "/inbound":
+                processor.enqueue_inbound(data)
+            elif path_only == "/history-sync":
+                threading.Thread(
+                    target=processor.handle_history_sync,
+                    args=(data.get("items") or [],),
+                    daemon=True,
+                ).start()
+            elif path_only == "/event":
+                ev_type = data.get("type", "")
+                if ev_type == "online":
+                    phone = data.get("phone") or data.get("user_jid")
+                    print(f"🟢 [Baileys] Socket online ({phone})")
+                    record_activity("sys", "Baileys", f"Online as {phone}")
+                elif ev_type in ("logged_out", "fatal_disconnect"):
+                    msg = data.get("message") or ev_type
+                    FATAL_EVENT_FLAG["code"] = 42
+                    FATAL_EVENT_FLAG["reason"] = msg
+                    record_activity("sys", "Baileys", f"Fatal event: {msg}")
+                elif ev_type == "reconnecting":
+                    record_activity("sys", "Baileys", f"Reconnecting (attempt {data.get('attempt')})")
+
+            return self._send_json(200, {"ok": True})
+
+    server = ThreadingHTTPServer((bind_host, port), Handler)
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    return server
+
+
+def main():
+    env_port = os.getenv("PORT", "").strip()
+    is_cloud_default = bool(env_port or os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("RAILWAY_PROJECT_ID"))
+
+    parser = argparse.ArgumentParser(description="Project Bailey — Udo Baileys Engine")
+    parser.add_argument("--pair-phone", default=os.getenv("BAILEYS_PAIR_PHONE", ""), help="Optional phone number (e.g. 2348012345678) for 8-digit pairing code")
+    parser.add_argument("--worker-port", type=int, default=8765, help="Preferred local port for Node Baileys bridge")
+    parser.add_argument("--callback-port", type=int, default=int(env_port) if env_port.isdigit() else 8766, help="Port for Live Monitor & receiver")
+    parser.add_argument("--host", default="0.0.0.0" if is_cloud_default else "127.0.0.1", help="HTTP bind host")
+    parser.add_argument("--cloud", action="store_true", default=is_cloud_default, help="Keep web monitor alive continuously on cloud hosts")
+    args = parser.parse_args()
+
+    callback_port = args.callback_port if args.cloud else _find_free_port(args.callback_port)
+    worker_pref = args.worker_port if args.worker_port != callback_port else (callback_port + 1)
+    worker_port = _find_free_port(worker_pref)
+
+    print("============================================================")
+    print("🤖 PROJECT BAILEY — UDO BOT (Human Pacer + Live Monitor)")
+    print(f"   Live Monitor UI : http://{args.host}:{callback_port}/")
+    print(f"   Worker Bridge   : http://127.0.0.1:{worker_port}")
+    print(f"   Mode            : {'CLOUD (24/7 Web UI)' if args.cloud else 'LOCAL'}")
+    print("============================================================")
+
+    if keyboard and not args.cloud:
+        try:
+            keyboard.add_hotkey("ctrl+alt+p", lambda: set_pause("pause", "keyboard"))
+            keyboard.add_hotkey("ctrl+alt+r", lambda: set_pause("resume", "keyboard"))
+            print("⌨️  Hotkeys active: Ctrl+Alt+P (Pause) | Ctrl+Alt+R (Resume)")
+        except Exception:
+            pass
+
+    brain = AIBrain()
+    pacer = HumanPacer()
+    shared_secret = secrets.token_urlsafe(24)
+    callback_url = f"http://127.0.0.1:{callback_port}"
+
+    bot = BaileysBot(
+        worker_port=worker_port,
+        callback_url=callback_url,
+        secret=shared_secret,
+        pair_phone=args.pair_phone,
+        project_dir=os.getcwd(),
+        spawn_worker=False,
+        pacer=pacer,
+        activity_hook=record_activity,
+    )
+    processor = UdoBaileysProcessor(bot, brain, pacer)
+    http_srv = _start_callback_and_monitor_server(
+        callback_port, shared_secret, processor, bot, pacer, bind_host=args.host
+    )
+    record_activity("sys", "System", "Project Bailey monitor started")
+    bot.start_worker()
+
+    exit_code = 0
+    schedule_started = False
+    try:
+        if not args.cloud:
+            if not bot.wait_for_login(timeout=300):
+                rc = bot.proc.returncode if (bot.proc and bot.proc.poll() is not None) else 42
+                print(f"❌ Baileys login failed/exited (code={rc}).")
+                exit_code = 42 if rc in (42, 43) else rc
+                return
+            print(f"🚀 Project Bailey is ONLINE! Open http://127.0.0.1:{callback_port}/ to monitor live.")
+            start_schedule_checker(bot)
+            schedule_started = True
+        else:
+            print(f"🌐 Cloud Monitor LIVE on http://{args.host}:{callback_port}/ — scan QR or enter 8-digit pairing code in browser.")
+
+        while True:
+            time.sleep(5)
+            if not schedule_started:
+                st = bot.get_status()
+                if st.get("connected"):
+                    start_schedule_checker(bot)
+                    schedule_started = True
+
+            if FATAL_EVENT_FLAG["code"] == 42:
+                if args.cloud:
+                    print(f"⚠️ Baileys session logged out/disconnected ({FATAL_EVENT_FLAG['reason']}). Waiting for re-pair via web UI...")
+                    FATAL_EVENT_FLAG["code"] = 0
+                    FATAL_EVENT_FLAG["reason"] = ""
+                else:
+                    print(f"⚠️ Fatal Baileys disconnect ({FATAL_EVENT_FLAG['reason']}). Exiting with code 42 for failover.")
+                    exit_code = 42
+                    break
+
+            if bot.proc and bot.proc.poll() is not None:
+                rc = bot.proc.returncode
+                if args.cloud:
+                    print(f"⚠️ [Cloud] Baileys worker exited (code {rc}). Restarting worker in 8s...")
+                    record_activity("sys", "Baileys", f"Worker exited (code {rc}); restarting...")
+                    time.sleep(8)
+                    bot.start_worker()
+                    continue
+                if rc == 42:
+                    print("⚠️ Baileys worker exited with code 42 (logged out / max retries). Signaling failover.")
+                    exit_code = 42
+                    break
+                if rc == 43:
+                    print("⚠️ Another Project Bailey instance already holds the auth lock. Exiting cleanly.")
+                    exit_code = 43
+                    break
+                print(f"⚠️ Baileys worker exited unexpectedly (code {rc}). Restarting in 5s...")
+                time.sleep(5)
+                bot.start_worker()
+                if not bot.wait_for_login(timeout=180):
+                    exit_code = 42
+                    break
+                continue
+
+            if pause_mode not in ("keyboard", "monitor") and schedule_started:
+                due_msgs = db.get_due_scheduled_messages()
+                if due_msgs:
+                    with processor._process_lock:
+                        for msg in due_msgs:
+                            msg_id, target, text = msg
+                            print(f"   ⏰ Executing Scheduled Msg to: {target}")
+                            if bot.search_and_open_chat(target):
+                                bot.send_msg(text, typing_time=1.5, is_group=False)
+                                db.mark_scheduled_message_sent(msg_id)
+                                bot.close_chat()
+                                AdminNotifier.queue_notification(f"✅ Delivered message to *{target}*:\n\"{text}\"")
+                            else:
+                                db.mark_scheduled_message_sent(msg_id)
+                                AdminNotifier.queue_notification(
+                                    f"⚠️ Failed to deliver to *{target}*: Could not resolve WhatsApp JID."
+                                )
+                        AdminNotifier.process_notifications(bot)
+
+    except KeyboardInterrupt:
+        print("\n🛑 Stopping Project Bailey...")
+    finally:
+        try:
+            http_srv.shutdown()
+        except Exception:
+            pass
+        bot.quit()
+        if exit_code:
+            sys.exit(exit_code)
+
+
+if __name__ == "__main__":
+    main()

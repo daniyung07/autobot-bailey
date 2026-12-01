@@ -1,0 +1,585 @@
+import os
+import re
+import time
+import random
+try:
+    import pyperclip
+except ImportError:
+    pyperclip = None
+try:
+    from selenium.webdriver.common.keys import Keys
+    from selenium.webdriver.common.by import By
+    from selenium.webdriver.common.action_chains import ActionChains
+except ImportError:
+    Keys = None
+    By = None
+    ActionChains = None
+from config import Config
+from alarm_system import trigger_custom_alarm
+from admin_notifier import AdminNotifier
+
+
+def calculate_typing_delay(text):
+    if not text: return 0.0
+    word_count = len(text.split())
+    if word_count == 0: word_count = 1
+
+    if word_count > 30:
+        return random.uniform(8.0, 15.0)
+
+    wpm = Config.TYPING_WPM
+    typing_seconds = (word_count / wpm) * 60
+    variance = random.uniform(0.9, 1.1)
+
+    return max(0.8, min(typing_seconds * variance, 8.0))
+
+
+# --- ORIGINAL (COMMENTED OUT) ---
+# def paste_message(bot, text, quote_el=None):
+#     try:
+#         if quote_el:
+#             try:
+#                 bot.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", quote_el)
+#                 time.sleep(0.5)
+#                 bot.driver.execute_script(
+#                     "var evt = new MouseEvent('dblclick', {'view': window,'bubbles': true,'cancelable': true}); arguments[0].dispatchEvent(evt);",
+#                     quote_el)
+#                 time.sleep(0.8)
+#             except:
+#                 pass
+# 
+#         pyperclip.copy(text)
+#         try:
+#             input_box = bot.driver.find_element(By.XPATH, Config.SELECTORS["INPUT_BOX"])
+#             bot.driver.execute_script("arguments[0].focus();", input_box)
+#             input_box.click()
+#         except:
+#             input_box = bot.driver.find_element("css selector", "div[contenteditable='true']")
+#             input_box.click()
+# 
+#         actions = ActionChains(bot.driver)
+#         actions.key_down(Keys.CONTROL).send_keys('v').key_up(Keys.CONTROL).perform()
+#         time.sleep(1.0)
+#         actions.send_keys(Keys.ENTER).perform()
+#         print("   📋 Pasted message via Clipboard (Quoted).")
+#         return True
+#     except Exception as e:
+#         print(f"   ❌ Paste Failed: {e}. Falling back to typing.")
+#         return False
+
+# --- UPDATED: Paste with Quote-Verification & Scroll-Recovery Guard ---
+def paste_message(bot, text, quote_el=None, expected_quote_text=None):
+    if getattr(bot, "engine", None) == "baileys":
+        return bot.send_msg(text, quote_el=quote_el, typing_time=0.0, is_group=False, expected_quote_text=expected_quote_text)
+    try:
+        # 1. Recover scroll to bottom if scrolled up
+        try:
+            scroll_btn = bot.driver.find_elements(By.XPATH, Config.SELECTORS.get("SCROLL_BOTTOM_BTN", '//button[@aria-label="Scroll to bottom"]'))
+            if scroll_btn and scroll_btn[0].is_displayed():
+                print("   ⬇️ [Scroll Recovery] Scrolled up detected. Scrolling to bottom...")
+                scroll_btn[0].click()
+                time.sleep(0.3)
+        except Exception:
+            pass
+
+        # 2. Handle Quoting with Verification
+        if quote_el:
+            try:
+                # Target the inner msg-container for clean double-click
+                try:
+                    target = quote_el.find_element(By.XPATH, './/div[@data-testid="msg-container"]')
+                except Exception:
+                    target = quote_el
+
+                bot.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", target)
+                time.sleep(0.3)
+                bot.driver.execute_script(
+                    "var evt = new MouseEvent('dblclick', {'view': window,'bubbles': true,'cancelable': true}); arguments[0].dispatchEvent(evt);",
+                    target)
+                time.sleep(0.5)
+
+                # Verify footer quote preview
+                quote_box = bot.driver.find_elements(By.XPATH, Config.SELECTORS.get("QUOTE_CONTAINER_FOOTER", '//footer//div[@aria-label="Quoted message"]'))
+                if quote_box:
+                    text_els = quote_box[0].find_elements(By.XPATH, Config.SELECTORS.get("QUOTE_TEXT_FOOTER", './/*[@data-testid="selectable-text"]'))
+                    actual_quote = text_els[0].text.strip() if text_els else ""
+                    if expected_quote_text:
+                        act_clean = ''.join(e for e in actual_quote.lower() if e.isalnum())
+                        exp_full_clean = ''.join(e for e in expected_quote_text.lower() if e.isalnum())
+
+                        is_quote_verified = False
+                        if act_clean and exp_full_clean:
+                            # 1. Direct match: actual quote is part of expected text or vice-versa
+                            if act_clean[:20] in exp_full_clean or exp_full_clean[:20] in act_clean:
+                                is_quote_verified = True
+                            else:
+                                # 2. Line-by-line check across collapsed burst messages
+                                for line in expected_quote_text.split('\n'):
+                                    line_clean = ''.join(e for e in line.lower() if e.isalnum())
+                                    if line_clean and (act_clean[:20] in line_clean or line_clean[:20] in act_clean):
+                                        is_quote_verified = True
+                                        break
+
+                        if not is_quote_verified and act_clean and exp_full_clean:
+                            print(f"   ⚠️ [Quote Verification Guard] Mismatch! Quoted '{actual_quote[:25]}' but expected '{expected_quote_text[:25]}'. Dismissing quote.")
+                            cancel_btns = bot.driver.find_elements(By.XPATH, Config.SELECTORS.get("QUOTE_CANCEL_BTN", '//footer//button[@aria-label="Cancel"]'))
+                            if cancel_btns:
+                                cancel_btns[0].click()
+                                time.sleep(0.2)
+                        elif is_quote_verified:
+                            print(f"   ✅ [Quote Verification Guard] Verified quote matching '{actual_quote[:25]}'.")
+            except Exception as q_err:
+                print(f"   ℹ️ Quote setup note: {q_err}")
+
+        pyperclip.copy(text)
+        input_box = None
+        for sel in (
+            Config.SELECTORS.get("INPUT_BOX", "//footer//div[@contenteditable='true']"),
+            "//footer//div[@contenteditable='true']",
+            "//div[@id='main']//footer//div[@contenteditable='true']",
+            "//div[@data-testid='conversation-compose-box-input']",
+            "//div[@contenteditable='true']"
+        ):
+            try:
+                elems = bot.driver.find_elements(By.XPATH, sel)
+                for el in elems:
+                    if el.is_displayed():
+                        input_box = el
+                        break
+                if input_box:
+                    break
+            except Exception:
+                pass
+
+        if not input_box:
+            raise Exception("Unable to locate active compose box in footer")
+
+        bot.driver.execute_script("arguments[0].focus();", input_box)
+        try:
+            input_box.click()
+        except Exception:
+            pass
+
+        actions = ActionChains(bot.driver)
+        actions.key_down(Keys.CONTROL).send_keys('v').key_up(Keys.CONTROL).perform()
+        time.sleep(0.4)
+
+        # Explicitly click the visible Send button to ensure message is sent
+        send_selectors = [
+            Config.SELECTORS.get("SEND_BTN", "//button[@aria-label='Send']"),
+            "//footer//button[@aria-label='Send']",
+            "//footer//span[@data-icon='send']/ancestor::button",
+            "//footer//span[@data-icon='wds-ic-send-filled']/ancestor::button",
+            "//footer//button[@data-testid='compose-btn-send']",
+            "//footer//button[@data-testid='send']",
+            "//footer//span[@data-icon='send']",
+            "//footer//span[@data-icon='wds-ic-send-filled']",
+        ]
+        clicked_send = False
+        for sel in send_selectors:
+            try:
+                btns = bot.driver.find_elements(By.XPATH, sel)
+                for b in btns:
+                    if b.is_displayed():
+                        try:
+                            b.click()
+                        except Exception:
+                            bot.driver.execute_script("arguments[0].click();", b)
+                        clicked_send = True
+                        break
+                if clicked_send:
+                    break
+            except Exception:
+                pass
+
+        if not clicked_send:
+            try:
+                input_box.send_keys(Keys.ENTER)
+            except Exception:
+                actions = ActionChains(bot.driver)
+                actions.send_keys(Keys.ENTER).perform()
+
+        # Wait for message to leave the compose box before proceeding to close_chat
+        time.sleep(1.0)
+        print("   📋 Pasted message via Clipboard & clicked Send (Verified Quote).")
+        return True
+    except Exception as e:
+        print(f"   ❌ Paste Failed: {e}. Falling back to typing.")
+        return False
+
+
+# --- ORIGINAL (COMMENTED OUT) ---
+# def _passes_dm_security(bot, sender, message):
+#     """Checks for malicious links in DMs and triggers an alarm if found."""
+#     msg_lower = message.lower()
+#     if "https://" in msg_lower or "http://" in msg_lower or "chat.whatsapp.com" in msg_lower:
+#         # Check if it's a known safe platform (YouTube, TikTok, Instagram, Wikipedia, GitHub, etc.)
+#         try:
+#             import media_extractor
+#             import re
+#             url_match = re.search(r'https?://[^\s]+', message)
+#             if url_match and media_extractor.is_safe_domain(url_match.group(0)):
+#                 print(f"   🌐 Safe link detected from {sender} ({url_match.group(0)[:45]}). Permitted.")
+#                 return True
+#         except Exception:
+#             pass
+# 
+#         print(f"   🚨 Suspicious Link detected in DM from {sender}. Triggering Alarm & Ignoring.")
+#         trigger_custom_alarm(bot, f"🚨 LINK DETECTED IN DM!\nFrom: {sender}\nMsg: {message[:50]}...")
+#         return False
+#     return True
+
+# --- UPDATED: Admin & Safe Link Bypass with Link Extraction Support ---
+def _passes_dm_security(bot, sender, message):
+    """Checks for links in DMs: Admins and safe domains are fully permitted, AI handles link context."""
+    if not message:
+        return True
+
+    sender_lower = sender.lower().strip()
+    is_admin = sender_lower == "nexus-prime" or any(a.lower() in sender_lower for a in Config.ADMINS)
+    is_vip = any(v.lower() in sender_lower for v in Config.VIP_PEOPLE)
+
+    # 1. Admins and VIPs are always trusted: allow full link interaction
+    if is_admin or is_vip:
+        return True
+
+    msg_lower = message.lower()
+    if "https://" in msg_lower or "http://" in msg_lower or "chat.whatsapp.com" in msg_lower:
+        try:
+            import media_extractor
+            import re
+            url_match = re.search(r'https?://[^\s]+', message)
+            if url_match and media_extractor.is_safe_domain(url_match.group(0)):
+                print(f"   🌐 Safe link detected from {sender} ({url_match.group(0)[:45]}). Permitted.")
+                return True
+        except Exception:
+            pass
+
+        print(f"   🚨 Suspicious Link detected in DM from {sender}. Triggering Alarm & Ignoring.")
+        trigger_custom_alarm(bot, f"🚨 LINK DETECTED IN DM!\nFrom: {sender}\nMsg: {message[:50]}...")
+        return False
+    return True
+
+
+def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=None, document_path=None, audio_path=None,
+              quote_id=None, quote_text=None, should_quote=False):
+    print(f"   👤 Processing DM Logic for: {contact}")
+
+    # --- CONTACT LIST AUTO-INGESTION & LEARNING ---
+    try:
+        # 1. Ensure this DM exists in contact_list.xlsx (Phone & WA name saved without badgering)
+        brain.data.contacts.check_or_add_dm_contact(contact, sender)
+
+        # --- ORIGINAL (COMMENTED OUT) ---
+        # if message:
+        #     extracted_info = brain.extract_contact_info_from_message(message)
+        #     if extracted_info and (extracted_info.get('name') or extracted_info.get('gender') or extracted_info.get('post')):
+        #         brain.data.contacts.update_contact_info(
+        #             contact_identifier=contact,
+        #             sender_name=sender,
+        #             name=extracted_info.get('name'),
+        #             gender=extracted_info.get('gender'),
+        #             post=extracted_info.get('post')
+        #         )
+
+        # --- UPDATED IMPLEMENTATION (WITH PHONE SUPPORT) ---
+        # 2. If the user explicitly provided their name, phone, or identity in this message, update contact_list.xlsx
+        if message:
+            extracted_info = brain.extract_contact_info_from_message(message)
+            if extracted_info and (extracted_info.get('name') or extracted_info.get('phone') or extracted_info.get('gender') or extracted_info.get('post')):
+                brain.data.contacts.update_contact_info(
+                    contact_identifier=contact,
+                    sender_name=sender,
+                    name=extracted_info.get('name'),
+                    phone=extracted_info.get('phone'),
+                    gender=extracted_info.get('gender'),
+                    post=extracted_info.get('post')
+                )
+                # Try saving via WhatsApp Web native contact interface if possible
+                if extracted_info.get('name'):
+                    try:
+                        bot.try_save_whatsapp_contact(name=extracted_info.get('name'))
+                    except Exception:
+                        pass
+    except Exception as contact_err:
+        print(f"   ⚠️ Contact list sync note: {contact_err}")
+
+    # --- 0. IGNORE MEDIA ARTIFACTS & BOTS ---
+    if "media-cancel" in message.lower():
+        print("   🚫 Media-cancel (unloaded sticker/image) detected. Ignoring.")
+        return None
+
+    if "meta ai" in sender.lower():
+        print("   🚫 Bot detected. Ignoring.")
+        return None
+
+    # --- 👑 VIP / ROYALTY MANUAL HOLD (STRICT NO-AUTO-REPLY) ---
+    is_vip_hold = any(v.lower() in contact.lower() or v.lower() in sender.lower() for v in Config.DM_VIPS)
+    if is_vip_hold:
+        print(f"   👑 VIP Manual Hold: {contact} ({sender}). Suppressing auto-reply & marking unread.")
+        try:
+            bot.mark_as_unread()
+        except Exception as e:
+            print(f"   ⚠️ Could not mark unread: {e}")
+        preview_text = message[:120] if message else "(Attachment / Sticker)"
+        AdminNotifier.queue_notification(
+            f"👑 *Royalty Message Received:*\nFrom: *{sender}* ({contact})\nMessage: \"{preview_text}\"\n\n👆 *Udo suppressed reply.* Please reply manually!"
+        )
+        return "[VIP_MANUAL_HOLD]"
+
+    # --- 1. SECURITY: LINK DETECTION ---
+    if not _passes_dm_security(bot, sender, message):
+        return "[IGNORE]"
+
+    is_super_admin = (sender.lower().strip() == "nexus-prime")
+
+    # --- NEW: ADMIN DYNAMIC LOCATION UPDATE ---
+    if is_super_admin:
+        msg_lower = message.lower().strip()
+        if msg_lower.startswith("udo i dey "):
+            new_loc = message[10:].strip()
+            from database import UdoDB
+            UdoDB().set_state("current_location", new_loc)
+            Config.CURRENT_LOCATION = new_loc
+            paste_message(bot, f"Noted. Location updated to: {new_loc}")
+            return "[Location Updated]"
+
+    # --- 🎮 E-FOOTBALL MATCH CHALLENGE / ROOM CODE (OPTION 3: MANUAL HOLD) ---
+    if not is_super_admin and message:
+        clean_msg = message.lower().strip()
+
+        # Check if message is an academic / homework question asking for code or explaining code
+        is_academic_code = bool(re.search(r'\b[a-zA-Z]{3}\s?\d{3}\b', clean_msg)) or any(
+            k in clean_msg for k in ["assignment", "solve", "calculate", "homework", "past question", "pq", "course", "lecture"]
+        )
+
+        if not is_academic_code:
+            # 1. Standalone 8-digit eFootball room code, or 6-8 digit code with gaming term
+            has_room_code = bool(re.search(r'\b\d{8}\b', clean_msg)) or (
+                bool(re.search(r'\b\d{6,8}\b', clean_msg)) and any(
+                    k in clean_msg for k in ["code", "room", "match", "play", "efootball", "enter", "join", "pes"]
+                )
+            )
+
+            # 2. Gaming context indicators
+            gaming_indicators = Config.GAMING_KEYWORDS + [
+                "pes", "efootball", "efoot", "coinami", "konami", "game", "match", "1v1", "friendly", "ball"
+            ]
+            is_gaming = any(k in clean_msg for k in gaming_indicators)
+
+            # 3. Match request keywords
+            weak_triggers = ["play game", "play ball", "play match", "run game", "run match", "code"]
+            has_match_words = False
+            for trigger in Config.MATCH_REQUEST_WORDS:
+                if trigger in clean_msg:
+                    if trigger in weak_triggers:
+                        word_count = len(clean_msg.split())
+                        if word_count <= 6 or clean_msg.startswith(trigger):
+                            has_match_words = True
+                            break
+                    else:
+                        has_match_words = True
+                        break
+
+            # 4. Direct challenge phrases (natural DM game invites)
+            direct_challenge_phrases = [
+                "wan play", "wanna play", "you wan play", "make we play", "let's play",
+                "drop code", "send code", "room code", "create room", "friend match",
+                "1v1", "one vs one", "set match", "run match"
+            ]
+            has_direct_challenge = any(phrase in clean_msg for phrase in direct_challenge_phrases)
+
+            if has_room_code or has_direct_challenge or (is_gaming and has_match_words):
+                print(f"   🎮 Match Challenge detected from {contact} ({sender}). Option 3 active: Suppressing reply & marking unread.")
+                try:
+                    bot.mark_as_unread()
+                except Exception as unread_err:
+                    print(f"   ⚠️ Could not mark unread for match challenge: {unread_err}")
+
+                preview_text = message[:120] if message else "(Match Challenge / Code)"
+                AdminNotifier.queue_notification(
+                    f"🎮 *eFootball Match Challenge!*\n"
+                    f"From: *{sender}* ({contact})\n"
+                    f"Msg: \"{preview_text}\"\n\n"
+                    f"👆 *Udo held the chat unread.* Open your phone to drop code and play!"
+                )
+                return "[GAME_MANUAL_HOLD]"
+
+    # --- NEW: SELF-CORRECTION (TYPO) DETECTION ---
+    # If the user is quoting their OWN message and sending a short text (1-3 words) or starting with *
+    if quote_text and not str(quote_text).startswith("You|") and quote_text != "You (Quote Fallback)":
+        word_count = len(message.split())
+        if word_count <= 3 or message.startswith("*"):
+            print(f"   ✍️ Self-correction/Typo detected from {sender}. Silently ignoring to let them finish.")
+            return None
+
+    # --- 2. SPECIAL MEDIA HANDLING ---
+    if "[Voice Note]" in message or audio_path:
+        print("   🎤 Voice Note detected! Skipping Brain.")
+        reply = random.choice(["i no fit play this vn now", "admin", "later abeg i go listen", "i dey do something give me small time"])
+        bot.send_msg(reply, quote_el=quote_element, reply_to_id=quote_id, is_group=False)
+        AdminNotifier.queue_notification(
+            f"🎤 *Voice Note* from *{sender}*\nChat: {contact}\nContext: {message[:80] or '(no text)'}\n\n👆 You may need to listen and reply.")
+        return f"VOICENOTE::{sender}"
+
+    if "[Video Attached]" in message:
+        print("   🎥 Video detected! Skipping Brain.")
+        reply = random.choice(["i no fit open video now", "later abeg", "admin", "send am another time"])
+        bot.send_msg(reply, quote_el=quote_element, reply_to_id=quote_id, is_group=False)
+        AdminNotifier.queue_notification(
+            f"🎥 *Video* from *{sender}*\nChat: {contact}\nContext: {message[:80] or '(no caption)'}\n\n👆 You may need to watch and reply.")
+        return f"VIDEO::{sender}"
+
+    if "[View Once Detected]" in message:
+        print("   🙈 View Once detected! Skipping Brain.")
+        reply = random.choice(["View Once no dey show for PC", "i no see am, send am normal", "my browser no fit open View Once"])
+        bot.send_msg(reply, quote_el=quote_element, reply_to_id=quote_id, is_group=False)
+        AdminNotifier.queue_notification(
+            f"🙈 *View Once* from *{sender}*\nChat: {contact}\n\n👆 They sent a View Once. You'll need to check on your phone.")
+        return f"VIEWONCE::{sender}"
+
+    if "[Document Attached" in message and not Config.ENABLE_DOCUMENT_ANALYSIS_DM:
+        print("   📄 Document detected (Analysis Disabled).")
+        reply = random.choice(["i no fit open this file on pc", "send screenshot?", "admin", "wetin dey inside?"])
+        bot.send_msg(reply, quote_el=quote_element, reply_to_id=quote_id, is_group=False)
+        AdminNotifier.queue_notification(
+            f"📄 *Document* from *{sender}*\nChat: {contact}\nFile: {message[:80]}\n\n👆 They sent a file. You may need to open and respond.")
+        return "[Document Notified]"
+
+    if "[Sticker]" in message:
+        print("   🤡 Sticker detected. Sending emoji reaction.")
+        bot.react_to_message(quote_element)
+        return "[Reaction Sent]"
+
+    if message == "[Content Not Read]" or not message.strip():
+        if not vip_image and not document_path and not audio_path:
+            if not is_super_admin:
+                AdminNotifier.queue_notification(f"⚠️ *Unreadable DM Message from {sender}* ({contact}):\nCould not read message bubble from WhatsApp.")
+            return None
+
+    # --- 3. BUILD CONTEXT ---
+    full_msg_context = message
+    img_to_analyze = None
+
+    # --- ORIGINAL (COMMENTED OUT) ---
+    # if vip_image:
+    #     img_to_analyze = vip_image
+    # elif any(k in message.lower() for k in ("image", "photo", "picture", "pic", "look at this")):
+    #     img_to_analyze = bot.get_last_image()
+
+    # --- UPDATED: Single-Run Visual Scan (Zero-Cost Memory Retention) ---
+    # 1. Fresh image upload: load image into img_to_analyze for single comprehensive scan
+    if vip_image:
+        img_to_analyze = vip_image
+    # 2. Fallback to get_last_image if current message has an image attachment or asks to analyze/look at the image
+    elif any(k in message.lower() for k in ("[image attached]", "[photo attached]", "analyse the image", "analyze the image", "check the image", "what is in the image", "look at the image", "describe the image", "see the image")):
+        img_to_analyze = bot.get_last_image()
+    else:
+        img_to_analyze = None
+
+    # Audio follow-up: If user asks to analyze/listen to the audio, retrieve the latest downloaded voice note
+    if not audio_path and any(k in message.lower() for k in ("analyse the audio", "analyze the audio", "listen to the audio", "voice note", "vn", "transcribe", "what did the voice note say")):
+        audio_dir = os.path.join(getattr(bot.media_handler, "save_dir", "downloads"), "audio")
+        if os.path.exists(audio_dir):
+            audio_files = [os.path.join(audio_dir, f) for f in os.listdir(audio_dir) if f.lower().endswith(('.ogg', '.mp3', '.m4a', '.wav'))]
+            if audio_files:
+                audio_files.sort(key=os.path.getmtime, reverse=True)
+                latest_audio = audio_files[0]
+                if (time.time() - os.path.getmtime(latest_audio)) < 1800:
+                    print(f"   🎧 [Audio Memory] Retrieved latest voice note for analysis: {os.path.basename(latest_audio)}")
+                    audio_path = latest_audio
+
+    # --- 4. GENERATE REPLY ---
+    print("   🧠 Udo is thinking (DM Mode)...")
+    reply = brain.generate_reply(
+        contact, sender, full_msg_context, True,
+        quote_text=quote_text,
+        image_data=img_to_analyze,
+        document_path=document_path,
+        audio_path=audio_path,
+        is_group=False
+    )
+
+    # --- 5. EXECUTE REPLY (With Silent Ignore & Option 3 Hold Fix) ---
+    if not reply or "[IGNORE]" in reply or "[GAME_MANUAL_HOLD]" in reply:
+        if reply and "[GAME_MANUAL_HOLD]" in reply:
+            try:
+                bot.mark_as_unread()
+            except Exception:
+                pass
+            AdminNotifier.queue_notification(
+                f"🎮 *eFootball Match Challenge!*\n"
+                f"From: *{sender}* ({contact})\n"
+                f"Msg: \"{message[:120]}\"\n\n"
+                f"👆 *Udo held the chat unread.* Open your phone to drop code and play!"
+            )
+            return "[GAME_MANUAL_HOLD]"
+        # --- ORIGINAL (COMMENTED OUT) ---
+        # # SILENT FALLBACK: If AI decides to ignore, leave on read.
+        # print("   ⚠️ AI returned [IGNORE] or empty. Silently leaving on read.")
+        # return None
+
+        # --- UPDATED: Notify Nexus-prime on Any Ignored DM Message ---
+        print("   ⚠️ AI returned [IGNORE] or empty. Notifying Admin & marking unread.")
+        if not is_super_admin:
+            try:
+                bot.mark_as_unread()
+            except Exception:
+                pass
+            AdminNotifier.queue_notification(
+                f"⚠️ *Unreplied Message from {sender}* ({contact}):\n"
+                f"\"{message[:160]}\"\n\n"
+                f"👆 Bot stayed silent / ignored. Chat marked unread so you are aware."
+            )
+        return None
+
+    if "[SILENT_ALARM]" in reply:
+        print("   🚨 Silent Alarm triggered. Suppressing WhatsApp reply.")
+        bot.mark_as_unread()
+        return "[SILENT_ALARM]"
+
+    word_count = len(reply.split())
+
+    if word_count > 150:
+        try:
+            from pdf_generator import PDFGenerator
+            pdf_gen = PDFGenerator()
+            pdf_path = pdf_gen.create_pdf(f"Response for {sender}", reply)
+            print(f"   📄 Reply is long ({word_count} words). Converted to PDF: {pdf_path}")
+            
+            # Send PDF
+            sent_pdf = bot.media_handler.send_attachment(pdf_path)
+            if sent_pdf:
+                # Replace reply with a short summary
+                reply = "I've compiled the detailed response into a PDF for you. Check the attachment."
+                word_count = len(reply.split())
+                time.sleep(2)
+            else:
+                print("   ⚠️ PDF delivery failed. Falling back to sending original text response.")
+        except Exception as e:
+            print(f"   ❌ PDF Generation Failed: {e}")
+
+    target_quote_el = quote_element if should_quote else None
+    # --- ORIGINAL (COMMENTED OUT) ---
+    # if is_super_admin:
+    #     print(f"   🚀 Admin Detected ({sender}): Pasting Immediately.")
+    #     success = paste_message(bot, reply, quote_el=target_quote_el)
+    #     if not success:
+    #         bot.send_msg(reply, quote_el=target_quote_el, reply_to_id=quote_id if should_quote else None, is_group=False)
+    # else:
+    #     delay = calculate_typing_delay(reply)
+    #     print(f"   🤖 Generated: \"{reply[:50]}...\" (Length: {word_count} words)")
+    #     bot.send_msg(reply, quote_el=target_quote_el, typing_time=delay, reply_to_id=quote_id if should_quote else None, is_group=False)
+
+    # --- UPDATED: Dynamic Quoting with Verification Guard ---
+    if is_super_admin:
+        print(f"   🚀 Admin Detected ({sender}): Pasting Immediately (Quoting: {bool(target_quote_el)}).")
+        success = paste_message(bot, reply, quote_el=target_quote_el, expected_quote_text=message if should_quote else None)
+        if not success:
+            bot.send_msg(reply, quote_el=target_quote_el, reply_to_id=quote_id if should_quote else None, is_group=False, expected_quote_text=message if should_quote else None)
+    else:
+        delay = calculate_typing_delay(reply)
+        print(f"   🤖 Generated: \"{reply[:50]}...\" (Length: {word_count} words, Quoting: {bool(target_quote_el)})")
+        bot.send_msg(reply, quote_el=target_quote_el, typing_time=delay, reply_to_id=quote_id if should_quote else None, is_group=False, expected_quote_text=message if should_quote else None)
+
+    return reply

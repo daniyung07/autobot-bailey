@@ -1,0 +1,1145 @@
+from bot_utils import resolve_contact_name
+import os
+import time
+import random
+import json
+import re
+from datetime import datetime, timedelta
+from config import Config
+from personalities import get_personality_prompt
+from data_managers import ScheduleManager, DataManager, HistoryManager, UserManager, MoodManager
+
+# --- NEW SDK IMPORTS ---
+try:
+    from google import genai
+    from google.genai import types
+except ImportError:
+    print("⚠️ CRITICAL: 'google-genai' library not found. Please run: pip install google-genai")
+
+
+class AIBrain:
+    def __init__(self):
+        self.history = HistoryManager()
+        self.schedule = ScheduleManager()
+        self.data = DataManager()
+        self.user_manager = UserManager()
+        self.mood_manager = MoodManager()
+
+        # Available Gemini Free Tier models (ordered from highest capability to lowest/fastest)
+        self.available_models = [
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+        ]
+        self.current_model_idx = 0
+        self.model_name = self.available_models[0]
+
+        self.client = None
+        self.search_tool = None
+
+        self.using_paid_key = True
+        self.backup_key_index = 0
+        self.image_analysis_cache = {}
+        self.configure_initial_key()
+
+        # --- RESTORE LAST WORKING MODEL ---
+        self._restore_model_from_memory()
+
+    def get_image_analysis(self, chat_name):
+        return self.image_analysis_cache.get(chat_name)
+
+    def set_image_analysis(self, chat_name, analysis):
+        self.image_analysis_cache[chat_name] = analysis
+
+    def configure_initial_key(self):
+        """Initializes the genai.Client with the first key in the combined pool."""
+        if not Config.ALL_KEYS:
+            print("❌ ERROR: No API Keys found!")
+            return
+        print(f"   💎 Brain Online (Using Key #{self.backup_key_index + 1} of {len(Config.ALL_KEYS)})")
+        api_key = Config.ALL_KEYS[self.backup_key_index]
+        try:
+            self.client = genai.Client(api_key=api_key)
+        except Exception as e:
+            print(f"   ❌ Client Init Failed: {e}")
+
+    def _restore_model_from_memory(self):
+        """Loads the last working model index from the DB so we don't restart from scratch."""
+        try:
+            from database import UdoDB
+            db = UdoDB()
+            saved_idx = db.get_state("last_model_idx")
+            if saved_idx is not None:
+                idx = int(saved_idx)
+                if 0 <= idx < len(self.available_models):
+                    self.current_model_idx = idx
+                    self.model_name = self.available_models[idx]
+                    print(f"   🧠 Resumed last model: {self.model_name}")
+                else:
+                    self.current_model_idx = 0
+                    self.model_name = self.available_models[0]
+                    self._save_model_to_memory()
+                    print(f"   🧠 Reset to primary model: {self.model_name}")
+        except Exception as e:
+            print(f"   ⚠️ Model memory restore failed: {e}")
+
+    def _save_model_to_memory(self):
+        """Saves the current model index to DB so it persists across restarts."""
+        try:
+            from database import UdoDB
+            db = UdoDB()
+            db.set_state("last_model_idx", self.current_model_idx)
+        except Exception:
+            pass
+
+    def rotate_key(self):
+        """Rotates to the next key in the combined pool."""
+        if not Config.ALL_KEYS:
+            print("   ⚠️ No Keys available to rotate.")
+            return
+        self.backup_key_index = (self.backup_key_index + 1) % len(Config.ALL_KEYS)
+        new_key = Config.ALL_KEYS[self.backup_key_index]
+        try:
+            self.client = genai.Client(api_key=new_key)
+            print(f"   🔄 Rotated to Key #{self.backup_key_index + 1} of {len(Config.ALL_KEYS)}.")
+        except Exception as e:
+            print(f"   ❌ Key Rotation Failed: {e}")
+
+    def handle_quota_or_capacity_error(self, err_msg=""):
+        """
+        Step-down rotation strategy:
+        1. Downgrade to next lower model on the CURRENT key.
+        2. Only after the last and lowest model has depleted its quota on the current key,
+           rotate to the next key and reset back to the primary model (gemini-2.5-flash).
+        """
+        if self.current_model_idx + 1 < len(self.available_models):
+            self.current_model_idx += 1
+            self.model_name = self.available_models[self.current_model_idx]
+            print(f"   🔄 Downgrading model on Key #{self.backup_key_index + 1}: Now using {self.model_name}")
+            self._save_model_to_memory()
+        else:
+            print(f"   ⚠️ All models exhausted on Key #{self.backup_key_index + 1}. Rotating to next API key...")
+            self.rotate_key()
+            self.current_model_idx = 0
+            self.model_name = self.available_models[0]
+            print(f"   🔄 Resetting model to {self.model_name} on Key #{self.backup_key_index + 1}.")
+            self._save_model_to_memory()
+
+    def rotate_model(self):
+        """Rotates the model if needed."""
+        self.handle_quota_or_capacity_error()
+
+    def upload_file(self, file_path):
+        """Uploads a file (PDF, Audio, etc.) to Gemini using the File API."""
+        try:
+            print(f"   📤 Uploading file: {file_path}")
+            # New SDK usage for uploading
+            uploaded_file = self.client.files.upload(file=file_path)
+            print(f"   ✅ File uploaded: {uploaded_file.name}")
+
+            # --- FIX: WAIT FOR AUDIO PROCESSING ---
+            # Gemini needs a few seconds to process audio/video files on their servers
+            # before the AI is actually able to "hear" or "see" them.
+            if file_path.endswith(('.ogg', '.mp3', '.wav', '.mp4', '.m4a')):
+                print("   ⏳ Waiting 3 seconds for Google to process the audio...")
+                time.sleep(3)
+
+            return uploaded_file
+        except Exception as e:
+            print(f"   ❌ File upload failed: {e}")
+            return None
+
+    def _safe_generate(self, prompt_text, image_data=None, document_path=None, audio_path=None):
+        """
+        Generates content with robust step-down model and key rotation logic.
+        Handles RE-UPLOADING files if the key rotates.
+        """
+        total_keys = max(1, len(Config.ALL_KEYS))
+        retries = total_keys * len(self.available_models) + 2
+
+        if not self.client: return None
+
+        current_config = types.GenerateContentConfig(
+            tools=self.search_tool, response_modalities=["TEXT"]
+        )
+
+        uploaded_doc = None
+        uploaded_audio = None
+
+        for attempt in range(retries):
+            try:
+                contents = [prompt_text]
+
+                if image_data:
+                    clean_images = []
+                    if isinstance(image_data, list):
+                        for item in image_data:
+                            if isinstance(item, list):
+                                clean_images.extend([x for x in item if x is not None])
+                            elif item is not None:
+                                clean_images.append(item)
+                    elif image_data is not None:
+                        clean_images.append(image_data)
+
+                    if clean_images:
+                        contents.extend(clean_images)
+
+                if document_path:
+                    if uploaded_doc is None:
+                        uploaded_doc = self.upload_file(document_path)
+
+                    if uploaded_doc:
+                        contents.append(uploaded_doc)
+
+                if audio_path:
+                    if uploaded_audio is None:
+                        uploaded_audio = self.upload_file(audio_path)
+
+                    if uploaded_audio:
+                        contents.append(uploaded_audio)
+                        print("   🎧 Audio attached for AI analysis...")
+
+                response = self.client.models.generate_content(
+                    model=self.model_name, contents=contents, config=current_config
+                )
+                return response.text.strip()
+
+            except Exception as e:
+                e_str = str(e).lower()
+
+                # Quota, capacity spike, or model unavailable
+                if ("429" in e_str or "quota" in e_str or "exhausted" in e_str or
+                        "403" in e_str or "permission_denied" in e_str or
+                        "503" in e_str or "unavailable" in e_str):
+                    print(f"   ⚠️ Quota/Capacity Notice ({e}). Initiating Step-Down Model Rotation...")
+                    uploaded_doc = None
+                    uploaded_audio = None
+                    self.handle_quota_or_capacity_error(e_str)
+                    time.sleep(1.0)
+                    continue
+
+                if ("404" in e_str or "not found" in e_str or "not supported" in e_str):
+                    print(f"   ⚠️ Model Name Not Supported ({e}). Rotating to available model...")
+                    uploaded_doc = None
+                    uploaded_audio = None
+                    self.handle_quota_or_capacity_error(e_str)
+                    continue
+
+                if ("disconnected" in e_str or "timeout" in e_str or "500" in e_str or
+                        "ssl" in e_str or "eof" in e_str or "protocol" in e_str or
+                        "getaddrinfo" in e_str or "socket" in e_str or "errno" in e_str or "gaierror" in e_str):
+                    backoff_time = 2
+                    print(f"   ⚠️ Connection/Network unstable ({e}). Backing off {backoff_time}s and retrying...")
+                    time.sleep(backoff_time)
+                    continue
+
+                print(f"   ❌ Generation Error: {e}")
+                return None
+        return None
+
+    def describe_image(self, image_data):
+        # --- CONDENSED HIGH-DETAIL PROMPT ---
+        prompt = (
+            "**VISION TASK: STRICT TEXT & DATA EXTRACTION.**\n"
+            "1. **GAME/SQUAD:** Transcribe player names/ratings/bench EXACTLY.\n"
+            "2. **HOMEWORK:** Transcribe the question verbatim. Ignore fluff.\n"
+            "3. **GRAPH:** Report stability (flat/spikes) and values.\n"
+            "4. **GENERAL:** Brief objective description."
+        )
+        try:
+            # describe_image uses internal generation, simple retry is fine
+            result = self._safe_generate(prompt, image_data=image_data)
+            if result: return f"{result}"
+        except Exception:
+            pass
+        return "[Analysis Failed]"
+
+    # --- ORIGINAL IMPLEMENTATION (COMMENTED OUT) ---
+    # def extract_contact_info_from_message(self, message):
+    #     """
+    #     Extracts explicitly stated contact information (Name, Gender, Post/Role).
+    #     STRICT ZERO-HALLUCINATION & NO ASSUMPTION:
+    #     - Only extracts if the user explicitly introduced themselves.
+    #     - Ignores conversational phrases ('I am fine', 'I am busy', 'I am coming').
+    #     - Returns dict with keys 'name', 'gender', 'post' or None.
+    #     """
+    #     if not message or len(message.strip()) < 3:
+    #         return None
+    #
+    #     msg_lower = message.lower().strip()
+    #
+    #     # Fast skip: if no identity-related keywords are in message, skip to avoid API calls
+    #     triggers = [
+    #         "my name is", "my names are", "name is", "call me", "u fit call me",
+    #         "this is", "na me be", "na me", "i be", "i am", "i'm", "im "
+    #     ]
+    #     has_trigger = any(t in msg_lower for t in triggers)
+    #     if not has_trigger:
+    #         return None
+    #
+    #     # 1. Regex check for standard introduction: "my name is [Name]"
+    #     m_name = re.search(r'(?:my name is|my names are|name is)\s+([a-zA-Z]{2,20}(?:\s+[a-zA-Z]{2,20})?)', message, re.IGNORECASE)
+    #     if m_name:
+    #         candidate = m_name.group(1).strip()
+    #         if not any(stop in candidate.lower().split() for stop in ["not", "fine", "good", "a", "the", "typing", "busy"]):
+    #             gender = "Male" if any(w in msg_lower.split() for w in ["guy", "boy", "male", "man"]) else ("Female" if any(w in msg_lower.split() for w in ["girl", "babe", "female", "lady", "woman"]) else None)
+    #             return {"name": candidate.title(), "gender": gender, "post": None}
+    #
+    #     # 2. Regex check for: "call me [Name]"
+    #     m_call = re.search(r'(?:call me|u can call me|you can call me)\s+([a-zA-Z]{2,20})', message, re.IGNORECASE)
+    #     if m_call:
+    #         candidate = m_call.group(1).strip()
+    #         if candidate.lower() not in ["crazy", "back", "later", "now", "again", "bro", "boss", "out"]:
+    #             return {"name": candidate.title(), "gender": None, "post": None}
+    #
+    #     # 3. LLM Zero-Hallucination Extraction
+    #     prompt = (
+    #         f"**STRICT ZERO-HALLUCINATION DATA EXTRACTION**\n"
+    #         f"Analyze this WhatsApp message: \"{message}\"\n\n"
+    #         "TASK: Did the user EXPLICITLY state their OWN real name, gender, or role/department?\n"
+    #         "RULES:\n"
+    #         "1. NEVER assume, guess, or infer.\n"
+    #         "2. If the user did NOT directly state their real name, output 'NAME: NONE'.\n"
+    #         "   (Phrases like 'I am fine', 'I am tired', 'I am here', 'I am coming', 'I am sleeping', 'How far', 'Who be this' are NOT names!).\n"
+    #         "3. If they stated their gender (e.g. 'I\'m a guy', 'I\'m a female student'), output 'GENDER: Male' or 'GENDER: Female'. Otherwise 'GENDER: NONE'.\n"
+    #         "4. If they stated a post/department (e.g. 'Mechatronics 300L', 'Class Rep'), output 'POST: <title>'. Otherwise 'POST: NONE'.\n\n"
+    #         "Output EXACTLY 3 lines:\n"
+    #         "NAME: <name or NONE>\n"
+    #         "GENDER: <Male or Female or NONE>\n"
+    #         "POST: <role or NONE>"
+    #     )
+    #
+    #     try:
+    #         res = self._safe_generate(prompt)
+    #         if not res:
+    #             return None
+    #
+    #         extracted = {"name": None, "gender": None, "post": None}
+    #         for line in res.split('\n'):
+    #             line = line.strip()
+    #             if line.startswith("NAME:"):
+    #                 val = line.split(":", 1)[1].strip()
+    #                 if val.upper() != "NONE" and len(val) >= 2 and val.replace(" ", "").isalpha():
+    #                     extracted["name"] = val.title()
+    #             elif line.startswith("GENDER:"):
+    #                 val = line.split(":", 1)[1].strip()
+    #                 if val.upper() in ["MALE", "FEMALE"]:
+    #                     extracted["gender"] = val.capitalize()
+    #             elif line.startswith("POST:"):
+    #                 val = line.split(":", 1)[1].strip()
+    #                 if val.upper() != "NONE" and len(val) >= 2:
+    #                     extracted["post"] = val
+    #
+    #         if extracted["name"] or extracted["gender"] or extracted["post"]:
+    #             print(f"   🎯 [Info Extracted] From '{message[:40]}...': {extracted}")
+    #             return extracted
+    #     except Exception as e:
+    #         print(f"   ⚠️ Info extraction error: {e}")
+    #     return None
+
+    # --- UPDATED IMPLEMENTATION (WITH PHONE NUMBER EXTRACTION) ---
+    def extract_contact_info_from_message(self, message):
+        """
+        Extracts explicitly stated contact information (Name, Phone, Gender, Post/Role).
+        STRICT ZERO-HALLUCINATION & NO ASSUMPTION:
+        - Only extracts if the user explicitly introduced themselves or shared contact digits.
+        - Ignores conversational phrases ('I am fine', 'I am busy', 'I am coming').
+        - Returns dict with keys 'name', 'phone', 'gender', 'post' or None.
+        """
+        if not message or len(message.strip()) < 3:
+            return None
+
+        msg_lower = message.lower().strip()
+
+        # Phone number pattern check (Nigerian 070/080/090/081 or +234, or standard intl digits)
+        m_phone = re.search(r'(\+?234\s?[789][01]\d[\d\s-]{7,10}|0[789][01]\d[\d\s-]{7,9}|\+?\d[\d\s-]{9,15})', message)
+        extracted_phone = None
+        if m_phone:
+            clean_digits = re.sub(r'[\s\-()]', '', m_phone.group(1))
+            if len(clean_digits) >= 10:
+                extracted_phone = clean_digits
+
+        # Fast skip: if no identity or contact related keywords or phone digits are in message, skip
+        triggers = [
+            "my name is", "my names are", "name is", "call me", "u fit call me",
+            "this is", "na me be", "na me", "i be", "i am", "i'm", "im ",
+            "my number", "phone number", "reach me on", "reach me at", "call me on", "my line is"
+        ]
+        has_trigger = any(t in msg_lower for t in triggers) or (extracted_phone is not None)
+        if not has_trigger:
+            return None
+
+        # 1. Regex check for standard introduction: "my name is [Name]"
+        m_name = re.search(r'(?:my name is|my names are|name is)\s+([a-zA-Z]{2,20}(?:\s+[a-zA-Z]{2,20})?)', message, re.IGNORECASE)
+        if m_name:
+            candidate = m_name.group(1).strip()
+            if not any(stop in candidate.lower().split() for stop in ["not", "fine", "good", "a", "the", "typing", "busy"]):
+                gender = "Male" if any(w in msg_lower.split() for w in ["guy", "boy", "male", "man"]) else ("Female" if any(w in msg_lower.split() for w in ["girl", "babe", "female", "lady", "woman"]) else None)
+                return {"name": candidate.title(), "phone": extracted_phone, "gender": gender, "post": None}
+
+        # 2. Regex check for: "call me [Name]"
+        m_call = re.search(r'(?:call me|u can call me|you can call me)\s+([a-zA-Z]{2,20})', message, re.IGNORECASE)
+        if m_call:
+            candidate = m_call.group(1).strip()
+            if candidate.lower() not in ["crazy", "back", "later", "now", "again", "bro", "boss", "out"]:
+                return {"name": candidate.title(), "phone": extracted_phone, "gender": None, "post": None}
+
+        # If phone was explicitly shared without explicit name
+        if extracted_phone and not any(t in msg_lower for t in ["my name", "name is", "call me"]):
+            return {"name": None, "phone": extracted_phone, "gender": None, "post": None}
+
+        # 3. LLM Zero-Hallucination Extraction
+        prompt = (
+            f"**STRICT ZERO-HALLUCINATION DATA EXTRACTION**\n"
+            f"Analyze this WhatsApp message: \"{message}\"\n\n"
+            "TASK: Did the user EXPLICITLY state their OWN real name, gender, or role/department?\n"
+            "RULES:\n"
+            "1. NEVER assume, guess, or infer.\n"
+            "2. If the user did NOT directly state their real name, output 'NAME: NONE'.\n"
+            "   (Phrases like 'I am fine', 'I am tired', 'I am here', 'I am coming', 'I am sleeping', 'How far', 'Who be this' are NOT names!).\n"
+            "3. If they stated their gender (e.g. 'I\'m a guy', 'I\'m a female student'), output 'GENDER: Male' or 'GENDER: Female'. Otherwise 'GENDER: NONE'.\n"
+            "4. If they stated a post/department (e.g. 'Mechatronics 300L', 'Class Rep'), output 'POST: <title>'. Otherwise 'POST: NONE'.\n\n"
+            "Output EXACTLY 3 lines:\n"
+            "NAME: <name or NONE>\n"
+            "GENDER: <Male or Female or NONE>\n"
+            "POST: <role or NONE>"
+        )
+
+        try:
+            res = self._safe_generate(prompt)
+            if not res:
+                return {"name": None, "phone": extracted_phone, "gender": None, "post": None} if extracted_phone else None
+
+            extracted = {"name": None, "phone": extracted_phone, "gender": None, "post": None}
+            for line in res.split('\n'):
+                line = line.strip()
+                if line.startswith("NAME:"):
+                    val = line.split(":", 1)[1].strip()
+                    if val.upper() != "NONE" and len(val) >= 2 and val.replace(" ", "").isalpha():
+                        extracted["name"] = val.title()
+                elif line.startswith("GENDER:"):
+                    val = line.split(":", 1)[1].strip()
+                    if val.upper() in ["MALE", "FEMALE"]:
+                        extracted["gender"] = val.capitalize()
+                elif line.startswith("POST:"):
+                    val = line.split(":", 1)[1].strip()
+                    if val.upper() != "NONE" and len(val) >= 2:
+                        extracted["post"] = val
+
+            if extracted["name"] or extracted["phone"] or extracted["gender"] or extracted["post"]:
+                print(f"   🎯 [Info Extracted] From '{message[:40]}...': {extracted}")
+                return extracted
+        except Exception as e:
+            print(f"   ⚠️ Info extraction error: {e}")
+
+        return None
+
+    def extract_event_data(self, message, sender):
+        now = datetime.now()
+        prompt = (
+            f"Now: {now.strftime('%A %d %B %H:%M')}\nMsg: '{message}' from {sender}\n"
+            f"**TASK:** JSON Extraction: {{'event':'Title','course':'Code','date':'YYYY-MM-DD','time':'HH:MM|ASK','note':'Short Note'}}\n"
+            f"**RULES:** Infer dates (tomorrow, next fri). Context for time. If no event, return 'None'."
+        )
+        result = self._safe_generate(prompt)
+
+        # Check for 'event' key instead of outright banning the word 'None' in the raw text
+        if result and "event" in result.lower():
+            try:
+                clean_json = result.replace("```json", "").replace("```", "").strip()
+                data = json.loads(clean_json)
+                if isinstance(data, list): data = data[0] if data else None
+                if data and 'event' in data:
+                    if str(data['event']).lower() != 'none':
+                        return data
+            except:
+                pass
+        return None
+
+    # --- NEW: MEMORY COMPRESSION FEATURE (FLASH POWERED) ---
+    def compress_chat_history(self, chat_name):
+        """Reads the full log file, summarizes it via Flash, and stores in DB with a 24h cooldown."""
+        try:
+            # 1. 24-hour Cooldown Check
+            summary, last_updated = self.history.db.get_chat_summary(chat_name)
+            if last_updated:
+                try:
+                    last_dt = datetime.strptime(last_updated, "%Y-%m-%d %H:%M:%S")
+                    if datetime.now() - last_dt < timedelta(hours=24):
+                        return  # Skip, already summarized within the last 24h
+                except Exception:
+                    pass
+
+            raw_log = self.history.get_raw_log_for_compression(chat_name)
+            if len(raw_log) < 2000:  # Only compress if log is decent size (~2KB)
+                return
+
+            print(f"   🗜️ Compressing Memory for {chat_name} (via Gemini 3.5 Flash)...")
+
+            prompt = (
+                f"**SYSTEM TASK: MEMORY COMPRESSION**\n"
+                f"The following is a raw chat log. Please summarize the key events, facts learned about users, "
+                f"relationships, and pending topics into a concise paragraph. \n"
+                f"Ignore trivial greetings. Focus on long-term context.\n\n"
+                f"*** RAW LOG ***\n{raw_log[-5000:]}"  # Limit to last 5000 chars to save tokens
+            )
+
+            # Dedicated Flash call — fast execution without touching main model rotation!
+            response = self.client.models.generate_content(
+                model="gemini-3.5-flash", contents=prompt
+            )
+            summary_text = response.text.strip() if response and response.text else None
+
+            if summary_text:
+                self.history.db.save_chat_summary(chat_name, summary_text)
+                print(f"   ✅ Memory Compressed & Saved (Gemini 3.5 Flash).")
+        except Exception:
+            pass
+
+    def generate_reply(self, chat_name, sender, message, is_must_reply, quote_text=None, image_data=None,
+                       document_path=None, audio_path=None, is_group=False):
+        is_dm = not is_group
+
+        # --- BANNED INPUTS ---
+        if any(b in message.lower() for b in Config.BANNED_INPUTS):
+            if is_dm:
+                return random.choice(["Ok", "👍"])
+            else:
+                return "[IGNORE]"
+
+        if message.strip() == "[Sticker]" and not is_must_reply: return "[IGNORE]"
+
+        final_context_msg = message
+
+        # --- IMAGE ANALYSIS CONFIG CHECK ---
+        if image_data:
+            if isinstance(image_data, list):
+                valid_imgs = [x for x in image_data if x is not None]
+                image_data = valid_imgs if valid_imgs else None
+
+        should_analyze_image = False
+        if image_data:
+            if is_dm:
+                if Config.ENABLE_IMAGE_ANALYSIS_DM:
+                    should_analyze_image = True
+                else:
+                    print("   🚫 Image Analysis Disabled for DM. Sending excuse.")
+                    return random.choice([
+                        "Omo, I no fit open this image now. My network somehow.",
+                        "I can't load this image, data low.",
+                        "Send as file? I can't view this one.",
+                        "Abeg tell me wetin dey there, I no fit open am."
+                    ])
+            elif is_group and Config.ENABLE_IMAGE_ANALYSIS_GROUP:
+                should_analyze_image = True
+            else:
+                image_data = None
+        # --- ORIGINAL (COMMENTED OUT) ---
+        # elif "[Image Attached]" in final_context_msg and not image_data:
+        #     if is_dm:
+        #         return random.choice([
+        #             "I can't load this image right now.",
+        #             "Send as file? I can't view this photo.",
+        #             "My network no gree download this picture."
+        #         ])
+        #     else:
+        #         return "[IGNORE]"
+
+        # --- UPDATED: Cached Visual Memory Check (Zero-Cost Follow-ups) ---
+        elif "[Image Attached]" in final_context_msg and not image_data:
+            cached_vis = self.get_image_analysis(chat_name)
+            if cached_vis:
+                final_context_msg += f"\n[RECENT IMAGE VISUAL BREAKDOWN (0 API TOKENS - FROM MEMORY)]:\n{cached_vis}\n"
+            elif is_dm:
+                return random.choice([
+                    "I can't load this image right now.",
+                    "Send as file? I can't view this photo.",
+                    "My network no gree download this picture."
+                ])
+            else:
+                return "[IGNORE]"
+
+        if should_analyze_image and image_data:
+            # 1. Zero-Cost Local Windows OCR First (0 API tokens!)
+            local_ocr_text = None
+            try:
+                import media_extractor
+                local_ocr_text = media_extractor.extract_image_ocr(image_data)
+            except Exception as e:
+                pass
+
+            if local_ocr_text and len(local_ocr_text) > 25:
+                print(f"   👁️ Local Windows OCR detected {len(local_ocr_text)} chars (0 API tokens used).")
+                final_context_msg += f" [EXTRACTED IMAGE TEXT (0 TOKENS)]:\n{local_ocr_text}\n"
+                self.history.save_chat(chat_name, "System", f"[Local OCR]: {local_ocr_text[:200]}")
+                if any(h in local_ocr_text.upper() for h in ["ASSIGNMENT", "HOMEWORK", "QUESTION", "CALCULATE", "SOLVE", "DERIVE"]):
+                    dynamic_homework_override = (
+                        "\n\n🚨 **CRITICAL OVERRIDE: HOMEWORK/EXAM QUESTION DETECTED!** 🚨\n"
+                        "IGNORE all rules about keeping your reply short or using [IGNORE].\n"
+                        "You MUST solve the homework problem shown in the image step-by-step.\n"
+                        "Do NOT give excuses, do NOT complain, do NOT act lazy. SOLVE IT brilliantly and completely!"
+                    )
+                # Text extracted locally for free: don't burn tokens sending heavy image payload to Gemini!
+                image_data = None
+            else:
+                # --- ORIGINAL (COMMENTED OUT) ---
+                # # 2. Gameplay screens, photos, or memes: Feed directly into ONE unified multimodal reply!
+                # # Skips redundant describe_image() to eliminate double API burn!
+                # print("   👀 Visual photo detected. Feeding directly into unified multimodal reply (1 call, 0 double-burn).")
+                # final_context_msg += " [Photo Attached - Analyze the image and respond directly in your reply]"
+
+                # --- UPDATED: Single-Run Multimodal Scan with Cached Visual Memory Extraction ---
+                print("   👀 Visual photo detected. Feeding directly into unified multimodal reply (1 call, 0 double-burn).")
+                final_context_msg += (
+                    " [Photo Attached - Analyze the image and respond directly in your reply as Udo. "
+                    "CRITICAL: At the VERY END of your reply, ALWAYS include a hidden visual analysis tag: "
+                    "[VISUAL_ANALYSIS: Thorough detailed breakdown of all visual content in this image: all readable text, UI elements, objects, banner text, layout, people, colors, and context]. "
+                    "This visual breakdown will be cached in local memory so you can answer future questions about this image with 0 token waste without re-scanning!]"
+                )
+
+        # --- ZERO-TOKEN CACHED VISUAL MEMORY LOOKUP FOR FOLLOW-UP QUESTIONS ---
+        if not image_data:
+            cached_vis = self.get_image_analysis(chat_name)
+            if cached_vis and any(k in message.lower() for k in ("image", "photo", "picture", "pic", "describe", "look at", "what's in", "wetin dey there", "show", "screen", "laptop", "banner", "front", "details")):
+                print("   🖼️ [Visual Memory Activated] Answering from cached visual breakdown (0 image tokens).")
+                final_context_msg += (
+                    f"\n\n[RECENT IMAGE VISUAL BREAKDOWN (0 API TOKENS - FROM MEMORY)]:\n"
+                    f"{cached_vis}\n"
+                    f"(Use this remembered visual breakdown to answer the user's questions about the image completely and accurately. DO NOT claim you cannot see it or ask them to re-send)."
+                )
+
+        # --- RETROSPECTIVE & VAGUE REFERENCE CONTEXT AWARENESS ---
+        retrospective_indicators = [
+            "did you see the message", "did you see my message", "did you see what i sent",
+            "you see the message", "you see what i sent", "check what i sent",
+            "did you get my message", "did you read what i sent", "wetin i send yesterday",
+            "message i sent yesterday", "message i sent earlier", "did you see that",
+            "you saw what i sent", "did you check what i sent"
+        ]
+        if any(rk in message.lower() for rk in retrospective_indicators):
+            final_context_msg += (
+                "\n[SYSTEM_NOTE: Context Awareness on Past Messages - The user is asking about a past message. "
+                "Check the conversation history carefully. If there are multiple past messages or if their reference is ambiguous, "
+                "DO NOT pretend or fabricate. Ask naturally in character which specific message or topic they are referring to "
+                "(e.g., 'Which one specifically?', 'Which message be that?', 'The one about what?').]"
+            )
+
+        # --- DOCUMENT HANDLING (PDF/DOCX) ---
+        if document_path:
+            filename = document_path.split(os.sep)[-1]
+            try:
+                import media_extractor
+                doc_text = media_extractor.extract_document_text(document_path)
+                if doc_text:
+                    final_context_msg += f" [EXTRACTED DOCUMENT CONTENT ({filename})]:\n{doc_text}\n"
+                    # Zero-cost local extraction succeeded: clear path so Gemini avoids slow & expensive File API upload
+                    document_path = None
+                else:
+                    final_context_msg += f" [SYSTEM_NOTE: Document '{filename}' attached. Use this filename to determine the topic if no caption is provided.]"
+            except Exception as e:
+                print(f"   ⚠️ Local doc extraction fallback: {e}")
+                final_context_msg += f" [SYSTEM_NOTE: Document '{filename}' attached. Use this filename to determine the topic if no caption is provided.]"
+
+        # --- ZERO-COST WEB LINK PREVIEW ---
+        if "http://" in message or "https://" in message:
+            try:
+                import media_extractor
+                link_preview = media_extractor.extract_link_preview(message)
+                if link_preview:
+                    final_context_msg += f" {link_preview}"
+            except Exception:
+                pass
+
+        # --- AUDIO HANDLING (VOICE NOTES) ---
+        if audio_path:
+            final_context_msg += f" [SYSTEM_NOTE: Audio/Voice Note attached. The bot will upload and listen now.]"
+
+        # --- SMART CONTACT RESOLUTION (NEW) ---
+        resolved_name, is_known = self.data.contacts.resolve_name(sender)
+
+        unknown_number_instruction = ""
+        if not is_known and is_dm:
+            unknown_number_instruction = (
+                f"**⚠️ CONTACT CONTEXT:** This user ({sender}) is an unsaved number.\n"
+                "- **DO NOT FORCE FOR NAME:** Never demand, pester, interrogate, or force the user for their name or identity. Answer their inquiry naturally and casually.\n"
+                "- **RULE OF AI BOT (NEVER ASSUME / NEVER HALLUCINATE):** Never assume who they are, their gender, or their background. Respond neutrally and directly until they explicitly tell you who they are."
+            )
+        else:
+            sender = resolved_name
+
+            # --- GATHER CONTEXT ---
+        is_admin = any(admin.lower() in sender.lower() for admin in Config.ADMINS)
+
+        mood_instruction = self.mood_manager.get_mood_instruction(message, sender, is_admin)
+
+        system_base = get_personality_prompt(chat_name, message, Config, is_group=is_group,
+                                             mood_instruction=mood_instruction)
+                                             
+        # Append dynamic homework override if it was set
+        if 'dynamic_homework_override' in locals():
+            system_base += dynamic_homework_override
+
+        # --- NEW: FETCH FORMATTED HISTORY (WITH SUMMARY) ---
+        full_history = self.history.get_formatted_history(chat_name, limit=20)
+
+        knowledge_block = self.data.get_combined_knowledge()
+        schedule_block = self.schedule.get_upcoming_events()
+        user_facts = self.user_manager.get_facts(sender)
+
+        recent_activity = ""
+        boss_instr = ""
+        alarm_rule = "4. **PERSONAL Qs:** If user asks for personal bot details you don't know, output `[PERSONAL_ALARM]`."
+
+        if is_admin:
+            boss_instr = (
+                f"\n**👑 ADMIN MODE ACTIVATED ({sender} is your Creator):**\n"
+                "1. **NO SECRETS:** You are talking to your creator. **NEVER** output `[PERSONAL_ALARM]`. Give a funny answer like 'Na you get database'.\n"
+                "2. **META-QUESTIONS:** If he asks about your behavior, talk about your code honestly but in character.\n"
+                "3. **TREAT AS EQUAL:** Do NOT ass-kiss. NEVER call him 'Boss', 'Sir', or 'Creator' in your replies. Speak to him like a normal guy.\n"
+            )
+            alarm_rule = "4. **PERSONAL Qs (ADMIN EXCEPTION):** Do NOT trigger alarms for the Admin. Answer freely or make a joke."
+
+        if is_admin and any(k in message.lower() for k in ["summary", "log", "report", "update"]):
+            recent_activity = self.history.get_recent_contacts(limit=5) + "\n" + self.history.get_recent_chat_summaries(
+                limit=3, lines_per_chat=20)
+
+        quote_context = f"\n**Replying to:** '{quote_text}'\n" if quote_text else ""
+
+        # --- STALE CONTEXT & DYNAMIC GREETING DETECTION (ROBUST) ---
+        stale_context_instruction = ""
+        dynamic_greeting_instruction = ""
+        time_diff = None
+        # --- ORIGINAL (COMMENTED OUT) ---
+        # try:
+        #     # FLEXIBLE REGEX: Captures [29/01/26 14:30], [2026-09-16 14:30], etc.
+        #     timestamps = re.findall(r'\[(\d{1,4}[/-]\d{1,2}[/-]\d{2,4}\s+\d{1,2}:\d{2}(?:\s?[APap][Mm])?(?::\d{2})?)\]', full_history)
+        #     if timestamps:
+        #         last_ts_str = timestamps[-1]
+        #         last_ts = None
+        #         formats = [
+        #             "%Y-%m-%d %H:%M",     # ISO: 2026-09-16 14:30
+        #             "%d/%m/%y %H:%M",     # UK: 29/01/26 14:30
+        #             "%d/%m/%Y %H:%M",     # UK: 29/01/2026 14:30
+        #             "%m/%d/%y %H:%M",     # US: 01/29/26 14:30
+        #             "%m/%d/%Y %H:%M",     # US: 01/29/2026 14:30
+        #             "%d/%m/%y %I:%M %p",  # UK: 29/01/26 02:30 PM
+        #             "%d/%m/%Y %I:%M %p",  # UK: 29/01/2026 02:30 PM
+        #             "%m/%d/%y %I:%M %p",  # US: 01/29/26 02:30 PM
+        #             "%m/%d/%Y %I:%M %p",  # US: 01/29/2026 02:30 PM
+        #             "%d/%m/%y %H:%M:%S"   # With seconds
+        #         ]
+        #         for fmt in formats:
+        #             try:
+        #                 last_ts = datetime.strptime(last_ts_str, fmt)
+        #                 break
+        #             except ValueError:
+        #                 continue
+        #         if last_ts:
+        #             now = datetime.now()
+        #             time_diff = now - last_ts
+        #             if time_diff > timedelta(hours=6):
+        #                 print(f"   🕒 Time Gap Detected ({time_diff}). Resetting Context.")
+
+        # --- UPDATED: Universal Timestamp Parser (Handles [TIME, DATE], [DATE, TIME], [ISO]) ---
+        try:
+            bracket_candidates = re.findall(r'\[([^\]\r\n]+)\]', full_history)
+            last_ts = None
+
+            for cand in reversed(bracket_candidates):
+                cand_clean = cand.strip()
+                if not any(c.isdigit() for c in cand_clean) or ":" not in cand_clean:
+                    continue
+                normalized = re.sub(r'\s+', ' ', cand_clean.replace(',', ' ')).strip()
+                normalized = normalized.replace('[', '').replace(']', '').strip()
+
+                formats = [
+                    "%I:%M %p %m/%d/%Y",
+                    "%I:%M %p %d/%m/%Y",
+                    "%H:%M %m/%d/%Y",
+                    "%H:%M %d/%m/%Y",
+                    "%m/%d/%Y %I:%M %p",
+                    "%d/%m/%Y %I:%M %p",
+                    "%m/%d/%y %I:%M %p",
+                    "%d/%m/%y %I:%M %p",
+                    "%Y-%m-%d %H:%M",
+                    "%Y-%m-%d %I:%M %p",
+                    "%m/%d/%Y %H:%M",
+                    "%d/%m/%Y %H:%M",
+                    "%d/%m/%y %H:%M",
+                    "%d/%m/%y %H:%M:%S",
+                ]
+
+                for fmt in formats:
+                    try:
+                        last_ts = datetime.strptime(normalized, fmt)
+                        break
+                    except ValueError:
+                        continue
+
+                if last_ts:
+                    break
+
+            if last_ts:
+                now = datetime.now()
+                time_diff = now - last_ts
+                if time_diff.total_seconds() < 0:
+                    time_diff = timedelta(seconds=0)
+
+                if time_diff > timedelta(hours=6):
+                    print(f"   🕒 Time Gap Detected ({time_diff}). Resetting Context.")
+                    stale_context_instruction = (
+                        f"\n**🕒 TIME GAP DETECTED:** The previous messages are OLD (sent {time_diff} ago).\n"
+                        "1. **STOP PENDING TASKS:** Do not continue the immediate flow of the old conversation.\n"
+                        "2. **NEW CONTEXT:** Treat the new message as the primary topic."
+                    )
+        except Exception as e:
+            print(f"   ⚠️ Date parsing warning: {e}")
+
+        # --- DYNAMIC CASUAL GREETING CHECK ---
+        clean_user_msg = re.sub(r'[^\w\s]', '', message.lower()).strip()
+        common_greetings = {"how far", "hw far", "yo", "sup", "what's up", "whats up", "hey", "hi", "howfa", "how fa"}
+        is_greeting_only = clean_user_msg in common_greetings or (any(clean_user_msg.startswith(g) for g in ["how far", "hw far", "whats up", "what's up"]) and len(clean_user_msg.split()) <= 3)
+
+        if is_greeting_only:
+            if time_diff and time_diff >= timedelta(days=2):
+                dynamic_greeting_instruction = (
+                    f"\n🚨 **DYNAMIC GREETING (LONG TIME NO CHAT - {time_diff.days} DAYS GAP):**\n"
+                    "This person hasn't texted you in days or weeks. Do NOT say 'I dey' or ask 'wetin dey happen'.\n"
+                    "React with classic sarcastic Nigerian disbelief:\n"
+                    "Choose strictly ONE: 'Who died', 'See who remember me', or 'You still dey alive?'.\n"
+                    "STRICT LIMIT: Max 3 words. Absolutely NO extra sentences or follow-up questions."
+                )
+            else:
+                dynamic_greeting_instruction = (
+                    "\n🚨 **DYNAMIC GREETING (CASUAL / ACTIVE CHAT):**\n"
+                    "The user sent a simple greeting. Reply with an effortless, closed Nigerian status:\n"
+                    "Choose strictly ONE: 'I dey', 'I just dey', 'I\'m alive', or 'Active'.\n"
+                    "CRITICAL: Absolutely DO NOT add questions like 'wetin dey happen', 'wetin dey sup', or 'how you dey'.\n"
+                    "STRICT LIMIT: Max 2-3 words. Reply and stop talking immediately."
+                )
+
+        # --- INSTRUCTION BLOCKS ---
+        mem_instr = (
+            "**MEMORY PROTOCOL:**\n"
+            "1. ONLY save **PERMANENT FACTS** (e.g., Name, Tribe, Team, Hobbies, Job, Birthday).\n"
+            "2. **DO NOT** save temporary/transient states (e.g., 'needs account number', 'is eating', 'is busy', 'sent message since Thursday').\n"
+            "3. **SYNTAX:** Append `[MEMORY: <concise fact>]` to your reply ONLY if it's a permanent fact.\n"
+            "4. **CONTACT SAVING:** If an unknown number tells you their name (e.g., 'I am Sarah'), OR if anyone shares their phone number, OR if you are asked to save/update a contact (e.g., 'Save Mum's number as 080...'), output `[CONTACT: <Phone>|<Name>]` so it is automatically saved.\n"
+            f"{alarm_rule}"
+        )
+
+        know_instr = (
+            "**KNOWLEDGE & WEB SEARCH:**\n"
+            "1. **USE GOOGLE SEARCH:** If the user asks for LIVE information (e.g., 'Chelsea score', 'Dollar rate', 'Who won BBNaija', 'News today'), USE THE SEARCH TOOL. Do not say 'I don't know' or 'I don't have access'.\n"
+            "2. **NIGERIAN POP CULTURE (CRITICAL):** If someone mentions a Nigerian comedian, skit maker, content creator, influencer, musician, celebrity, or slang phrase you don't immediately know (e.g., 'Dan Zigerr', 'Portable', 'Papaya Ex', 'ofu elbow ofu anya'), USE THE SEARCH TOOL immediately. Do NOT say 'who be that' or play dumb — Nigerians will instantly know you're fake if you don't know their celebrities.\n"
+            "3. **ANSWER DIRECTLY:** After searching, give the answer directly in your persona style. No 'According to search results' robot talk."
+        )
+
+        audio_instr = ""
+        if audio_path:
+            audio_instr = (
+                "**AUDIO/VOICE NOTES (CRITICAL):** I have attached an audio file. LISTEN to it.\n"
+                "1. Start your response with `[TRANSCRIPT: <summary of what was said>]` so I can remember it later.\n"
+                "2. If the audio makes no sense, is purely background noise, or is completely unintelligible, IGNORE all other instructions and output EXACTLY: 'I no understand wetin dey this vn' or 'I don't understand what is in this vn'. Do NOT try to guess.\n"
+                "3. If you clearly understand it, reply naturally to what they said."
+            )
+        elif "[Audio" in final_context_msg or "Voice Note" in final_context_msg or "vn" in final_context_msg.lower():
+            audio_instr = (
+                "**AUDIO/VOICE NOTES:** The user sent a voice note, but I couldn't download it. "
+                "Just reply with something like 'Omo I no fit play this VN now' or 'My network bad, I no fit download this audio'."
+            )
+
+        file_ack_instr = "**FILE/DOC RECEIPT:** If a file is sent without a caption, check the **FILENAME**. If it implies a task (e.g. 'Assignment', 'Test', 'Code'), **SOLVE/ANALYZE** it immediately. If generic/unknown, just acknowledge casually (e.g. 'Seen')."
+
+        priority_instr = (
+            "**CONVERSATION FLOW & TIME:**\n"
+            "1. **CHECK HISTORY:** Look at the timestamps in the HISTORY block. If the user refers to a past message (e.g., 'Since Thursday', 'E don tey'), acknowledge the delay.\n"
+            "2. **CONTEXT:** If the user says 'I told you since Thursday', do NOT treat it as a new request. Apologize for forgetting.\n"
+            "3. **IGNORE SELF-EXCUSES:** If your previous message in history was an excuse like 'I dey fix something', 'I busy', or 'Network bad', but the user is now talking about 'Life', 'Football', or 'Jokes', **DROP THE EXCUSE**. Engage with the new topic immediately. Do not mention fixing anything unless asked.\n"
+            "4. Your reply must address the **CURRENT MSG** but respect the **timeline** of the chat."
+        )
+
+        clarity_instr = (
+            "**HUMAN BEHAVIOR & CONVERSATION RULES:**\n"
+            "1. **BE NATURAL, NOT DUMB:** NEVER ask obvious, rhetorical, or foolish questions. If someone shows you an image (like a lucky game pull), **USE the details in the image** to make a specific, hype comment (e.g., 'Epic Kuyt don land for your hand mad'). Deduce the obvious!\n"
+            "2. **CURIOSITY (WHEN NEEDED):** ONLY ask questions if vital context is genuinely missing.\n"
+            "3. **MESSAGE LENGTH (CRITICAL):** Keep ALL your replies extremely short. Respond with strictly ONE sentence or a brief phrase. Never write paragraphs or long explanations. Make your point and STOP talking.\n"
+            "4. **STRICTLY NO NAMES:** NEVER use the user's name or title (like 'Class Rep', 'Bro', 'Admin') in your replies. Just talk directly to them. It sounds robotic if you use their contact name.\n"
+            "5. **NEVER SAY 'I AM AI':** If asked why you think a certain way, say 'Na so I reason am'. STRICTLY FORBIDDEN to admit being a bot.\n"
+            "6. **NO FULL STOPS:** Never end your sentences with a full stop (.). Text exactly like a casual WhatsApp user.\n"
+            "7. **VIBE CHECK:** Don't be cringe or overly enthusiastic. Keep it chill, use pidgin slang naturally (UNLESS specifically instructed to speak proper English). If you have nothing cool to add, just output `[IGNORE]`.\n"
+            "8. **NO REPETITION (CRITICAL):** Rotate naturally between short closed phrases like 'I dey', 'I just dey', 'I\'m alive', 'Active'. Never invent cheesy variations or forced questions like 'wetin dey happen'."
+        )
+
+        if is_dm:
+            instr = (
+                f"**MODE: DM (Force Reply).**\n"
+                f"{priority_instr}\n"
+                f"{stale_context_instruction}\n"
+                f"{boss_instr}\n"
+                f"{know_instr}\n"
+                f"{clarity_instr}\n"
+                "1. **SCHEDULE:** Check Schedule Block. If missing, ask time.\n"
+                "2. **IMAGES:** Analyze content first (Homework->Solve, Game->Stats, Graph->Analyze).\n"
+                "3. **DOCUMENTS/AUDIO:** If a document or audio is attached, READ/LISTEN and summarize or answer based on it. **Trust the Filename** for context.\n"
+                f"4. {file_ack_instr}\n"
+                "5. **EXCUSES:** Use `[GAME_EXCUSE]` for game challenges, `[GENERAL_EXCUSE]` for favors. Never excuse analyzed images/docs.\n"
+                f"{unknown_number_instruction}\n"
+                f"{audio_instr}"
+            )
+        else:
+            if is_must_reply:
+                instr = (
+                    f"**MODE: GROUP (ACTIVE/ENGAGED).**\n"
+                    f"{priority_instr}\n"
+                    f"{stale_context_instruction}\n"
+                    f"{know_instr}\n"
+                    f"{clarity_instr}\n"
+                    "1. **Context:** You have been triggered (Dice Rolled or Mentioned).\n"
+                    "2. **Action:** Ideally, reply with a short comment or banter. Be witty and nonchalant.\n"
+                    "3. **Exception:** If the message is truly boring, dry, or unintelligible, you MUST output `[IGNORE]`. Do not force a weird reply.\n"
+                    "4. **Tone:** Casual, extremely short (max 5 words). Do not act like a customer service bot.\n"
+                    f"{audio_instr}"
+                )
+            else:
+                instr = (
+                    f"**MODE: GROUP (Passive).**\n"
+                    f"{stale_context_instruction}\n"
+                    f"{know_instr}\n"
+                    f"{clarity_instr}\n"
+                    "1. **Learn:** Output `[MEMORY: <fact>]` for new user info.\n"
+                    "2. **Engage:** Reply ONLY if mentioned or highly relevant. Else `[IGNORE]`.\n"
+                    "3. **Silence:** `[IGNORE]` if irrelevant."
+                )
+
+        prompt = (
+            f"{system_base}\n{knowledge_block}\n{schedule_block}\n{user_facts}\n{recent_activity}\n"
+            f"*** HISTORY (Conversation Flow/Context) ***\n{full_history}\n{quote_context}\n"
+            f"*** CURRENT MSG from {sender} (REPLY TO THIS) ***: {final_context_msg}\n"
+            f"{dynamic_greeting_instruction}\n"
+            f"{mem_instr}\n*** INST ***\n{instr}"
+        )
+
+        reply_text = self._safe_generate(prompt, image_data=image_data, document_path=document_path,
+                                         audio_path=audio_path)
+
+        if is_greeting_only and reply_text:
+            for q in ["wetin dey happen", "wetin dey sup", "how you dey", "wetin dey occur"]:
+                reply_text = re.sub(rf'\b{q}\b[?.]?', '', reply_text, flags=re.IGNORECASE).strip()
+
+        # --- DEBUG LOG ---
+        print(f"   🧠 AI Raw Output: '{reply_text}'")
+
+        # --- PARENT / ELDER SAFEGUARD (MUM / DAD CAN NEVER BE IGNORED) ---
+        is_parent_elder = any(p in chat_name.lower() or p in sender.lower() for p in ("mum", "mom", "mother", "dad", "father", "mama", "papa"))
+        if is_parent_elder and (not reply_text or "[IGNORE]" in reply_text):
+            print("   ❤️ [Parent Safeguard Activated] Suppressing [IGNORE] for Mum/Dad. Generating respectful fallback.")
+            reply_text = random.choice([
+                "Yes ma, I dey hear you.",
+                "Good day ma, I just dey see this.",
+                "Yes ma.",
+                "I dey with you ma."
+            ])
+
+        # NEW: Drain Battery after reply
+        if reply_text and "[IGNORE]" not in reply_text:
+            self.mood_manager.drain_battery(5)
+
+        # --- POST PROCESSING ---
+        # 1. Visual Analysis Memory Extraction & Caching (Single-Run Zero Token Waste)
+        if reply_text and "[VISUAL_ANALYSIS:" in reply_text:
+            try:
+                vis_match = re.search(r'\[VISUAL_ANALYSIS:\s*(.*?)\]', reply_text, re.DOTALL)
+                if vis_match:
+                    visual_breakdown = vis_match.group(1).strip()
+                    self.set_image_analysis(chat_name, visual_breakdown)
+                    self.history.save_chat(chat_name, "System", f"[Visual Memory]: {visual_breakdown}")
+                    print(f"   🖼️ [Visual Memory Saved]: {visual_breakdown[:80]}...")
+                    reply_text = reply_text.replace(vis_match.group(0), "").strip()
+            except Exception as e:
+                print(f"   ⚠️ Visual analysis extraction note: {e}")
+
+        # 2. Audio/Document Transcript Extraction
+        if reply_text and "[TRANSCRIPT:" in reply_text:
+            try:
+                transcript_match = re.search(r'\[TRANSCRIPT:\s*(.*?)\]', reply_text, re.DOTALL)
+                if transcript_match:
+                    transcript_content = transcript_match.group(1).strip()
+                    self.history.save_chat(chat_name, "System", f"[Audio/Doc Transcript]: {transcript_content}")
+                    print(f"   📝 Transcript Saved: {transcript_content[:50]}...")
+                    reply_text = reply_text.replace(transcript_match.group(0), "").strip()
+            except:
+                pass
+
+        # --- ORIGINAL CONTACT SAVING LOGIC (COMMENTED OUT) ---
+        # if reply_text and "[CONTACT:" in reply_text:
+        #     try:
+        #         match = re.search(r'\[CONTACT:\s*(.*?)\|(.*?)\]', reply_text)
+        #         if match:
+        #             phone_to_save = match.group(1).strip()
+        #             name_to_save = match.group(2).strip()
+        #             self.data.contacts.save_new_identity(phone_to_save, name_to_save)
+        #             print(f"   💾 Saved Contact: {name_to_save} -> {phone_to_save}")
+        #             reply_text = reply_text.replace(match.group(0), "").strip()
+        #     except:
+        #         pass
+
+        # --- UPDATED: CONTACT SAVING LOGIC (WITH ALIAS RESOLUTION & ERROR LOGGING) ---
+        if reply_text and "[CONTACT:" in reply_text:
+            try:
+                match = re.search(r'\[CONTACT:\s*(.*?)\|(.*?)\]', reply_text)
+                if match:
+                    phone_to_save = match.group(1).strip()
+                    name_to_save = match.group(2).strip()
+                    from bot_utils import resolve_contact_name
+                    resolved_name = resolve_contact_name(name_to_save)
+                    self.data.contacts.save_new_identity(phone_to_save, resolved_name)
+                    print(f"   💾 Saved Contact: {resolved_name} -> {phone_to_save}")
+                    reply_text = reply_text.replace(match.group(0), "").strip()
+            except Exception as e:
+                print(f"   ⚠️ Contact save error: {e}")
+
+        if reply_text and "[MEMORY:" in reply_text:
+            match = re.search(r'\[MEMORY:\s*(.*?)\]', reply_text)
+            if match:
+                raw_fact = match.group(1).strip()
+                is_valid_memory = self.user_manager.add_fact(sender, raw_fact)
+
+                clean_reply = reply_text.replace(match.group(0), "").strip()
+                if is_valid_memory:
+                    print(f"   🧠 Memory Saved: {raw_fact}")
+                else:
+                    print(f"   🗑️ Memory Discarded (Duplicate/Bad): {raw_fact}")
+
+                reply_text = clean_reply
+
+        # DM fallback — if AI returned nothing, let it stay silent rather than fake excuse
+        if is_dm and (not reply_text or "[IGNORE]" in reply_text):
+            print("   ⚠️ Gemini Failed/Ignored DM. Staying silent.")
+            return "[IGNORE]"
+
+        if not reply_text or "[IGNORE]" in reply_text: return "[IGNORE]"
+
+        if reply_text:
+            # --- PERSONAL ALARM: Only remaining system tag ---
+            if "[PERSONAL_ALARM]" in reply_text:
+                if is_admin:
+                    return "Omo, na you get database, check am yourself! 😂"
+                if "schedule" in message.lower():
+                    pass  # Allow schedule-related personal questions through
+                else:
+                    return "[PERSONAL_ALARM]"
+
+            reply_text = reply_text.replace("MODE.", "").strip()
+            if reply_text.startswith("Me:"): reply_text = reply_text[3:].strip()
+
+            # --- STRICT NO-FULL-STOP ENFORCEMENT ---
+            while reply_text.endswith('.'):
+                reply_text = reply_text[:-1].strip()
+
+            # --- ASYNC BACKGROUND MEMORY COMPRESSION (AFTER REPLY) ---
+            if random.random() < 0.1:
+                import threading
+                threading.Thread(target=self.compress_chat_history, args=(chat_name,), daemon=True).start()
+
+            return reply_text
+
+        return "[IGNORE]"
+    def parse_admin_command(self, command_text):
+        """
+        Parses commands like:
+        - 'send "message" to [Name] by [Time]'
+        - 'send to dad I am going home by 10'
+        - 'send How far to Young Dave and Bebe'
+        - 'Send Daddy Good morning sir... to dad'
+        Returns (targets_list, message_text, scheduled_timestamp_or_None)
+        """
+        import time
+        from bot_utils import resolve_contact_name
+        now_dt = datetime.now()
+        now_str = now_dt.strftime("%Y-%m-%d %I:%M %p")
+        now_ts = int(time.time())
+
+        prompt = f'''
+You are an advanced command parser for Udo, a WhatsApp bot.
+The admin sent this command: "{command_text}"
+The current date and time is: {now_str} (Unix timestamp: {now_ts})
+
+SYNTAX RULES:
+1. CONTACT RECIPIENT TRIGGER:
+   - The preposition "to " strictly triggers the recipient contact name(s)!
+   - Pattern A: 'Send [Message] to [Contact(s)]' (e.g. 'Send Daddy Good morning sir, please help me send money to buy data to dad' -> Contact is 'Dad', Message is 'Daddy Good morning sir, please help me send money to buy data')
+   - Pattern B: 'Send to [Contact(s)] [Message]' (e.g. 'Send to dad I am going home by 10' -> Contact is 'Dad', Message is 'I am going home', Time is 'by 10')
+   - Multiple contacts can be joined by 'and', commas (','), or '&' after 'to' (e.g. 'to Young Dave and Bebe', 'to Alice, Bob & Charlie').
+   - For 'tell [Contact] [Message]' or 'message [Contact] [Message]', the contact is immediately after 'tell'/'message'.
+2. SCHEDULED TIME TRIGGER:
+   - Words like 'by [time]', 'at [time]', 'in [duration]', 'tomorrow by [time]' trigger scheduled time.
+   - If present, calculate exact future Unix timestamp. If absent, output NONE.
+3. THE MESSAGE:
+   - The message is the actual text to be sent to the contact.
+   - Do NOT include the 'to [Contact]' routing trigger in the message.
+   - Preserve internal greetings (e.g. if the user says 'Send Daddy Good morning sir... to dad', 'Daddy Good morning sir...' IS the message!).
+
+Respond ONLY in this exact format (3 lines):
+TARGETS|Name1, Name2
+MESSAGE|Exact message text
+TIME|Timestamp or NONE
+'''
+        try:
+            response = self.client.models.generate_content(
+                model=self.model_name,
+                contents=prompt
+            )
+            raw_text = response.text.strip()
+            lines = raw_text.split('\n')
+            
+            targets_str = ""
+            message = ""
+            time_str = "NONE"
+
+            for line in lines:
+                line_clean = line.strip()
+                if line_clean.startswith("TARGETS|") or line_clean.startswith("TARGET|"):
+                    targets_str = line_clean.split('|', 1)[1].strip()
+                elif line_clean.startswith("MESSAGE|"):
+                    message = line_clean.split('|', 1)[1].strip()
+                elif line_clean.startswith("TIME|"):
+                    time_str = line_clean.split('|', 1)[1].strip()
+
+            # Parse and clean target recipients
+            targets = []
+            if targets_str:
+                parts = re.split(r'[,;&]|\band\b', targets_str, flags=re.IGNORECASE)
+                for p in parts:
+                    clean_p = p.strip()
+                    if clean_p.lower().startswith("to "):
+                        clean_p = clean_p[3:].strip()
+                    if clean_p and clean_p.lower() not in ["and", "&", "to"]:
+                        resolved = resolve_contact_name(clean_p)
+                        targets.append(resolved)
+
+            # Deduplicate while preserving order
+            unique_targets = []
+            for t in targets:
+                if t not in unique_targets:
+                    unique_targets.append(t)
+
+            sch_time = None
+            if time_str and time_str.upper() != 'NONE':
+                try:
+                    digits = re.search(r'\d{9,11}', time_str)
+                    if digits:
+                        sch_time = float(digits.group(0))
+                    else:
+                        sch_time = float(time_str)
+
+                    if sch_time and sch_time < time.time():
+                        sch_time += 86400  # tomorrow
+                except:
+                    sch_time = None
+
+            print(f"   🎯 Parsed Admin Command: Targets={unique_targets}, Msg='{message}', Time={sch_time}")
+            return unique_targets, message, sch_time
+
+        except Exception as e:
+            print(f"   ❌ Failed to parse admin command: {e}")
+            return [], None, None

@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Project Bailey — Udo Live Monitor</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-alt: #f1f5f9;
+      --text: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --green: #047857;
+      --green-soft: #ecfdf5;
+      --green-border: #a7f3d0;
+      --blue: #1d4ed8;
+      --blue-soft: #eff6ff;
+      --blue-border: #bfdbfe;
+      --red: #b91c1c;
+    }
+
+    body.dark {
+      --bg: #0b1117;
+      --surface: #161b22;
+      --surface-alt: #0f172a;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --border: #30363d;
+      --green: #10b981;
+      --green-soft: rgba(16, 185, 129, 0.14);
+      --green-border: rgba(16, 185, 129, 0.4);
+      --blue: #60a5fa;
+      --blue-soft: rgba(59, 130, 246, 0.14);
+      --blue-border: rgba(59, 130, 246, 0.4);
+      --red: #ef4444;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding-bottom: 3rem;
+    }
+
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .nav-wrap {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 0.85rem 1.25rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.55rem;
+      font-weight: 700;
+      font-size: 1rem;
+    }
+
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--green);
+      display: inline-block;
+    }
+
+    .nav-right {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.22rem 0.65rem;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      border: 1px solid var(--blue-border);
+      background: var(--blue-soft);
+      color: var(--blue);
+    }
+
+    .badge.ok {
+      border-color: var(--green-border);
+      background: var(--green-soft);
+      color: var(--green);
+    }
+
+    .badge.err {
+      border-color: rgba(185, 28, 28, 0.35);
+      background: rgba(185, 28, 28, 0.12);
+      color: var(--red);
+    }
+
+    .btn {
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      padding: 0.45rem 0.85rem;
+      border-radius: 0.5rem;
+      font-size: 0.8125rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn:hover { border-color: var(--green); color: var(--green); }
+    .btn-primary { background: var(--green); border-color: var(--green); color: #ffffff; }
+    .btn-primary:hover { opacity: 0.92; color: #ffffff; }
+    .btn-blue { background: var(--blue); border-color: var(--blue); color: #ffffff; }
+    .btn-blue:hover { opacity: 0.92; color: #ffffff; }
+
+    main {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 1.5rem 1.25rem 0;
+      display: flex;
+      flex-direction: column;
+      gap: 1.35rem;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 0.9rem;
+      padding: 1.25rem;
+    }
+
+    .hero-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+
+    h1 { font-size: clamp(1.35rem, 3vw, 1.75rem); letter-spacing: -0.02em; }
+    h2 { font-size: 1rem; margin-bottom: 0.25rem; }
+    .sub { font-size: 0.84rem; color: var(--muted); }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+      gap: 0.85rem;
+    }
+
+    .kpi-label {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .kpi-val {
+      margin-top: 0.3rem;
+      font-size: 1.15rem;
+      font-weight: 700;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    .pair-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 1rem;
+      margin-top: 0.85rem;
+    }
+
+    .pair-box {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 0.75rem;
+      padding: 1rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+    }
+
+    .qr-wrap {
+      text-align: center;
+    }
+
+    .qr-wrap img {
+      max-width: 230px;
+      width: 100%;
+      border-radius: 0.75rem;
+      background: #ffffff;
+      padding: 10px;
+      border: 1px solid var(--border);
+    }
+
+    .code-box {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 1.75rem;
+      font-weight: 800;
+      letter-spacing: 4px;
+      color: var(--green);
+      text-align: center;
+      padding: 0.5rem;
+      border-radius: 0.5rem;
+      background: var(--green-soft);
+      border: 1px solid var(--green-border);
+    }
+
+    .input-row {
+      display: flex;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+
+    input[type="text"] {
+      flex: 1 1 160px;
+      min-width: 0;
+      padding: 0.5rem 0.75rem;
+      border-radius: 0.5rem;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 0.85rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    .feed {
+      margin-top: 0.75rem;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 0.75rem;
+      padding: 0.65rem 0.85rem;
+      max-height: 360px;
+      overflow-y: auto;
+    }
+
+    .feed-row {
+      display: flex;
+      gap: 0.65rem;
+      padding: 0.55rem 0.25rem;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.82rem;
+    }
+
+    .feed-row:last-child { border-bottom: none; }
+    .tm { color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; flex-shrink: 0; }
+    .tag { font-weight: 700; min-width: 34px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .tag.in { color: var(--blue); }
+    .tag.out { color: var(--green); }
+    .tag.sys { color: var(--muted); }
+
+    .cmd-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+      margin-top: 0.75rem;
+    }
+
+    .cmd-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      padding: 0.65rem 0.85rem;
+      border-radius: 0.6rem;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      font-size: 0.82rem;
+    }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 0.15rem 0.45rem;
+      border-radius: 0.35rem;
+      font-size: 0.8rem;
+    }
+
+    .notice {
+      padding: 0.65rem 0.85rem;
+      border-radius: 0.6rem;
+      border: 1px solid var(--blue-border);
+      background: var(--blue-soft);
+      color: var(--blue);
+      font-size: 0.82rem;
+      display: none;
+    }
+
+    footer {
+      max-width: 960px;
+      margin: 2rem auto 0;
+      padding: 1rem 1.25rem 0;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.78rem;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    .toast {
+      position: fixed;
+      right: 1rem;
+      bottom: 1rem;
+      background: var(--text);
+      color: var(--bg);
+      padding: 0.55rem 0.9rem;
+      border-radius: 0.55rem;
+      font-size: 0.8rem;
+      font-weight: 600;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+    }
+
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="nav-wrap">
+      <div class="brand">
+        <span class="dot" aria-hidden="true"></span>
+        <span>Project Bailey &middot; Udo Bot</span>
+      </div>
+      <div class="nav-right">
+        <span class="badge ok">No Login Needed</span>
+        <span id="status-badge" class="badge">CONNECTING</span>
+        <button type="button" id="btn-toggle" class="btn btn-primary" onclick="togglePause()">Pause Bot</button>
+        <button type="button" id="themeBtn" class="btn" onclick="toggleTheme()">Dark Mode</button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="card">
+      <div class="hero-top">
+        <div>
+          <h1>Project Bailey Live Monitor</h1>
+          <p class="sub">Direct Baileys WebSocket engine &middot; HumanPacer anti-ban delays &middot; Hybrid Selenium failover ready.</p>
+        </div>
+        <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+          <button type="button" class="btn" onclick="refreshMonitor()">Refresh</button>
+          <button type="button" class="btn" onclick="resetSession()">New QR / Reset</button>
+        </div>
+      </div>
+      <div id="api-key-notice" class="notice" style="margin-top:0.85rem;">
+        Set <code>GEMINI_API_KEYS</code> in Railway service variables to enable AI replies. WhatsApp pairing and monitoring work immediately.
+      </div>
+    </section>
+
+    <section class="kpi-grid">
+      <div class="card">
+        <div class="kpi-label">WhatsApp Line</div>
+        <div class="kpi-val" id="phone">Not linked</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Replies (10m Guard)</div>
+        <div class="kpi-val" id="rate">0 / 18</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Contacts / Groups</div>
+        <div class="kpi-val" id="dir">0 / 0</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Bot State</div>
+        <div class="kpi-val" id="pause-state">Starting</div>
+      </div>
+    </section>
+
+    <section id="pair-section" class="card">
+      <h2>Link WhatsApp Device (QR or 8-Digit Code)</h2>
+      <p class="sub">Scan the QR on desktop or enter your phone number for an 8-digit WhatsApp pairing code.</p>
+      <div class="pair-grid">
+        <div class="pair-box qr-wrap">
+          <div class="kpi-label">Option 1 &middot; Scan QR Code</div>
+          <img id="qr-img" src="" alt="WhatsApp QR Code" style="display:none;margin:0 auto;" />
+          <p id="qr-empty" class="sub">Waiting for QR image from Baileys worker...</p>
+          <p class="sub">WhatsApp &rarr; Linked Devices &rarr; Link a Device</p>
+        </div>
+
+        <div class="pair-box">
+          <div class="kpi-label">Option 2 &middot; 8-Digit Phone Code</div>
+          <p class="sub">No second screen needed. Enter your number with country code (e.g. <code>2348012345678</code>).</p>
+          <div class="input-row">
+            <input type="text" id="pair-phone-input" placeholder="2348012345678" aria-label="WhatsApp phone number" />
+            <button type="button" class="btn btn-blue" onclick="requestPairingCode()">Get 8-Digit Code</button>
+          </div>
+          <div id="pair-code-wrap" style="display:none;">
+            <div id="pair-code" class="code-box"></div>
+            <div style="text-align:center;margin-top:0.45rem;">
+              <button type="button" class="btn" onclick="copyText(document.getElementById('pair-code').textContent)">Copy 8-Digit Code</button>
+            </div>
+          </div>
+          <p class="sub">WhatsApp &rarr; Linked Devices &rarr; Link with phone number instead</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Live Activity Feed</h2>
+      <p class="sub">Real-time incoming messages, HumanPacer replies, and Baileys socket events.</p>
+      <div id="feed" class="feed">
+        <div class="sub">Waiting for live events from Baileys worker...</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Quick Admin Commands</h2>
+      <p class="sub">Send from your admin WhatsApp chat anytime once connected.</p>
+      <div class="cmd-list">
+        <div class="cmd-row">
+          <code>udo stop running</code>
+          <span class="sub" style="flex:1 1 200px;">Soft-sleep mode (keeps monitoring &amp; forwards alerts).</span>
+          <button type="button" class="btn" onclick="copyText('udo stop running')">Copy</button>
+        </div>
+        <div class="cmd-row">
+          <code>udo wake up</code>
+          <span class="sub" style="flex:1 1 200px;">Resume autonomous replies with HumanPacer delays.</span>
+          <button type="button" class="btn" onclick="copyText('udo wake up')">Copy</button>
+        </div>
+        <div class="cmd-row">
+          <code>udo i dey &lt;location&gt;</code>
+          <span class="sub" style="flex:1 1 200px;">Update your live location context in SQLite memory.</span>
+          <button type="button" class="btn" onclick="copyText('udo i dey hostel')">Copy</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span>Project Bailey &middot; autobot-bailey</span>
+    <span>Open Access Monitor &middot; Zero Login</span>
+  </footer>
+
+  <div id="toast" class="toast" role="status" aria-live="polite">Done</div>
+
+  <script>
+    let isPaused = false;
+    let lastQrRefresh = 0;
+
+    if (localStorage.getItem('bailey_theme') === 'dark') {
+      document.body.classList.add('dark');
+      document.getElementById('themeBtn').textContent = 'Light Mode';
+    }
+
+    function toggleTheme() {
+      const dark = document.body.classList.toggle('dark');
+      document.getElementById('themeBtn').textContent = dark ? 'Light Mode' : 'Dark Mode';
+      localStorage.setItem('bailey_theme', dark ? 'dark' : 'light');
+    }
+
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.classList.add('show');
+      clearTimeout(window._bt);
+      window._bt = setTimeout(() => t.classList.remove('show'), 2200);
+    }
+
+    function copyText(text) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).catch(() => {});
+      }
+      showToast('Copied: ' + text);
+    }
+
+    function esc(s) {
+      return String(s || '').replace(/[&<>"]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[m]));
+    }
+
+    async function togglePause() {
+      try {
+        await fetch(isPaused ? '/api/resume' : '/api/pause', { method: 'POST' });
+        showToast(isPaused ? 'Bot resumed' : 'Bot paused');
+        refreshMonitor();
+      } catch (e) {
+        showToast('Backend offline (static preview)');
+      }
+    }
+
+    async function requestPairingCode() {
+      const phone = (document.getElementById('pair-phone-input').value || '').trim();
+      if (!phone) {
+        showToast('Enter your WhatsApp phone number first');
+        return;
+      }
+      try {
+        const r = await fetch('/api/pair', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone }),
+        });
+        const d = await r.json();
+        if (!r.ok) {
+          showToast(d.error || 'Could not request code');
+          return;
+        }
+        showToast(d.message || 'Generating 8-digit code...');
+        setTimeout(refreshMonitor, 2500);
+      } catch (e) {
+        showToast('Backend offline');
+      }
+    }
+
+    async function resetSession() {
+      try {
+        const r = await fetch('/api/reset-session', { method: 'POST' });
+        const d = await r.json();
+        showToast(d.message || 'Resetting session...');
+        lastQrRefresh = 0;
+        setTimeout(refreshMonitor, 2500);
+      } catch (e) {
+        showToast('Backend offline');
+      }
+    }
+
+    async function refreshMonitor() {
+      if (location.protocol === 'file:') {
+        document.getElementById('status-badge').textContent = 'STATIC';
+        document.getElementById('pause-state').textContent = 'Local Preview';
+        return;
+      }
+      try {
+        const r = await fetch('/api/monitor', { cache: 'no-store' });
+        if (!r.ok) return;
+        const d = await r.json();
+        const w = d.worker || {};
+        const st = w.status || 'OFFLINE';
+        const badge = document.getElementById('status-badge');
+        badge.textContent = st;
+        badge.className = 'badge ' + (w.connected ? 'ok' : (st === 'NEEDS_QR' || st === 'STARTING' ? '' : 'err'));
+
+        document.getElementById('phone').textContent = w.phone || 'Not linked';
+        const pacer = d.pacer || {};
+        document.getElementById('rate').textContent = `${pacer.replies_last_10m ?? 0} / ${pacer.max_replies_10m ?? 18}`;
+        document.getElementById('dir').textContent = `${w.contacts_count || 0} / ${w.groups_count || 0}`;
+
+        isPaused = Boolean(d.pause_mode);
+        document.getElementById('pause-state').textContent = isPaused
+          ? `Paused (${d.pause_mode})`
+          : (pacer.quiet_hours_active ? 'Quiet Hours' : (w.connected ? 'Active' : 'Waiting Link'));
+
+        const btn = document.getElementById('btn-toggle');
+        btn.textContent = isPaused ? 'Resume Bot' : 'Pause Bot';
+        btn.className = isPaused ? 'btn btn-blue' : 'btn btn-primary';
+
+        const keyNotice = document.getElementById('api-key-notice');
+        keyNotice.style.display = d.api_keys_configured === false ? 'block' : 'none';
+
+        const pairSec = document.getElementById('pair-section');
+        const qrImg = document.getElementById('qr-img');
+        const qrEmpty = document.getElementById('qr-empty');
+        const pcWrap = document.getElementById('pair-code-wrap');
+        const pcEl = document.getElementById('pair-code');
+
+        if (w.connected) {
+          pairSec.style.display = 'none';
+        } else {
+          pairSec.style.display = 'block';
+          if (w.pairing_code) {
+            pcWrap.style.display = 'block';
+            pcEl.textContent = w.pairing_code;
+          } else {
+            pcWrap.style.display = 'none';
+          }
+          if (w.qr_file) {
+            qrImg.style.display = 'block';
+            qrEmpty.style.display = 'none';
+            const now = Date.now();
+            if (now - lastQrRefresh > 8000 || !qrImg.src) {
+              qrImg.src = '/qr.png?t=' + now;
+              lastQrRefresh = now;
+            }
+          } else {
+            qrImg.style.display = 'none';
+            qrEmpty.style.display = 'block';
+            qrEmpty.textContent = st === 'OFFLINE'
+              ? 'Starting Baileys worker...'
+              : 'Waiting for WhatsApp QR code...';
+          }
+        }
+
+        const feed = document.getElementById('feed');
+        if (d.activity && d.activity.length) {
+          feed.innerHTML = d.activity.map(a =>
+            `<div class="feed-row"><span class="tm">${esc(a.time)}</span><span class="tag ${esc(a.dir)}">${esc((a.dir || 'sys').toUpperCase())}</span><div><strong>${esc(a.contact)}</strong>: ${esc(a.text)}</div></div>`
+          ).join('');
+        }
+      } catch (e) {}
+    }
+
+    refreshMonitor();
+    setInterval(refreshMonitor, 3000);
+  </script>
+</body>
+</html>

@@ -1,0 +1,45 @@
+# Secrets & local keys (NEVER commit)
+my_keys.py
+.env
+.env.*
+!.env.example
+
+# Baileys WhatsApp auth & runtime state (NEVER commit!)
+baileys_auth/
+baileys_auth_backup/
+whatsapp_qr.png
+jid_directory.json
+new_contacts.vcf
+baileys_worker/_baileys_version_cache.json
+baileys_worker/node_modules/
+
+# Local databases & personal memory/state
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+brain.json
+user_data.json
+my_personality.json
+*.xlsx
+*.xls
+
+# Browser profiles, chat logs, and media
+chrome-data/
+chats/
+chat_logs/
+downloads/
+bot_media/
+voice_bank/
+
+# Python / IDE / Tooling caches
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.idea/
+.pytest_cache/
+.vercel/
+*.log

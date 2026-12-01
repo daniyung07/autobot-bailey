@@ -1,0 +1,554 @@
+"""
+baileys_bot.py
+Drop-in Baileys transport adapter for Project Bailey (autobot-bailey).
+Includes HumanPacer integration, persistent JID directory preloading,
+1-tap .vcf contact export, and zero-orphan subprocess cleanup.
+"""
+
+import atexit
+import json
+import os
+import random
+import re
+import secrets
+import subprocess
+import time
+import urllib.parse
+import requests
+from PIL import Image
+
+from config import Config
+from human_pacer import HumanPacer
+
+
+def normalize_nigerian_phone_to_jid(raw_value: str) -> str:
+    """Converts a phone number (+234..., 234..., 080...) into a WhatsApp JID."""
+    if not raw_value:
+        return ""
+    s = str(raw_value).strip()
+    if "@" in s:
+        return s
+    digits = re.sub(r"\D", "", s)
+    if len(digits) == 11 and digits.startswith("0"):
+        digits = "234" + digits[1:]
+    elif len(digits) == 10 and digits[0] in ("7", "8", "9"):
+        digits = "234" + digits
+    if 10 <= len(digits) <= 15:
+        return f"{digits}@s.whatsapp.net"
+    return ""
+
+
+def append_contact_vcf(project_dir: str, name: str, phone: str) -> bool:
+    """Appends a new contact to new_contacts.vcf for 1-tap phone import."""
+    if not name or not phone:
+        return False
+    clean_name = re.sub(r"[\r\n;]+", " ", str(name)).strip()
+    clean_phone = re.sub(r"[^\d+]", "", str(phone)).strip()
+    if not clean_name or len(re.sub(r"\D", "", clean_phone)) < 8:
+        return False
+    vcf_path = os.path.join(project_dir, "new_contacts.vcf")
+    try:
+        if os.path.exists(vcf_path):
+            existing = open(vcf_path, "r", encoding="utf-8", errors="ignore").read()
+            if clean_phone[-10:] in re.sub(r"\D", "", existing):
+                return False
+        entry = (
+            "BEGIN:VCARD\n"
+            "VERSION:3.0\n"
+            f"FN:{clean_name}\n"
+            f"TEL;TYPE=CELL:{clean_phone}\n"
+            "END:VCARD\n"
+        )
+        with open(vcf_path, "a", encoding="utf-8") as f:
+            f.write(entry)
+        print(f"   📇 Exported '{clean_name}' ({clean_phone}) to new_contacts.vcf")
+        return True
+    except Exception:
+        return False
+
+
+class BaileysMediaHandler:
+    """Drop-in replacement for MediaHandler using Baileys native media endpoints."""
+
+    def __init__(self, bot: "BaileysBot"):
+        self.bot = bot
+        self.save_dir = Config.DOWNLOADS_DIR
+        self.images_dir = Config.IMAGES_DIR
+        self.audio_dir = Config.AUDIO_DIR
+        self.docs_dir = Config.DOCUMENTS_DIR
+        for d in (self.save_dir, self.images_dir, self.audio_dir, self.docs_dir):
+            os.makedirs(d, exist_ok=True)
+
+    def send_attachment(self, file_path: str, caption: str = "", as_ptt: bool = False, reply_to_id: str = None) -> bool:
+        if not file_path or not os.path.exists(file_path):
+            print(f"   ⚠️ Attachment not found: {file_path}")
+            return False
+        jid = self.bot.current_jid
+        if not jid:
+            print("   ⚠️ No active Baileys chat JID set for attachment.")
+            return False
+        payload = {
+            "jid": jid,
+            "file_path": os.path.abspath(file_path),
+            "caption": caption or "",
+            "as_ptt": bool(as_ptt),
+            "reply_to_id": reply_to_id or "",
+        }
+        res = self.bot._post("/send-file", payload, timeout=45)
+        if res and res.get("ok"):
+            print(f"   📎 [Baileys] Sent attachment: {os.path.basename(file_path)}")
+            self.bot._emit_activity("out", self.bot.current_contact, f"[Attachment: {os.path.basename(file_path)}]")
+            return True
+        print(f"   ❌ [Baileys] Attachment send failed: {res}")
+        return False
+
+    def react_to_message(self, message_element=None, emoji_char: str = None) -> bool:
+        return self.bot.react_to_message(message_element=message_element, emoji_char=emoji_char)
+
+
+class BaileysBot:
+    """Drop-in WhatsAppBot powered by @whiskeysockets/baileys over local HTTP."""
+
+    engine = "baileys"
+
+    def __init__(
+        self,
+        worker_port: int = 8765,
+        callback_url: str = "http://127.0.0.1:8766",
+        secret: str = "",
+        pair_phone: str = "",
+        project_dir: str = "",
+        spawn_worker: bool = True,
+        pacer: HumanPacer = None,
+        activity_hook=None,
+    ):
+        self.engine = "baileys"
+        self.driver = None
+        self.project_dir = os.path.abspath(project_dir or os.getcwd())
+        self.worker_port = int(worker_port)
+        self.worker_base_url = f"http://127.0.0.1:{self.worker_port}"
+        self.callback_url = callback_url.rstrip("/")
+        self.secret = secret or secrets.token_urlsafe(24)
+        self.pair_phone = re.sub(r"\D", "", str(pair_phone or getattr(Config, "BAILEYS_PAIR_PHONE", "") or ""))
+        self.proc = None
+        self.pacer = pacer or HumanPacer()
+        self._activity_hook = activity_hook
+
+        # Active chat context
+        self.current_jid = ""
+        self.current_contact = ""
+        self.current_msg_id = ""
+        self.last_image_path = ""
+        self.is_current_chat_loaded_as_restricted = False
+        self.processed_media = set()
+
+        self.known_jids = {}
+        self.media_handler = BaileysMediaHandler(self)
+        self._preload_directory()
+        atexit.register(self.quit)
+
+        if spawn_worker:
+            self.start_worker()
+
+    def _emit_activity(self, direction: str, contact: str, text: str):
+        if callable(self._activity_hook):
+            try:
+                self._activity_hook(direction, contact, text)
+            except Exception:
+                pass
+
+    def _preload_directory(self):
+        """Cross-indexes jid_directory.json, Config.CONTACT_JID_MAP, and contact_list.xlsx on boot."""
+        dir_file = os.path.join(self.project_dir, "jid_directory.json")
+        if os.path.exists(dir_file):
+            try:
+                data = json.load(open(dir_file, "r", encoding="utf-8"))
+                for jid, name in (data.get("contacts") or {}).items():
+                    self.remember_chat(name, jid)
+                for jid, meta in (data.get("groups") or {}).items():
+                    if isinstance(meta, dict) and meta.get("subject"):
+                        self.remember_chat(meta["subject"], jid)
+            except Exception:
+                pass
+
+        for name, val in (getattr(Config, "CONTACT_JID_MAP", {}) or {}).items():
+            jid = normalize_nigerian_phone_to_jid(val)
+            if jid:
+                self.remember_chat(name, jid)
+
+        try:
+            from data_managers import DataManager
+            df = DataManager.get_contact_df()
+            if df is not None and not df.empty:
+                for _, row in df.iterrows():
+                    phone = str(row.get("Phone Numbers", "")).strip()
+                    jid = normalize_nigerian_phone_to_jid(phone)
+                    if not jid:
+                        continue
+                    for col in ("Full Name", "WhatsApp Name"):
+                        nm = str(row.get(col, "")).strip()
+                        if nm and nm.lower() not in ("nan", "unknown", "no number"):
+                            self.remember_chat(nm, jid)
+                    nicks = str(row.get("Nicknames", "")).strip()
+                    if nicks and nicks.lower() != "nan":
+                        for nk in nicks.split(","):
+                            if nk.strip():
+                                self.remember_chat(nk.strip(), jid)
+        except Exception:
+            pass
+
+    def _headers(self) -> dict:
+        h = {"Content-Type": "application/json"}
+        if self.secret:
+            h["X-Udo-Secret"] = self.secret
+        return h
+
+    def _get(self, path: str, timeout: float = 8.0):
+        try:
+            r = requests.get(f"{self.worker_base_url}{path}", headers=self._headers(), timeout=timeout)
+            if r.ok:
+                return r.json()
+        except Exception:
+            pass
+        return None
+
+    def _post(self, path: str, payload: dict, timeout: float = 30.0):
+        try:
+            r = requests.post(
+                f"{self.worker_base_url}{path}",
+                json=payload,
+                headers=self._headers(),
+                timeout=timeout,
+            )
+            try:
+                return r.json()
+            except Exception:
+                return {"ok": r.ok, "status": r.status_code}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def get_status(self) -> dict:
+        return self._get("/status", timeout=2.5) or {"ok": False, "status": "OFFLINE", "connected": False}
+
+    def start_worker(self):
+        worker_script = os.path.join(self.project_dir, "baileys_worker", "udo_worker.mjs")
+        if not os.path.exists(worker_script):
+            raise FileNotFoundError(f"Baileys worker not found at {worker_script}")
+
+        history_hrs = str(getattr(Config, "BAILEYS_HISTORY_HOURS", 48))
+        cmd = [
+            "node",
+            worker_script,
+            "--project-dir", self.project_dir,
+            "--worker-port", str(self.worker_port),
+            "--callback-url", self.callback_url,
+            "--secret", self.secret,
+            "--history-hours", history_hrs,
+        ]
+        if self.pair_phone:
+            cmd.extend(["--pair-phone", self.pair_phone])
+
+        print("🚀 Starting Project Bailey Worker (Direct WhatsApp WebSocket, No Chrome)...")
+        self.proc = subprocess.Popen(cmd, cwd=self.project_dir)
+
+    def wait_for_login(self, timeout: int = 300) -> bool:
+        print("\n🔐 Waiting for WhatsApp Baileys connection...")
+        print(f"   🖥️  Live Monitor & QR UI: {self.callback_url}/")
+        deadline = time.time() + timeout
+        last_status = ""
+        while time.time() < deadline:
+            if self.proc and self.proc.poll() is not None:
+                print(f"   ❌ Baileys worker exited early with code {self.proc.returncode}.")
+                return False
+            st = self._get("/status", timeout=3.0)
+            if st:
+                cur = st.get("status", "")
+                if cur and cur != last_status:
+                    last_status = cur
+                    if cur == "ONLINE" and st.get("connected"):
+                        print(f"✅ Baileys Logged In! Active line: {st.get('phone') or st.get('user_jid')}")
+                        return True
+                    elif cur == "NEEDS_QR":
+                        print(f"   ⏳ Waiting for QR scan or 8-digit pairing (also visible at {self.callback_url}/)...")
+                if st.get("connected"):
+                    print(f"✅ Baileys Logged In! Active line: {st.get('phone') or st.get('user_jid')}")
+                    return True
+            time.sleep(1.5)
+        print("⚠️ Baileys login timed out.")
+        return False
+
+    def remember_chat(self, name: str, jid: str):
+        if not name or not jid:
+            return
+        self.known_jids[name.strip().lower()] = jid
+        clean = "".join(c.lower() for c in name if c.isalnum())
+        if clean:
+            self.known_jids[clean] = jid
+
+    def set_active_chat(
+        self,
+        chat_jid: str,
+        contact_name: str = "",
+        msg_id: str = "",
+        image_path: str = "",
+        is_restricted: bool = False,
+    ):
+        self.current_jid = chat_jid or ""
+        self.current_contact = contact_name or chat_jid or ""
+        self.current_msg_id = msg_id or ""
+        self.last_image_path = image_path or ""
+        self.is_current_chat_loaded_as_restricted = bool(is_restricted)
+        if contact_name and chat_jid:
+            self.remember_chat(contact_name, chat_jid)
+
+    def is_contact_typing(self, jid: str = None) -> bool:
+        target = jid or self.current_jid
+        if not target:
+            return False
+        q = urllib.parse.quote(target, safe="")
+        res = self._get(f"/typing?jid={q}", timeout=2.0)
+        return bool(res and res.get("is_typing"))
+
+    def mark_read(self, msg_ids=None, jid: str = None) -> bool:
+        target = jid or self.current_jid
+        if not target:
+            return False
+        ids = []
+        if isinstance(msg_ids, str) and msg_ids:
+            ids = [msg_ids]
+        elif isinstance(msg_ids, (list, tuple)):
+            ids = [x for x in msg_ids if x]
+        elif self.current_msg_id:
+            ids = [self.current_msg_id]
+        res = self._post("/read", {"jid": target, "msg_ids": ids}, timeout=8.0)
+        return bool(res and res.get("ok"))
+
+    def mark_as_unread(self, msg_id: str = None) -> bool:
+        if not self.current_jid:
+            return False
+        res = self._post(
+            "/mark-unread",
+            {"jid": self.current_jid, "msg_id": msg_id or self.current_msg_id or ""},
+            timeout=8.0,
+        )
+        if res and res.get("ok"):
+            print("   🔵 [Baileys] Marked chat as unread.")
+            return True
+        print(f"   ⚠️ [Baileys] Could not mark unread: {res}")
+        return False
+
+    def send_voice_note(self, filename: str) -> bool:
+        full_path = os.path.join(Config.VOICE_BANK_DIR, filename)
+        if not os.path.exists(full_path):
+            print(f"   ⚠️ Audio file not found: {full_path}")
+            return False
+        return self.media_handler.send_attachment(full_path, as_ptt=True)
+
+    def send_msg(
+        self,
+        text: str,
+        quote_el=None,
+        typing_time: float = 0.0,
+        reply_to_id: str = None,
+        is_group: bool = False,
+        expected_quote_text: str = None,
+    ) -> bool:
+        if not text:
+            return False
+
+        clean_text = (
+            str(text)
+            .replace("[GAME_EXCUSE]", "")
+            .replace("[GENERAL_EXCUSE]", "")
+            .replace("[PERSONAL_ALARM]", "")
+            .strip()
+        )
+        if not clean_text:
+            return False
+
+        if clean_text.startswith("AUDIO::"):
+            filename = clean_text.split("::", 1)[1].strip()
+            return self.send_voice_note(filename)
+
+        if not self.current_jid:
+            print("   ❌ [Baileys] Send failed: no active chat JID.")
+            return False
+
+        is_admin_chat = any(
+            a.lower() in (self.current_contact or "").lower() for a in getattr(Config, "ADMINS", [])
+        ) or clean_text.startswith("🚨 *UDO SYSTEM ALERT*")
+
+        slot = self.pacer.wait_for_send_slot(self.current_jid, is_admin=is_admin_chat)
+        if not slot["allowed"]:
+            print(f"   🛡️ [HumanPacer] Rate guard active ({slot['count_10m']} replies/10m). Holding reply to stay safe.")
+            self._emit_activity("sys", self.current_contact, "Rate guard held reply (10m cap reached)")
+            return False
+
+        target_reply_id = reply_to_id or ""
+        if not target_reply_id and quote_el:
+            if isinstance(quote_el, str):
+                target_reply_id = quote_el
+            elif isinstance(quote_el, dict):
+                target_reply_id = quote_el.get("id") or quote_el.get("msg_id") or ""
+
+        typing_segments = self.pacer.build_typing_segments_ms(clean_text, typing_time)
+        total_typing_ms = sum(typing_segments)
+        if total_typing_ms > 0:
+            cadence_note = " (with mid-thought pause)" if len(typing_segments) > 1 else ""
+            print(f"   ⌨️  [Baileys] Human typing for {total_typing_ms / 1000.0:.1f}s{cadence_note}...")
+
+        timeout_sec = max(20.0, (total_typing_ms / 1000.0) + 15.0)
+        res = self._post(
+            "/send-text",
+            {
+                "jid": self.current_jid,
+                "text": clean_text,
+                "reply_to_id": target_reply_id,
+                "typing_ms": total_typing_ms,
+                "typing_segments": typing_segments,
+            },
+            timeout=timeout_sec,
+        )
+        if res and res.get("ok"):
+            q_tag = " [Quoted]" if target_reply_id else ""
+            print(f"   ✅ [Baileys] Sent{q_tag}: {clean_text}")
+            self._emit_activity("out", self.current_contact, clean_text)
+            return True
+        print(f"   ❌ [Baileys] Send Error: {res}")
+        return False
+
+    def react_to_message(self, message_element=None, emoji_char: str = None) -> bool:
+        if not self.current_jid:
+            return False
+        chosen = emoji_char or random.choice(getattr(Config, "REACTION_OPTIONS", ["👍", "❤️", "😂"]))
+        msg_id = ""
+        if isinstance(message_element, str):
+            msg_id = message_element
+        elif isinstance(message_element, dict):
+            msg_id = message_element.get("id") or message_element.get("msg_id") or ""
+        if not msg_id:
+            msg_id = self.current_msg_id
+
+        res = self._post(
+            "/react",
+            {"jid": self.current_jid, "msg_id": msg_id, "emoji": chosen},
+            timeout=10.0,
+        )
+        if res and res.get("ok"):
+            print(f"   👍 [Baileys] Reacted with {chosen}")
+            self._emit_activity("out", self.current_contact, f"[Reacted {chosen}]")
+            return True
+        return False
+
+    def get_last_image(self):
+        candidate = self.last_image_path
+        if not candidate or not os.path.exists(candidate):
+            if os.path.exists(Config.IMAGES_DIR):
+                imgs = [
+                    os.path.join(Config.IMAGES_DIR, f)
+                    for f in os.listdir(Config.IMAGES_DIR)
+                    if f.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
+                ]
+                if imgs:
+                    imgs.sort(key=os.path.getmtime, reverse=True)
+                    if time.time() - os.path.getmtime(imgs[0]) < 600:
+                        candidate = imgs[0]
+        if candidate and os.path.exists(candidate):
+            try:
+                img = Image.open(candidate)
+                img.load()
+                return img
+            except Exception as e:
+                print(f"   ⚠️ [Baileys] Failed opening image {candidate}: {e}")
+        return None
+
+    def _resolve_target_to_jid(self, target_name: str) -> str:
+        if not target_name:
+            return ""
+        raw = str(target_name).strip()
+
+        direct_jid = normalize_nigerian_phone_to_jid(raw)
+        if direct_jid:
+            return direct_jid
+
+        if any(a.lower() == raw.lower() or a.lower() in raw.lower() for a in getattr(Config, "ADMINS", [])):
+            admin_phone = getattr(Config, "ADMIN_PHONE", "")
+            if admin_phone:
+                admin_jid = normalize_nigerian_phone_to_jid(admin_phone)
+                if admin_jid:
+                    return admin_jid
+
+        custom_map = getattr(Config, "CONTACT_JID_MAP", {}) or {}
+        for k, v in custom_map.items():
+            if k.lower() == raw.lower():
+                mapped = normalize_nigerian_phone_to_jid(v)
+                if mapped:
+                    return mapped
+
+        low = raw.lower()
+        clean = "".join(c.lower() for c in raw if c.isalnum())
+        if low in self.known_jids:
+            return self.known_jids[low]
+        if clean in self.known_jids:
+            return self.known_jids[clean]
+
+        try:
+            from bot_utils import resolve_contact_name
+            from data_managers import ContactManager
+            resolved_alias = resolve_contact_name(raw)
+            cm = ContactManager()
+            hit = cm.find_contact(resolved_alias) or cm.find_contact(raw)
+            if hit:
+                row_phone = str(hit["row"].get("Phone Numbers", "")).strip()
+                jid = normalize_nigerian_phone_to_jid(row_phone)
+                if jid:
+                    return jid
+        except Exception:
+            pass
+
+        q = urllib.parse.quote(raw, safe="")
+        res = self._get(f"/resolve-jid?query={q}", timeout=5.0)
+        if res and res.get("ok") and res.get("jid"):
+            return res["jid"]
+
+        return ""
+
+    def search_and_open_chat(self, target_name: str) -> bool:
+        jid = self._resolve_target_to_jid(target_name)
+        if not jid:
+            print(f"   ❌ [Baileys] Could not resolve '{target_name}' to a WhatsApp JID.")
+            print("      Tip: Set Config.ADMIN_PHONE or add their number to contact_list.xlsx.")
+            return False
+        self.set_active_chat(jid, contact_name=target_name)
+        print(f"   🎯 [Baileys] Active chat switched to '{target_name}' ({jid})")
+        return True
+
+    def try_save_whatsapp_contact(self, name=None) -> bool:
+        """Exports learned contact to new_contacts.vcf for 1-tap phone import."""
+        if name and self.current_jid and "@s.whatsapp.net" in self.current_jid:
+            digits = self.current_jid.split("@")[0].split(":")[0]
+            if digits.isdigit():
+                return append_contact_vcf(self.project_dir, name, f"+{digits}")
+        return False
+
+    def close_chat(self):
+        self.current_msg_id = ""
+        self.last_image_path = ""
+
+    def quit(self):
+        if self.proc is None:
+            return
+        try:
+            self._post("/shutdown", {}, timeout=1.5)
+        except Exception:
+            pass
+        if self.proc.poll() is None:
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=3)
+            except Exception:
+                try:
+                    self.proc.kill()
+                except Exception:
+                    pass
+        self.proc = None
