@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "rewrites": [
+    { "source": "/health", "destination": "https://autobot-web-production-215cee2a.up.railway.app/health" },
+    { "source": "/qr.png", "destination": "https://autobot-web-production-215cee2a.up.railway.app/qr.png" },
+    { "source": "/api/:path*", "destination": "https://autobot-web-production-215cee2a.up.railway.app/api/:path*" }
+  ]
+}
