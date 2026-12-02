@@ -306,15 +306,204 @@
       display: none;
     }
 
+    .notice.ok {
+      border-color: var(--green-border);
+      background: var(--green-soft);
+      color: var(--green);
+    }
+
     .notice.err {
       border-color: rgba(185, 28, 28, 0.35);
       background: rgba(185, 28, 28, 0.1);
       color: var(--red);
     }
 
+    .btn-danger {
+      border-color: rgba(185, 28, 28, 0.35);
+      background: rgba(185, 28, 28, 0.08);
+      color: var(--red);
+    }
+
+    .btn-danger:hover {
+      background: var(--red);
+      border-color: var(--red);
+      color: #ffffff;
+    }
+
+    .btn-sm {
+      padding: 0.32rem 0.65rem;
+      font-size: 0.76rem;
+    }
+
     .btn:disabled {
       opacity: 0.55;
       cursor: not-allowed;
+    }
+
+    .tabs {
+      display: flex;
+      gap: 0.45rem;
+      padding: 0.35rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 0.75rem;
+    }
+
+    .tab-btn {
+      flex: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.45rem;
+      padding: 0.55rem 0.9rem;
+      border: 1px solid transparent;
+      border-radius: 0.55rem;
+      background: transparent;
+      color: var(--muted);
+      font-size: 0.85rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .tab-btn:hover {
+      color: var(--text);
+      background: var(--surface-alt);
+    }
+
+    .tab-btn.active {
+      background: var(--green-soft);
+      border-color: var(--green-border);
+      color: var(--green);
+    }
+
+    .tab-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 22px;
+      padding: 0.08rem 0.45rem;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+    }
+
+    .tab-pill.ok {
+      border-color: var(--green-border);
+      background: var(--green-soft);
+      color: var(--green);
+    }
+
+    .tab-pill.err {
+      border-color: rgba(185, 28, 28, 0.35);
+      background: rgba(185, 28, 28, 0.12);
+      color: var(--red);
+    }
+
+    .tab-panel {
+      display: none;
+      flex-direction: column;
+      gap: 1.35rem;
+    }
+
+    .tab-panel.active {
+      display: flex;
+    }
+
+    textarea {
+      width: 100%;
+      min-height: 112px;
+      padding: 0.65rem 0.75rem;
+      border-radius: 0.55rem;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font-size: 0.83rem;
+      line-height: 1.45;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      resize: vertical;
+    }
+
+    textarea:focus,
+    input[type="text"]:focus {
+      outline: 2px solid var(--green-border);
+      outline-offset: 1px;
+      border-color: var(--green);
+    }
+
+    .card-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .key-form {
+      display: flex;
+      flex-direction: column;
+      gap: 0.7rem;
+      margin-top: 0.85rem;
+    }
+
+    .key-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+      margin-top: 0.85rem;
+    }
+
+    .key-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      padding: 0.7rem 0.85rem;
+      border-radius: 0.65rem;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+    }
+
+    .key-row.is-active {
+      border-color: var(--green-border);
+      background: var(--green-soft);
+    }
+
+    .key-meta {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+
+    .key-idx {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.76rem;
+      font-weight: 700;
+      color: var(--muted);
+    }
+
+    .key-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      flex-shrink: 0;
+    }
+
+    .empty-box {
+      padding: 1rem;
+      text-align: center;
+      border-radius: 0.65rem;
+      border: 1px dashed var(--border);
+      background: var(--surface-alt);
+      color: var(--muted);
+      font-size: 0.84rem;
     }
 
     footer {
@@ -343,6 +532,7 @@
       opacity: 0;
       pointer-events: none;
       transition: opacity 0.2s ease;
+      z-index: 50;
     }
 
     .toast.show { opacity: 1; }
@@ -377,90 +567,163 @@
         </div>
       </div>
       <div id="api-key-notice" class="notice" style="margin-top:0.85rem;">
-        Set <code>GEMINI_API_KEYS</code> in Railway service variables to enable AI replies. WhatsApp pairing and monitoring work immediately.
-      </div>
-    </section>
-
-    <section class="kpi-grid">
-      <div class="card">
-        <div class="kpi-label">WhatsApp Line</div>
-        <div class="kpi-val" id="phone">Not linked</div>
-      </div>
-      <div class="card">
-        <div class="kpi-label">Replies (10m Guard)</div>
-        <div class="kpi-val" id="rate">0 / 18</div>
-      </div>
-      <div class="card">
-        <div class="kpi-label">Contacts / Groups</div>
-        <div class="kpi-val" id="dir">0 / 0</div>
-      </div>
-      <div class="card">
-        <div class="kpi-label">Bot State</div>
-        <div class="kpi-val" id="pause-state">Starting</div>
-      </div>
-    </section>
-
-    <section id="pair-section" class="card">
-      <h2>Link WhatsApp Device (QR or 8-Digit Code)</h2>
-      <p class="sub">Scan the QR on desktop or enter your phone number for an 8-digit WhatsApp pairing code.</p>
-      <div class="pair-grid">
-        <div class="pair-box qr-wrap">
-          <div class="kpi-label">Option 1 &middot; Scan QR Code</div>
-          <img id="qr-img" src="" alt="WhatsApp QR Code" style="display:none;margin:0 auto;" />
-          <p id="qr-empty" class="sub">Waiting for QR image from Baileys worker...</p>
-          <p class="sub">WhatsApp &rarr; Linked Devices &rarr; Link a Device</p>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;">
+          <span>No Gemini API keys configured. Add one or more keys in the <strong>API Keys</strong> tab (or set <code>GEMINI_API_KEYS</code> on Railway) to enable AI replies.</span>
+          <button type="button" class="btn btn-blue btn-sm" onclick="switchTab('keys')">Open API Keys</button>
         </div>
+      </div>
+    </section>
 
-        <div class="pair-box">
-          <div class="kpi-label">Option 2 &middot; 8-Digit Phone Code</div>
-          <p class="sub">No second screen needed. Enter your number with country code (e.g. <code>2348012345678</code>).</p>
-          <div class="input-row">
-            <input type="text" id="pair-phone-input" placeholder="2348012345678" aria-label="WhatsApp phone number" />
-            <button type="button" id="btn-pair" class="btn btn-blue" onclick="requestPairingCode()">Get 8-Digit Code</button>
+    <nav class="tabs" role="tablist" aria-label="Dashboard tabs">
+      <button type="button" id="tab-btn-monitor" class="tab-btn active" role="tab" aria-selected="true" aria-controls="tab-monitor" onclick="switchTab('monitor')">
+        <span>Live Monitor</span>
+      </button>
+      <button type="button" id="tab-btn-keys" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-keys" onclick="switchTab('keys')">
+        <span>API Keys</span>
+        <span id="keys-tab-pill" class="tab-pill">0</span>
+      </button>
+    </nav>
+
+    <div id="tab-monitor" class="tab-panel active" role="tabpanel" aria-labelledby="tab-btn-monitor">
+      <section class="kpi-grid">
+        <div class="card">
+          <div class="kpi-label">WhatsApp Line</div>
+          <div class="kpi-val" id="phone">Not linked</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Replies (10m Guard)</div>
+          <div class="kpi-val" id="rate">0 / 18</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Contacts / Groups</div>
+          <div class="kpi-val" id="dir">0 / 0</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Bot State</div>
+          <div class="kpi-val" id="pause-state">Starting</div>
+        </div>
+      </section>
+
+      <section id="pair-section" class="card">
+        <h2>Link WhatsApp Device (QR or 8-Digit Code)</h2>
+        <p class="sub">Scan the QR on desktop or enter your phone number for an 8-digit WhatsApp pairing code.</p>
+        <div class="pair-grid">
+          <div class="pair-box qr-wrap">
+            <div class="kpi-label">Option 1 &middot; Scan QR Code</div>
+            <img id="qr-img" src="" alt="WhatsApp QR Code" style="display:none;margin:0 auto;" />
+            <p id="qr-empty" class="sub">Waiting for QR image from Baileys worker...</p>
+            <p class="sub">WhatsApp &rarr; Linked Devices &rarr; Link a Device</p>
           </div>
-          <div id="pair-status" class="notice"></div>
-          <div id="pair-error" class="notice err"></div>
-          <div id="pair-code-wrap" style="display:none;">
-            <div id="pair-code" class="code-box"></div>
-            <p id="pair-meta" class="sub" style="text-align:center;margin-top:0.4rem;"></p>
-            <div style="text-align:center;margin-top:0.45rem;">
-              <button type="button" class="btn" onclick="copyText(document.getElementById('pair-code').textContent)">Copy 8-Digit Code</button>
+
+          <div class="pair-box">
+            <div class="kpi-label">Option 2 &middot; 8-Digit Phone Code</div>
+            <p class="sub">No second screen needed. Enter your number with country code (e.g. <code>2348012345678</code>).</p>
+            <div class="input-row">
+              <input type="text" id="pair-phone-input" placeholder="2348012345678" aria-label="WhatsApp phone number" />
+              <button type="button" id="btn-pair" class="btn btn-blue" onclick="requestPairingCode()">Get 8-Digit Code</button>
             </div>
+            <div id="pair-status" class="notice"></div>
+            <div id="pair-error" class="notice err"></div>
+            <div id="pair-code-wrap" style="display:none;">
+              <div id="pair-code" class="code-box"></div>
+              <p id="pair-meta" class="sub" style="text-align:center;margin-top:0.4rem;"></p>
+              <div style="text-align:center;margin-top:0.45rem;">
+                <button type="button" class="btn" onclick="copyText(document.getElementById('pair-code').textContent)">Copy 8-Digit Code</button>
+              </div>
+            </div>
+            <p class="sub">WhatsApp &rarr; Linked Devices &rarr; Link with phone number instead</p>
           </div>
-          <p class="sub">WhatsApp &rarr; Linked Devices &rarr; Link with phone number instead</p>
         </div>
-      </div>
-    </section>
+      </section>
 
-    <section class="card">
-      <h2>Live Activity Feed</h2>
-      <p class="sub">Real-time incoming messages, HumanPacer replies, and Baileys socket events.</p>
-      <div id="feed" class="feed">
-        <div class="sub">Waiting for live events from Baileys worker...</div>
-      </div>
-    </section>
+      <section class="card">
+        <h2>Live Activity Feed</h2>
+        <p class="sub">Real-time incoming messages, HumanPacer replies, and Baileys socket events.</p>
+        <div id="feed" class="feed">
+          <div class="sub">Waiting for live events from Baileys worker...</div>
+        </div>
+      </section>
 
-    <section class="card">
-      <h2>Quick Admin Commands</h2>
-      <p class="sub">Send from your admin WhatsApp chat anytime once connected.</p>
-      <div class="cmd-list">
-        <div class="cmd-row">
-          <code>udo stop running</code>
-          <span class="sub" style="flex:1 1 200px;">Soft-sleep mode (keeps monitoring &amp; forwards alerts).</span>
-          <button type="button" class="btn" onclick="copyText('udo stop running')">Copy</button>
+      <section class="card">
+        <h2>Quick Admin Commands</h2>
+        <p class="sub">Send from your admin WhatsApp chat anytime once connected.</p>
+        <div class="cmd-list">
+          <div class="cmd-row">
+            <code>udo stop running</code>
+            <span class="sub" style="flex:1 1 200px;">Soft-sleep mode (keeps monitoring &amp; forwards alerts).</span>
+            <button type="button" class="btn" onclick="copyText('udo stop running')">Copy</button>
+          </div>
+          <div class="cmd-row">
+            <code>udo wake up</code>
+            <span class="sub" style="flex:1 1 200px;">Resume autonomous replies with HumanPacer delays.</span>
+            <button type="button" class="btn" onclick="copyText('udo wake up')">Copy</button>
+          </div>
+          <div class="cmd-row">
+            <code>udo i dey &lt;location&gt;</code>
+            <span class="sub" style="flex:1 1 200px;">Update your live location context in SQLite memory.</span>
+            <button type="button" class="btn" onclick="copyText('udo i dey hostel')">Copy</button>
+          </div>
         </div>
-        <div class="cmd-row">
-          <code>udo wake up</code>
-          <span class="sub" style="flex:1 1 200px;">Resume autonomous replies with HumanPacer delays.</span>
-          <button type="button" class="btn" onclick="copyText('udo wake up')">Copy</button>
+      </section>
+    </div>
+
+    <div id="tab-keys" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-keys">
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Add Gemini API Keys</h2>
+            <p class="sub">Paste one or multiple keys (one per line or comma-separated). They activate immediately with auto-rotation &mdash; no restart or re-pair needed.</p>
+          </div>
+          <span id="keys-pool-badge" class="badge err">0 ACTIVE</span>
         </div>
-        <div class="cmd-row">
-          <code>udo i dey &lt;location&gt;</code>
-          <span class="sub" style="flex:1 1 200px;">Update your live location context in SQLite memory.</span>
-          <button type="button" class="btn" onclick="copyText('udo i dey hostel')">Copy</button>
+
+        <div class="key-form">
+          <textarea
+            id="keys-input"
+            rows="4"
+            placeholder="AIzaSy...&#10;AIzaSy...&#10;(Paste 1 or multiple Gemini API keys — one per line or comma-separated)"
+            aria-label="Gemini API keys"
+            autocomplete="off"
+            spellcheck="false"
+            autocapitalize="off"
+          ></textarea>
+          <div class="input-row">
+            <input
+              type="text"
+              id="keys-label"
+              placeholder="Optional label (e.g. Main Free Tier, Backup)"
+              aria-label="Optional API key label"
+              autocomplete="off"
+            />
+            <button type="button" id="btn-add-keys" class="btn btn-primary" onclick="addApiKeys()">Add API Keys</button>
+            <button type="button" class="btn" onclick="clearKeysInput()">Clear</button>
+          </div>
+          <div id="keys-status" class="notice ok"></div>
+          <div id="keys-error" class="notice err"></div>
         </div>
-      </div>
-    </section>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Active Rotation Pool</h2>
+            <p id="keys-pool-meta" class="sub">Keys rotate automatically when quota is hit. Delete any key at will.</p>
+          </div>
+          <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" onclick="loadKeys()">Refresh</button>
+            <button type="button" id="btn-clear-keys" class="btn btn-danger btn-sm" style="display:none;" onclick="clearAllApiKeys()">Delete All</button>
+          </div>
+        </div>
+
+        <div id="keys-list" class="key-list">
+          <div class="empty-box">Loading configured API keys...</div>
+        </div>
+
+        <p class="sub" style="margin-top:0.85rem;">
+          Full keys are masked after saving so they are never exposed back to the browser. On Railway without a persistent volume, dashboard-saved keys stay live until a full container redeploy (add <code>GEMINI_API_KEYS</code> in Railway Variables to also persist across redeploys).
+        </p>
+      </section>
+    </div>
   </main>
 
   <footer>
@@ -474,6 +737,11 @@
     let isPaused = false;
     let lastQrRefresh = 0;
     let pairInFlight = false;
+    let activeTab = 'monitor';
+    let lastKnownKeysCount = null;
+    let keysBusy = false;
+    let clearAllArmed = false;
+    let clearAllTimer = null;
 
     if (localStorage.getItem('bailey_theme') === 'dark') {
       document.body.classList.add('dark');
@@ -491,7 +759,7 @@
       t.textContent = msg;
       t.classList.add('show');
       clearTimeout(window._bt);
-      window._bt = setTimeout(() => t.classList.remove('show'), 2200);
+      window._bt = setTimeout(() => t.classList.remove('show'), 2400);
     }
 
     function copyText(text) {
@@ -504,6 +772,320 @@
     function esc(s) {
       return String(s || '').replace(/[&<>"]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[m]));
     }
+
+    function updateKeyCountPill(count) {
+      const n = Number(count || 0);
+      const pill = document.getElementById('keys-tab-pill');
+      if (pill) {
+        pill.textContent = String(n);
+        pill.className = 'tab-pill ' + (n > 0 ? 'ok' : 'err');
+      }
+      const poolBadge = document.getElementById('keys-pool-badge');
+      if (poolBadge) {
+        poolBadge.textContent = `${n} ACTIVE`;
+        poolBadge.className = 'badge ' + (n > 0 ? 'ok' : 'err');
+      }
+    }
+
+    function switchTab(tab) {
+      activeTab = tab === 'keys' ? 'keys' : 'monitor';
+      const tabs = ['monitor', 'keys'];
+      for (const t of tabs) {
+        const btn = document.getElementById('tab-btn-' + t);
+        const panel = document.getElementById('tab-' + t);
+        const on = t === activeTab;
+        if (btn) {
+          btn.classList.toggle('active', on);
+          btn.setAttribute('aria-selected', on ? 'true' : 'false');
+        }
+        if (panel) {
+          panel.classList.toggle('active', on);
+        }
+      }
+      try {
+        history.replaceState(null, '', '#' + activeTab);
+      } catch (e) {}
+      if (activeTab === 'keys') {
+        loadKeys();
+      }
+    }
+
+    function showKeysFeedback(okMsg, errMsg) {
+      const stEl = document.getElementById('keys-status');
+      const errEl = document.getElementById('keys-error');
+      if (okMsg) {
+        stEl.textContent = okMsg;
+        stEl.style.display = 'block';
+      } else {
+        stEl.style.display = 'none';
+      }
+      if (errMsg) {
+        errEl.textContent = errMsg;
+        errEl.style.display = 'block';
+      } else {
+        errEl.style.display = 'none';
+      }
+    }
+
+    function clearKeysInput() {
+      document.getElementById('keys-input').value = '';
+      document.getElementById('keys-label').value = '';
+      showKeysFeedback('', '');
+    }
+
+    function resetClearAllArm() {
+      clearAllArmed = false;
+      clearTimeout(clearAllTimer);
+      const btn = document.getElementById('btn-clear-keys');
+      if (btn) btn.textContent = 'Delete All';
+    }
+
+    function formatKeySource(src) {
+      if (src === 'env') return 'Railway Env';
+      if (src === 'my_keys.py') return 'my_keys.py';
+      return 'Saved';
+    }
+
+    function renderKeys(d) {
+      const keys = Array.isArray(d.keys) ? d.keys : [];
+      const count = typeof d.count === 'number' ? d.count : keys.length;
+      lastKnownKeysCount = count;
+      updateKeyCountPill(count);
+
+      const meta = document.getElementById('keys-pool-meta');
+      if (meta) {
+        const modelStr = d.active_model ? `Model: ${d.active_model} · ` : '';
+        meta.textContent = count > 0
+          ? `${modelStr}${count} key(s) in rotation pool. Switch active key or delete any key at will.`
+          : 'No Gemini API keys configured yet. Add 1 or more keys above to enable AI replies immediately.';
+      }
+
+      const clearBtn = document.getElementById('btn-clear-keys');
+      if (clearBtn) {
+        clearBtn.style.display = count > 0 ? 'inline-flex' : 'none';
+        if (count === 0) resetClearAllArm();
+      }
+
+      const listEl = document.getElementById('keys-list');
+      if (!keys.length) {
+        listEl.innerHTML = '<div class="empty-box">No Gemini API keys in pool yet. Paste one or multiple keys above and click <strong>Add API Keys</strong>.</div>';
+        return;
+      }
+
+      listEl.innerHTML = keys.map((k, idx) => {
+        const activeTag = k.active ? '<span class="badge ok">ACTIVE</span>' : '';
+        const labelTag = k.label ? `<span class="badge">${esc(k.label)}</span>` : '';
+        const srcTag = `<span class="sub">${esc(formatKeySource(k.source))}</span>`;
+        const useBtn = k.active
+          ? ''
+          : `<button type="button" class="btn btn-sm" data-action="activate" data-id="${esc(k.id)}">Use</button>`;
+        return `
+          <div class="key-row ${k.active ? 'is-active' : ''}">
+            <div class="key-meta">
+              <span class="key-idx">#${idx + 1}</span>
+              <code>${esc(k.masked)}</code>
+              ${activeTag}
+              ${labelTag}
+              ${srcTag}
+            </div>
+            <div class="key-actions">
+              ${useBtn}
+              <button type="button" class="btn btn-danger btn-sm" data-action="delete" data-id="${esc(k.id)}">Delete</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function loadKeys(silent = false) {
+      if (location.protocol === 'file:') {
+        renderKeys({ count: 0, keys: [], active_model: 'local preview' });
+        return;
+      }
+      try {
+        const r = await fetch('/api/keys', { cache: 'no-store' });
+        if (!r.ok) {
+          if (!silent) showKeysFeedback('', 'Could not load API keys from backend.');
+          return;
+        }
+        const d = await r.json();
+        renderKeys(d);
+      } catch (e) {
+        if (!silent) showKeysFeedback('', 'Could not reach Project Bailey backend.');
+      }
+    }
+
+    async function addApiKeys() {
+      if (keysBusy) return;
+      const inputEl = document.getElementById('keys-input');
+      const labelEl = document.getElementById('keys-label');
+      const btn = document.getElementById('btn-add-keys');
+      const rawKeys = (inputEl.value || '').trim();
+      const label = (labelEl.value || '').trim();
+
+      if (!rawKeys) {
+        showKeysFeedback('', 'Paste at least one Gemini API key first.');
+        showToast('Paste an API key first');
+        return;
+      }
+
+      keysBusy = true;
+      btn.disabled = true;
+      btn.textContent = 'Saving...';
+      showKeysFeedback('', '');
+
+      try {
+        const r = await fetch('/api/keys', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ keys: rawKeys, label }),
+        });
+        const d = await r.json();
+        if (!r.ok || !d.ok) {
+          showKeysFeedback('', d.error || 'Failed to save API keys.');
+          showToast('Could not save keys');
+          return;
+        }
+        inputEl.value = '';
+        labelEl.value = '';
+        renderKeys(d);
+        showKeysFeedback(d.message || 'API keys saved and activated.', '');
+        showToast(d.message || 'API keys saved');
+        refreshMonitor();
+      } catch (e) {
+        showKeysFeedback('', 'Could not reach Project Bailey backend. Retry in a moment.');
+        showToast('Backend offline');
+      } finally {
+        keysBusy = false;
+        btn.disabled = false;
+        btn.textContent = 'Add API Keys';
+      }
+    }
+
+    async function deleteApiKey(id, triggerBtn) {
+      if (!id || keysBusy) return;
+      keysBusy = true;
+      if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.textContent = 'Deleting...';
+      }
+      showKeysFeedback('', '');
+
+      try {
+        const r = await fetch('/api/keys/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id }),
+        });
+        const d = await r.json();
+        if (!r.ok || !d.ok) {
+          showKeysFeedback('', d.error || 'Could not delete API key.');
+          showToast('Delete failed');
+          return;
+        }
+        renderKeys(d);
+        showKeysFeedback(d.message || 'API key deleted.', '');
+        showToast('API key deleted');
+        refreshMonitor();
+      } catch (e) {
+        showKeysFeedback('', 'Could not reach Project Bailey backend.');
+        showToast('Backend offline');
+      } finally {
+        keysBusy = false;
+      }
+    }
+
+    async function activateApiKey(id, triggerBtn) {
+      if (!id || keysBusy) return;
+      keysBusy = true;
+      if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.textContent = 'Switching...';
+      }
+      showKeysFeedback('', '');
+
+      try {
+        const r = await fetch('/api/keys/activate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id }),
+        });
+        const d = await r.json();
+        if (!r.ok || !d.ok) {
+          showKeysFeedback('', d.error || 'Could not switch active key.');
+          showToast('Switch failed');
+          return;
+        }
+        renderKeys(d);
+        showKeysFeedback(d.message || 'Active key updated.', '');
+        showToast(d.message || 'Active key switched');
+        refreshMonitor();
+      } catch (e) {
+        showKeysFeedback('', 'Could not reach Project Bailey backend.');
+        showToast('Backend offline');
+      } finally {
+        keysBusy = false;
+      }
+    }
+
+    async function clearAllApiKeys() {
+      if (keysBusy) return;
+      const btn = document.getElementById('btn-clear-keys');
+      if (!clearAllArmed) {
+        clearAllArmed = true;
+        btn.textContent = 'Confirm Delete All?';
+        clearTimeout(clearAllTimer);
+        clearAllTimer = setTimeout(resetClearAllArm, 4000);
+        return;
+      }
+
+      resetClearAllArm();
+      keysBusy = true;
+      btn.disabled = true;
+      btn.textContent = 'Deleting...';
+      showKeysFeedback('', '');
+
+      try {
+        const r = await fetch('/api/keys/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ all: true }),
+        });
+        const d = await r.json();
+        if (!r.ok || !d.ok) {
+          showKeysFeedback('', d.error || 'Could not clear API keys.');
+          showToast('Clear failed');
+          return;
+        }
+        renderKeys(d);
+        showKeysFeedback(d.message || 'All API keys deleted.', '');
+        showToast('All API keys deleted');
+        refreshMonitor();
+      } catch (e) {
+        showKeysFeedback('', 'Could not reach Project Bailey backend.');
+        showToast('Backend offline');
+      } finally {
+        keysBusy = false;
+        btn.disabled = false;
+        btn.textContent = 'Delete All';
+      }
+    }
+
+    document.getElementById('keys-list').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-action]');
+      if (!btn) return;
+      const action = btn.getAttribute('data-action');
+      const id = btn.getAttribute('data-id');
+      if (action === 'delete') deleteApiKey(id, btn);
+      else if (action === 'activate') activateApiKey(id, btn);
+    });
+
+    document.getElementById('keys-input').addEventListener('keydown', (ev) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+        ev.preventDefault();
+        addApiKeys();
+      }
+    });
 
     async function togglePause() {
       try {
@@ -619,6 +1201,14 @@
         const keyNotice = document.getElementById('api-key-notice');
         keyNotice.style.display = d.api_keys_configured === false ? 'block' : 'none';
 
+        const keysCount = typeof d.api_keys_count === 'number'
+          ? d.api_keys_count
+          : (d.api_keys_configured ? 1 : 0);
+        updateKeyCountPill(keysCount);
+        if (activeTab === 'keys' && lastKnownKeysCount !== keysCount && !keysBusy) {
+          loadKeys(true);
+        }
+
         const pairSec = document.getElementById('pair-section');
         const qrImg = document.getElementById('qr-img');
         const qrEmpty = document.getElementById('qr-empty');
@@ -682,6 +1272,9 @@
       } catch (e) {}
     }
 
+    if (location.hash === '#keys') {
+      switchTab('keys');
+    }
     refreshMonitor();
     setInterval(refreshMonitor, 3000);
   </script>

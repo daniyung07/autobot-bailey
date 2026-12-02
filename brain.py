@@ -4,6 +4,7 @@ import time
 import random
 import json
 import re
+import threading
 from datetime import datetime, timedelta
 from config import Config
 from personalities import get_personality_prompt
@@ -14,6 +15,8 @@ try:
     from google import genai
     from google.genai import types
 except ImportError:
+    genai = None
+    types = None
     print("⚠️ CRITICAL: 'google-genai' library not found. Please run: pip install google-genai")
 
 
@@ -33,6 +36,8 @@ class AIBrain:
         self.current_model_idx = 0
         self.model_name = self.available_models[0]
 
+        self._key_lock = threading.RLock()
+        self._active_key_value = None
         self.client = None
         self.search_tool = None
 
@@ -52,15 +57,85 @@ class AIBrain:
 
     def configure_initial_key(self):
         """Initializes the genai.Client with the first key in the combined pool."""
-        if not Config.ALL_KEYS:
-            print("❌ ERROR: No API Keys found!")
-            return
-        print(f"   💎 Brain Online (Using Key #{self.backup_key_index + 1} of {len(Config.ALL_KEYS)})")
-        api_key = Config.ALL_KEYS[self.backup_key_index]
-        try:
-            self.client = genai.Client(api_key=api_key)
-        except Exception as e:
-            print(f"   ❌ Client Init Failed: {e}")
+        with self._key_lock:
+            if not Config.ALL_KEYS:
+                self.client = None
+                self._active_key_value = None
+                self.backup_key_index = 0
+                print("❌ ERROR: No API Keys found!")
+                return
+            if genai is None:
+                self.client = None
+                self._active_key_value = None
+                return
+            if self.backup_key_index >= len(Config.ALL_KEYS):
+                self.backup_key_index = 0
+            print(f"   💎 Brain Online (Using Key #{self.backup_key_index + 1} of {len(Config.ALL_KEYS)})")
+            api_key = Config.ALL_KEYS[self.backup_key_index]
+            try:
+                self.client = genai.Client(api_key=api_key)
+                self._active_key_value = api_key
+            except Exception as e:
+                self.client = None
+                self._active_key_value = None
+                print(f"   ❌ Client Init Failed: {e}")
+
+    def reload_keys(self, preferred_index=None, db=None):
+        """Hot-reloads Gemini API keys from Config/DB without restarting WhatsApp."""
+        with self._key_lock:
+            was_offline = self.client is None
+            Config.reload_api_keys(db=db)
+            if not Config.ALL_KEYS:
+                self.client = None
+                self._active_key_value = None
+                self.backup_key_index = 0
+                print("   ⚠️ [API Keys] All Gemini API keys cleared. AI replies paused until a key is added.")
+                return self.get_key_status()
+
+            if genai is None:
+                self.client = None
+                self._active_key_value = None
+                return self.get_key_status()
+
+            if preferred_index is not None and 0 <= int(preferred_index) < len(Config.ALL_KEYS):
+                target_idx = int(preferred_index)
+            elif (
+                preferred_index is None
+                and self._active_key_value in Config.ALL_KEYS
+                and self.client is not None
+            ):
+                self.backup_key_index = Config.ALL_KEYS.index(self._active_key_value)
+                return self.get_key_status()
+            else:
+                target_idx = min(max(0, self.backup_key_index), len(Config.ALL_KEYS) - 1)
+
+            new_key = Config.ALL_KEYS[target_idx]
+            try:
+                self.client = genai.Client(api_key=new_key)
+                self.backup_key_index = target_idx
+                self._active_key_value = new_key
+                if was_offline or preferred_index is not None:
+                    self.current_model_idx = 0
+                    self.model_name = self.available_models[0]
+                    self._save_model_to_memory()
+                print(f"   💎 [API Keys] Hot-reloaded pool ({len(Config.ALL_KEYS)} key(s); active: #{target_idx + 1}, model: {self.model_name})")
+            except Exception as e:
+                self.client = None
+                self._active_key_value = None
+                print(f"   ❌ [API Keys] Client re-init failed: {e}")
+            return self.get_key_status()
+
+    def get_key_status(self):
+        with self._key_lock:
+            count = len(Config.ALL_KEYS)
+            active_idx = self.backup_key_index if (count > 0 and self.client is not None and 0 <= self.backup_key_index < count) else -1
+            return {
+                "configured": count > 0,
+                "count": count,
+                "active_index": active_idx,
+                "active_model": self.model_name,
+                "client_ready": self.client is not None,
+            }
 
     def _restore_model_from_memory(self):
         """Loads the last working model index from the DB so we don't restart from scratch."""
@@ -93,16 +168,23 @@ class AIBrain:
 
     def rotate_key(self):
         """Rotates to the next key in the combined pool."""
-        if not Config.ALL_KEYS:
-            print("   ⚠️ No Keys available to rotate.")
-            return
-        self.backup_key_index = (self.backup_key_index + 1) % len(Config.ALL_KEYS)
-        new_key = Config.ALL_KEYS[self.backup_key_index]
-        try:
-            self.client = genai.Client(api_key=new_key)
-            print(f"   🔄 Rotated to Key #{self.backup_key_index + 1} of {len(Config.ALL_KEYS)}.")
-        except Exception as e:
-            print(f"   ❌ Key Rotation Failed: {e}")
+        with self._key_lock:
+            if not Config.ALL_KEYS:
+                self.client = None
+                self._active_key_value = None
+                self.backup_key_index = 0
+                print("   ⚠️ No Keys available to rotate.")
+                return
+            if genai is None:
+                return
+            self.backup_key_index = (self.backup_key_index + 1) % len(Config.ALL_KEYS)
+            new_key = Config.ALL_KEYS[self.backup_key_index]
+            try:
+                self.client = genai.Client(api_key=new_key)
+                self._active_key_value = new_key
+                print(f"   🔄 Rotated to Key #{self.backup_key_index + 1} of {len(Config.ALL_KEYS)}.")
+            except Exception as e:
+                print(f"   ❌ Key Rotation Failed: {e}")
 
     def handle_quota_or_capacity_error(self, err_msg=""):
         """
@@ -111,18 +193,19 @@ class AIBrain:
         2. Only after the last and lowest model has depleted its quota on the current key,
            rotate to the next key and reset back to the primary model (gemini-2.5-flash).
         """
-        if self.current_model_idx + 1 < len(self.available_models):
-            self.current_model_idx += 1
-            self.model_name = self.available_models[self.current_model_idx]
-            print(f"   🔄 Downgrading model on Key #{self.backup_key_index + 1}: Now using {self.model_name}")
-            self._save_model_to_memory()
-        else:
-            print(f"   ⚠️ All models exhausted on Key #{self.backup_key_index + 1}. Rotating to next API key...")
-            self.rotate_key()
-            self.current_model_idx = 0
-            self.model_name = self.available_models[0]
-            print(f"   🔄 Resetting model to {self.model_name} on Key #{self.backup_key_index + 1}.")
-            self._save_model_to_memory()
+        with self._key_lock:
+            if self.current_model_idx + 1 < len(self.available_models):
+                self.current_model_idx += 1
+                self.model_name = self.available_models[self.current_model_idx]
+                print(f"   🔄 Downgrading model on Key #{self.backup_key_index + 1}: Now using {self.model_name}")
+                self._save_model_to_memory()
+            else:
+                print(f"   ⚠️ All models exhausted on Key #{self.backup_key_index + 1}. Rotating to next API key...")
+                self.rotate_key()
+                self.current_model_idx = 0
+                self.model_name = self.available_models[0]
+                print(f"   🔄 Resetting model to {self.model_name} on Key #{self.backup_key_index + 1}.")
+                self._save_model_to_memory()
 
     def rotate_model(self):
         """Rotates the model if needed."""
@@ -131,9 +214,13 @@ class AIBrain:
     def upload_file(self, file_path):
         """Uploads a file (PDF, Audio, etc.) to Gemini using the File API."""
         try:
+            with self._key_lock:
+                client = self.client
+            if not client:
+                return None
             print(f"   📤 Uploading file: {file_path}")
             # New SDK usage for uploading
-            uploaded_file = self.client.files.upload(file=file_path)
+            uploaded_file = client.files.upload(file=file_path)
             print(f"   ✅ File uploaded: {uploaded_file.name}")
 
             # --- FIX: WAIT FOR AUDIO PROCESSING ---
@@ -153,10 +240,14 @@ class AIBrain:
         Generates content with robust step-down model and key rotation logic.
         Handles RE-UPLOADING files if the key rotates.
         """
+        if not self.client and Config.ALL_KEYS:
+            self.reload_keys()
+
         total_keys = max(1, len(Config.ALL_KEYS))
         retries = total_keys * len(self.available_models) + 2
 
-        if not self.client: return None
+        if not self.client or types is None:
+            return None
 
         current_config = types.GenerateContentConfig(
             tools=self.search_tool, response_modalities=["TEXT"]
@@ -167,6 +258,12 @@ class AIBrain:
 
         for attempt in range(retries):
             try:
+                with self._key_lock:
+                    client = self.client
+                    model_name = self.model_name
+                if not client:
+                    return None
+
                 contents = [prompt_text]
 
                 if image_data:
@@ -198,13 +295,24 @@ class AIBrain:
                         contents.append(uploaded_audio)
                         print("   🎧 Audio attached for AI analysis...")
 
-                response = self.client.models.generate_content(
-                    model=self.model_name, contents=contents, config=current_config
+                response = client.models.generate_content(
+                    model=model_name, contents=contents, config=current_config
                 )
                 return response.text.strip()
 
             except Exception as e:
                 e_str = str(e).lower()
+
+                # Invalid / revoked key: skip straight to next key in pool
+                if ("api_key_invalid" in e_str or "api key not valid" in e_str or
+                        "401" in e_str or "unauthenticated" in e_str):
+                    print(f"   ⚠️ Invalid API Key Notice ({e}). Rotating to next key...")
+                    uploaded_doc = None
+                    uploaded_audio = None
+                    if len(Config.ALL_KEYS) <= 1:
+                        return None
+                    self.rotate_key()
+                    continue
 
                 # Quota, capacity spike, or model unavailable
                 if ("429" in e_str or "quota" in e_str or "exhausted" in e_str or

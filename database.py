@@ -15,11 +15,14 @@ from datetime import datetime
 
 class UdoDB:
     _db_initialized = False
+    _initialized_paths = set()
 
     def __init__(self, db_name="udo_brain.db"):
         self.db_name = db_name
-        if not UdoDB._db_initialized:
+        abs_path = os.path.abspath(db_name)
+        if abs_path not in UdoDB._initialized_paths:
             self._init_db()
+            UdoDB._initialized_paths.add(abs_path)
             UdoDB._db_initialized = True
 
     # --- ORIGINAL (COMMENTED OUT) ---
@@ -112,6 +115,14 @@ class UdoDB:
                             message_text TEXT,
                             scheduled_time REAL,
                             status TEXT DEFAULT 'pending'
+                        )''')
+
+            # 8. Dashboard-Managed Gemini API Keys
+            c.execute('''CREATE TABLE IF NOT EXISTS gemini_api_keys (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            api_key TEXT UNIQUE NOT NULL,
+                            label TEXT DEFAULT '',
+                            created_at REAL
                         )''')
 
             conn.commit()
@@ -553,3 +564,111 @@ class UdoDB:
             return self._execute_with_retry(op)
         except Exception:
             return False
+
+    # --- GEMINI API KEY MANAGEMENT ---
+    def get_api_keys(self):
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("SELECT id, api_key, label, created_at FROM gemini_api_keys ORDER BY id ASC")
+                rows = c.fetchall()
+                return [
+                    {"id": r[0], "api_key": r[1], "label": r[2] or "", "created_at": r[3]}
+                    for r in rows
+                ]
+            finally:
+                conn.close()
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return []
+
+    def add_api_keys(self, entries):
+        """Inserts a list of (api_key, label) tuples. Returns {'added': int, 'duplicates': int}."""
+        now = time.time()
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                added = 0
+                duplicates = 0
+                for api_key, label in entries:
+                    c.execute(
+                        "INSERT OR IGNORE INTO gemini_api_keys (api_key, label, created_at) VALUES (?, ?, ?)",
+                        (api_key, label or "", now),
+                    )
+                    if c.rowcount > 0:
+                        added += 1
+                    else:
+                        duplicates += 1
+                conn.commit()
+                return {"added": added, "duplicates": duplicates}
+            finally:
+                conn.close()
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return {"added": 0, "duplicates": 0}
+
+    def delete_api_key(self, key_id):
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("DELETE FROM gemini_api_keys WHERE id = ?", (int(key_id),))
+                conn.commit()
+                return c.rowcount > 0
+            finally:
+                conn.close()
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return False
+
+    def delete_api_key_by_value(self, api_key):
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("DELETE FROM gemini_api_keys WHERE api_key = ?", (str(api_key),))
+                conn.commit()
+                return c.rowcount > 0
+            finally:
+                conn.close()
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return False
+
+    def clear_api_keys(self):
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("DELETE FROM gemini_api_keys")
+                deleted = c.rowcount
+                conn.commit()
+                return max(0, deleted)
+            finally:
+                conn.close()
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return 0
+
+    def get_disabled_env_key_hashes(self):
+        import json
+        raw = self.get_state("disabled_env_api_key_hashes", "[]")
+        try:
+            data = json.loads(raw)
+            if isinstance(data, list):
+                return set(str(x) for x in data if x)
+        except Exception:
+            pass
+        return set()
+
+    def set_disabled_env_key_hashes(self, hashes):
+        import json
+        return self.set_state("disabled_env_api_key_hashes", json.dumps(sorted(set(hashes))))
+

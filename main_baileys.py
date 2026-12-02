@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.parse
 from collections import deque
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -439,7 +440,7 @@ class UdoBaileysProcessor:
                     set_pause("pause", "admin")
                     self.bot.send_msg("I don sleep.", reply_to_id=m["id"], is_group=False)
                     return
-                elif "udo start running" in msg_text_lower:
+                elif "udo start running" in msg_text_lower or "udo wake up" in msg_text_lower:
                     set_pause("resume", "admin")
                     self.bot.send_msg("I don wake.", reply_to_id=m["id"], is_group=False)
                     return
@@ -593,6 +594,8 @@ class UdoBaileysProcessor:
                     quote_text=m.get("quote"),
                     should_quote=should_quote,
                 )
+                if reply is None and not Config.ALL_KEYS:
+                    record_activity("sys", "AI Brain", "Reply skipped — add Gemini API key(s) in the API Keys tab")
 
             if reply and not str(reply).startswith(("[", "VOICENOTE::", "VIDEO::", "VIEWONCE::")):
                 self.brain.history.backfill_history(
@@ -731,7 +734,33 @@ def _start_callback_and_monitor_server(
     index_path = os.path.join(bot.project_dir, "index.html")
     auth_dir = os.path.abspath(os.getenv("BAILEYS_AUTH_DIR") or os.path.join(bot.project_dir, "baileys_auth"))
     worker_ctrl_lock = threading.Lock()
+    keys_ctrl_lock = threading.Lock()
     pairing_state = {"pending": False, "phone": "", "started_at": 0.0}
+
+    def _serialize_keys_payload() -> dict:
+        entries = Config.get_api_key_entries(db=db)
+        st = processor.brain.get_key_status()
+        active_idx = st.get("active_index", -1)
+        public_keys = []
+        for idx, entry in enumerate(entries):
+            public_keys.append({
+                "id": entry["id"],
+                "index": idx,
+                "masked": entry["masked"],
+                "label": entry.get("label") or "",
+                "source": entry.get("source") or "dashboard",
+                "active": idx == active_idx,
+                "created_at": entry.get("created_at"),
+            })
+        return {
+            "ok": True,
+            "configured": bool(public_keys),
+            "count": len(public_keys),
+            "active_index": active_idx,
+            "active_model": st.get("active_model") or "",
+            "client_ready": bool(st.get("client_ready")),
+            "keys": public_keys,
+        }
 
     def _normalize_pair_phone(raw_phone: str) -> str:
         digits = re.sub(r"\D", "", str(raw_phone or ""))
@@ -786,6 +815,50 @@ def _start_callback_and_monitor_server(
             if self.command != "HEAD":
                 self.wfile.write(body)
 
+        def _read_json_body(self, max_bytes: int = 262144):
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if length > max_bytes:
+                return None, "Payload too large"
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            if not raw.strip():
+                return {}, None
+            try:
+                data = json.loads(raw.decode("utf-8"))
+                if not isinstance(data, dict):
+                    return None, "JSON body must be an object"
+                return data, None
+            except Exception:
+                return None, "Invalid JSON body"
+
+        def _handle_delete_keys(self, payload: dict, query_params: dict, path_id: str = ""):
+            clear_all = bool(payload.get("all")) or str(query_params.get("all", [""])[0]).lower() in ("1", "true", "yes")
+            target_id = str(payload.get("id") or path_id or query_params.get("id", [""])[0] or "").strip()
+
+            with keys_ctrl_lock:
+                if clear_all:
+                    removed = Config.clear_all_api_keys(db=db)
+                    processor.brain.reload_keys(db=db)
+                    record_activity("sys", "API Keys", f"Deleted all Gemini API keys ({removed} removed)")
+                    resp = _serialize_keys_payload()
+                    resp["deleted"] = removed
+                    resp["message"] = f"Deleted {removed} API key(s)." if removed else "No API keys to delete."
+                    return self._send_json(200, resp)
+
+                if not target_id:
+                    return self._send_json(400, {"ok": False, "error": "Provide a key id or set all=true."})
+
+                removed = Config.delete_api_key_entry(target_id, db=db)
+                if not removed:
+                    return self._send_json(404, {"ok": False, "error": "API key not found."})
+
+                processor.brain.reload_keys(db=db)
+                rem_count = len(Config.ALL_KEYS)
+                record_activity("sys", "API Keys", f"Deleted 1 Gemini API key ({rem_count} active)")
+                resp = _serialize_keys_payload()
+                resp["deleted"] = 1
+                resp["message"] = f"API key deleted. {rem_count} active in pool."
+                return self._send_json(200, resp)
+
         def do_HEAD(self):
             self.do_GET()
 
@@ -813,9 +886,14 @@ def _start_callback_and_monitor_server(
                     "engine": "baileys",
                     "login_required": False,
                     "api_keys_configured": bool(Config.ALL_KEYS),
+                    "api_keys_count": len(Config.ALL_KEYS),
                     "worker_status": st.get("status", "STARTING"),
                     "connected": bool(st.get("connected")),
                 })
+
+            if path_only == "/api/keys":
+                with keys_ctrl_lock:
+                    return self._send_json(200, _serialize_keys_payload())
 
             if path_only == "/api/monitor":
                 with ACTIVITY_LOCK:
@@ -837,12 +915,15 @@ def _start_callback_and_monitor_server(
                         worker_st["pairing_phone"] = pairing_state["phone"]
                 else:
                     worker_st["pairing_pending"] = False
+                key_st = processor.brain.get_key_status()
                 return self._send_json(200, {
                     "ok": True,
                     "app": "autobot-bailey",
                     "engine": "baileys",
                     "login_required": False,
-                    "api_keys_configured": bool(Config.ALL_KEYS),
+                    "api_keys_configured": bool(key_st.get("configured")),
+                    "api_keys_count": int(key_st.get("count", 0)),
+                    "active_model": key_st.get("active_model") or "",
                     "pause_mode": pause_mode,
                     "worker": worker_st,
                     "pacer": pacer.get_stats(),
@@ -867,8 +948,23 @@ def _start_callback_and_monitor_server(
             self.send_response(404)
             self.end_headers()
 
+        def do_DELETE(self):
+            parsed = urllib.parse.urlparse(self.path or "/")
+            path_only = parsed.path
+            query_params = urllib.parse.parse_qs(parsed.query)
+            if path_only == "/api/keys" or path_only.startswith("/api/keys/"):
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                path_id = urllib.parse.unquote(path_only[len("/api/keys/"):]).strip() if path_only.startswith("/api/keys/") else ""
+                return self._handle_delete_keys(payload, query_params, path_id=path_id)
+            self.send_response(404)
+            self.end_headers()
+
         def do_POST(self):
-            path_only = (self.path or "/").split("?")[0]
+            parsed = urllib.parse.urlparse(self.path or "/")
+            path_only = parsed.path
+            query_params = urllib.parse.parse_qs(parsed.query)
 
             # Open no-login Monitor UI controls
             if path_only == "/api/pause":
@@ -877,6 +973,80 @@ def _start_callback_and_monitor_server(
             if path_only == "/api/resume":
                 set_pause("resume", "monitor")
                 return self._send_json(200, {"ok": True, "pause_mode": pause_mode})
+            if path_only == "/api/keys":
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                raw_keys = payload.get("keys")
+                if raw_keys is None:
+                    raw_keys = payload.get("api_keys")
+                if raw_keys is None:
+                    raw_keys = payload.get("api_key", "")
+                label = str(payload.get("label") or "").strip()
+
+                with keys_ctrl_lock:
+                    result = Config.add_api_keys(raw_keys, label=label, db=db)
+                    if result["added"] == 0 and result["duplicates"] == 0:
+                        return self._send_json(400, {
+                            "ok": False,
+                            "error": "Paste at least one valid Gemini API key (10+ characters, one per line or comma-separated).",
+                            "invalid": result["invalid"],
+                        })
+                    processor.brain.reload_keys(db=db)
+                    if result["added"] > 0:
+                        record_activity(
+                            "sys",
+                            "API Keys",
+                            f"Added {result['added']} Gemini API key(s) ({result['total']} active in pool)",
+                        )
+                    parts = []
+                    if result["added"]:
+                        parts.append(f"Added {result['added']} key(s)")
+                    if result["duplicates"]:
+                        parts.append(f"{result['duplicates']} duplicate(s) skipped")
+                    if result["invalid"]:
+                        parts.append(f"{result['invalid']} invalid entry(s) ignored")
+                    msg = (". ".join(parts) + ".") if parts else "No changes made."
+                    resp = _serialize_keys_payload()
+                    resp.update({
+                        "added": result["added"],
+                        "duplicates": result["duplicates"],
+                        "invalid": result["invalid"],
+                        "message": msg,
+                    })
+                    return self._send_json(200, resp)
+            if path_only == "/api/keys/delete":
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                return self._handle_delete_keys(payload, query_params)
+            if path_only == "/api/keys/activate":
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                with keys_ctrl_lock:
+                    entries = Config.get_api_key_entries(db=db)
+                    target_idx = None
+                    if payload.get("id"):
+                        tid = str(payload.get("id")).strip()
+                        for idx, entry in enumerate(entries):
+                            if entry["id"] == tid:
+                                target_idx = idx
+                                break
+                    elif payload.get("index") is not None:
+                        try:
+                            cand = int(payload.get("index"))
+                            if 0 <= cand < len(entries):
+                                target_idx = cand
+                        except Exception:
+                            target_idx = None
+                    if target_idx is None:
+                        return self._send_json(404, {"ok": False, "error": "API key not found."})
+                    processor.brain.reload_keys(preferred_index=target_idx, db=db)
+                    record_activity("sys", "API Keys", f"Switched active Gemini key to #{target_idx + 1}")
+                    resp = _serialize_keys_payload()
+                    resp["message"] = f"Switched active key to #{target_idx + 1}."
+                    return self._send_json(200, resp)
             if path_only == "/api/pair":
                 length = int(self.headers.get("Content-Length", "0") or 0)
                 raw = self.rfile.read(length) if length > 0 else b"{}"

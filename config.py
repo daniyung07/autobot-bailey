@@ -1,23 +1,243 @@
+import hashlib
 import os
+import re
 
 # --- IMPORT KEYS ---
 try:
-    from my_keys import ALL_KEYS
+    from my_keys import ALL_KEYS as _FILE_KEYS
 except ImportError:
-    ALL_KEYS = []
+    _FILE_KEYS = []
 
-# Support cloud environment variables (Railway / Docker) without committing keys
-if not ALL_KEYS:
-    _env_keys = os.getenv("GEMINI_API_KEYS", "") or os.getenv("GEMINI_API_KEY", "")
-    ALL_KEYS = [k.strip() for k in _env_keys.replace("\n", ",").split(",") if k.strip()]
-    if not ALL_KEYS:
-        print("⚠️ WARNING: No Gemini API keys found (set GEMINI_API_KEYS env var or local my_keys.py).")
+
+def hash_api_key(key: str) -> str:
+    return hashlib.sha256(str(key or "").encode("utf-8")).hexdigest()
+
+
+def mask_api_key(key: str) -> str:
+    s = str(key or "").strip()
+    if len(s) >= 12:
+        return f"{s[:6]}••••••{s[-4:]}"
+    if len(s) >= 6:
+        return f"{s[:2]}••••{s[-2:]}"
+    return "••••••"
+
+
+def parse_api_keys_input(raw_input):
+    """Parses one or more API keys from multiline/comma-separated text or a list."""
+    if isinstance(raw_input, (list, tuple)):
+        chunks = [str(x or "") for x in raw_input]
+    else:
+        chunks = [str(raw_input or "")]
+
+    valid = []
+    rejected = []
+    seen = set()
+    ignore_noise = {"all_keys", "gemini_api_keys", "gemini_api_key", "=", "[", "]"}
+
+    for chunk in chunks:
+        for raw_tok in re.split(r"[\r\n,;\s]+", chunk):
+            tok = raw_tok.strip(" \"'`[](){}")
+            if not tok or tok.lower() in ignore_noise or tok.startswith("#"):
+                continue
+            if tok == "YOUR_GEMINI_API_KEY_HERE" or len(tok) < 10 or any(ord(c) < 33 or ord(c) > 126 for c in tok):
+                rejected.append(tok)
+                continue
+            if tok not in seen:
+                seen.add(tok)
+                valid.append(tok)
+
+    return valid, rejected
+
+
+def _collect_base_key_entries():
+    entries = []
+    seen = set()
+
+    for raw in (_FILE_KEYS or []):
+        k = str(raw or "").strip()
+        if k and k != "YOUR_GEMINI_API_KEY_HERE" and k not in seen:
+            seen.add(k)
+            entries.append({"raw_key": k, "source": "my_keys.py", "label": ""})
+
+    env_combined = ",".join(
+        part for part in (os.getenv("GEMINI_API_KEYS", ""), os.getenv("GEMINI_API_KEY", "")) if part
+    )
+    if env_combined:
+        env_keys, _ = parse_api_keys_input(env_combined)
+        for k in env_keys:
+            if k not in seen:
+                seen.add(k)
+                entries.append({"raw_key": k, "source": "env", "label": ""})
+
+    return entries
+
+
+ALL_KEYS = [e["raw_key"] for e in _collect_base_key_entries()]
 
 
 class Config:
     # --- API KEYS (Combined Pool — no more paid/free split) ---
     ALL_KEYS = ALL_KEYS
     GEMINI_API_KEY = ALL_KEYS[0] if ALL_KEYS else None
+
+    @classmethod
+    def get_api_key_entries(cls, db=None):
+        """Returns active API key entries combining dashboard SQLite keys and env/my_keys.py."""
+        if db is None:
+            try:
+                from database import UdoDB
+                db = UdoDB()
+            except Exception:
+                db = None
+
+        disabled_hashes = db.get_disabled_env_key_hashes() if db else set()
+        saved_rows = db.get_api_keys() if db else []
+        base_entries = _collect_base_key_entries()
+
+        entries = []
+        seen_keys = set()
+
+        # Dashboard-saved keys take precedence for metadata/labels
+        for row in saved_rows:
+            k = str(row.get("api_key") or "").strip()
+            if not k or k in seen_keys:
+                continue
+            seen_keys.add(k)
+            entries.append({
+                "id": f"db:{row['id']}",
+                "raw_key": k,
+                "masked": mask_api_key(k),
+                "label": str(row.get("label") or "").strip(),
+                "source": "dashboard",
+                "created_at": row.get("created_at"),
+            })
+
+        # Add active env / my_keys.py keys not already in dashboard and not disabled
+        for base in base_entries:
+            k = base["raw_key"]
+            if k in seen_keys:
+                continue
+            h = hash_api_key(k)
+            if h in disabled_hashes:
+                continue
+            seen_keys.add(k)
+            entries.append({
+                "id": f"env:{h[:16]}",
+                "raw_key": k,
+                "masked": mask_api_key(k),
+                "label": base.get("label") or "",
+                "source": base["source"],
+                "created_at": None,
+            })
+
+        return entries
+
+    @classmethod
+    def reload_api_keys(cls, db=None):
+        """Refreshes Config.ALL_KEYS in-place from SQLite + env/my_keys.py."""
+        entries = cls.get_api_key_entries(db=db)
+        new_keys = [e["raw_key"] for e in entries]
+        cls.ALL_KEYS[:] = new_keys
+        cls.GEMINI_API_KEY = cls.ALL_KEYS[0] if cls.ALL_KEYS else None
+        return list(cls.ALL_KEYS)
+
+    @classmethod
+    def add_api_keys(cls, raw_input, label="", db=None):
+        """Parses, persists, and activates one or multiple Gemini API keys."""
+        if db is None:
+            from database import UdoDB
+            db = UdoDB()
+
+        valid_keys, rejected = parse_api_keys_input(raw_input)
+        if not valid_keys:
+            return {"added": 0, "duplicates": 0, "invalid": len(rejected), "total": len(cls.ALL_KEYS)}
+
+        clean_label = str(label or "").strip()[:40]
+        active_set = {e["raw_key"] for e in cls.get_api_key_entries(db=db)}
+        disabled_hashes = db.get_disabled_env_key_hashes()
+        disabled_changed = False
+
+        to_insert = []
+        duplicates = 0
+        for idx, k in enumerate(valid_keys):
+            if k in active_set:
+                duplicates += 1
+                continue
+            h = hash_api_key(k)
+            if h in disabled_hashes:
+                disabled_hashes.discard(h)
+                disabled_changed = True
+            entry_label = clean_label if (clean_label and len(valid_keys) == 1) else (
+                f"{clean_label} #{idx + 1}" if clean_label else ""
+            )
+            to_insert.append((k, entry_label))
+
+        if disabled_changed:
+            db.set_disabled_env_key_hashes(disabled_hashes)
+
+        added = 0
+        if to_insert:
+            res = db.add_api_keys(to_insert)
+            added = res.get("added", 0)
+            duplicates += res.get("duplicates", 0)
+
+        cls.reload_api_keys(db=db)
+        return {
+            "added": added,
+            "duplicates": duplicates,
+            "invalid": len(rejected),
+            "total": len(cls.ALL_KEYS),
+        }
+
+    @classmethod
+    def delete_api_key_entry(cls, entry_id: str, db=None):
+        """Deletes a dashboard key or disables an env/my_keys.py key by its public ID."""
+        if db is None:
+            from database import UdoDB
+            db = UdoDB()
+
+        target_id = str(entry_id or "").strip()
+        entries = cls.get_api_key_entries(db=db)
+        match = next((e for e in entries if e["id"] == target_id), None)
+        if not match:
+            return False
+
+        raw_key = match["raw_key"]
+        if target_id.startswith("db:"):
+            try:
+                db.delete_api_key(int(target_id.split(":", 1)[1]))
+            except Exception:
+                db.delete_api_key_by_value(raw_key)
+        else:
+            db.delete_api_key_by_value(raw_key)
+
+        base_keys = {b["raw_key"] for b in _collect_base_key_entries()}
+        if raw_key in base_keys:
+            disabled_hashes = db.get_disabled_env_key_hashes()
+            disabled_hashes.add(hash_api_key(raw_key))
+            db.set_disabled_env_key_hashes(disabled_hashes)
+
+        cls.reload_api_keys(db=db)
+        return True
+
+    @classmethod
+    def clear_all_api_keys(cls, db=None):
+        """Removes all dashboard keys and disables any active env/my_keys.py keys."""
+        if db is None:
+            from database import UdoDB
+            db = UdoDB()
+
+        prev_count = len(cls.get_api_key_entries(db=db))
+        db.clear_api_keys()
+        base_entries = _collect_base_key_entries()
+        if base_entries:
+            disabled_hashes = db.get_disabled_env_key_hashes()
+            for b in base_entries:
+                disabled_hashes.add(hash_api_key(b["raw_key"]))
+            db.set_disabled_env_key_hashes(disabled_hashes)
+
+        cls.reload_api_keys(db=db)
+        return prev_count
 
     # --- IDENTITY ---
     MY_NAME = "Udo"
@@ -413,5 +633,9 @@ try:
     _db = UdoDB()
     _saved_loc = _db.get_state("current_location", "Unknown")
     Config.CURRENT_LOCATION = _saved_loc
+    Config.reload_api_keys(db=_db)
 except Exception as e:
     pass
+
+if not Config.ALL_KEYS:
+    print("⚠️ WARNING: No Gemini API keys found (add keys via the API Keys tab, GEMINI_API_KEYS env var, or local my_keys.py).")
