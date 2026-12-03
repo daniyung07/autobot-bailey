@@ -419,8 +419,8 @@
       min-height: 112px;
       padding: 0.65rem 0.75rem;
       border-radius: 0.55rem;
-      border: 1px solid var(--border);
-      background: var(--surface-alt);
+      border: 1.5px solid var(--border);
+      background: var(--surface);
       color: var(--text);
       font-size: 0.83rem;
       line-height: 1.45;
@@ -435,6 +435,23 @@
       border-color: var(--green);
     }
 
+    .field-group {
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+    }
+
+    .field-label {
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .field-label span {
+      font-weight: 500;
+      color: var(--muted);
+    }
+
     .card-head {
       display: flex;
       align-items: flex-start;
@@ -446,7 +463,7 @@
     .key-form {
       display: flex;
       flex-direction: column;
-      gap: 0.7rem;
+      gap: 0.75rem;
       margin-top: 0.85rem;
     }
 
@@ -678,23 +695,29 @@
         </div>
 
         <div class="key-form">
-          <textarea
-            id="keys-input"
-            rows="4"
-            placeholder="AIzaSy...&#10;AIzaSy...&#10;(Paste 1 or multiple Gemini API keys — one per line or comma-separated)"
-            aria-label="Gemini API keys"
-            autocomplete="off"
-            spellcheck="false"
-            autocapitalize="off"
-          ></textarea>
-          <div class="input-row">
+          <div class="field-group">
+            <label class="field-label" for="keys-input">Gemini API Key(s) <span>&mdash; paste 1 or more (AQ.&hellip; or AIza&hellip;), one per line or comma-separated</span></label>
+            <textarea
+              id="keys-input"
+              rows="4"
+              placeholder="AQ.Ab8RN...&#10;AIzaSy..."
+              aria-label="Gemini API keys"
+              autocomplete="off"
+              spellcheck="false"
+              autocapitalize="off"
+            ></textarea>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="keys-label">Label <span>(optional &mdash; e.g. Main, Backup)</span></label>
             <input
               type="text"
               id="keys-label"
-              placeholder="Optional label (e.g. Main Free Tier, Backup)"
+              placeholder="e.g. Main Free Tier"
               aria-label="Optional API key label"
               autocomplete="off"
             />
+          </div>
+          <div class="input-row">
             <button type="button" id="btn-add-keys" class="btn btn-primary" onclick="addApiKeys()">Add API Keys</button>
             <button type="button" class="btn" onclick="clearKeysInput()">Clear</button>
           </div>
@@ -714,6 +737,8 @@
             <button type="button" id="btn-clear-keys" class="btn btn-danger btn-sm" style="display:none;" onclick="clearAllApiKeys()">Delete All</button>
           </div>
         </div>
+
+        <div id="keys-last-error" class="notice err" style="margin-top:0.75rem;"></div>
 
         <div id="keys-list" class="key-list">
           <div class="empty-box">Loading configured API keys...</div>
@@ -846,6 +871,34 @@
       return 'Saved';
     }
 
+    async function parseJsonSafe(r) {
+      const txt = await r.text();
+      if (!txt) return {};
+      try {
+        return JSON.parse(txt);
+      } catch (e) {
+        return {};
+      }
+    }
+
+    function formatApiError(r, d, fallback) {
+      if (d && d.error) return d.error;
+      if (r && r.status === 404) {
+        return 'Backend returned HTTP 404 for /api/keys — redeploy your Railway service to the latest GitHub commit so the API Keys endpoints are live.';
+      }
+      if (r && r.status) {
+        return `${fallback} (HTTP ${r.status})`;
+      }
+      return fallback;
+    }
+
+    function looksLikeApiKey(val) {
+      const s = String(val || '').trim();
+      if (s.length < 16) return false;
+      if (/^(AQ\.|AIza)/i.test(s)) return true;
+      return !/\s/.test(s) && s.length >= 24;
+    }
+
     function renderKeys(d) {
       const keys = Array.isArray(d.keys) ? d.keys : [];
       const count = typeof d.count === 'number' ? d.count : keys.length;
@@ -858,6 +911,16 @@
         meta.textContent = count > 0
           ? `${modelStr}${count} key(s) in rotation pool. Switch active key or delete any key at will.`
           : 'No Gemini API keys configured yet. Add 1 or more keys above to enable AI replies immediately.';
+      }
+
+      const lastErrEl = document.getElementById('keys-last-error');
+      if (lastErrEl) {
+        if (d.last_error) {
+          lastErrEl.textContent = 'Last Gemini error: ' + d.last_error;
+          lastErrEl.style.display = 'block';
+        } else {
+          lastErrEl.style.display = 'none';
+        }
       }
 
       const clearBtn = document.getElementById('btn-clear-keys');
@@ -902,16 +965,21 @@
         renderKeys({ count: 0, keys: [], active_model: 'local preview' });
         return;
       }
+      const listEl = document.getElementById('keys-list');
       try {
         const r = await fetch('/api/keys', { cache: 'no-store' });
+        const d = await parseJsonSafe(r);
         if (!r.ok) {
-          if (!silent) showKeysFeedback('', 'Could not load API keys from backend.');
+          const msg = formatApiError(r, d, 'Could not load API keys from backend');
+          if (listEl) listEl.innerHTML = `<div class="empty-box">${esc(msg)}</div>`;
+          if (!silent) showKeysFeedback('', msg);
           return;
         }
-        const d = await r.json();
         renderKeys(d);
       } catch (e) {
-        if (!silent) showKeysFeedback('', 'Could not reach Project Bailey backend.');
+        const msg = 'Could not reach Project Bailey backend. Tap Refresh to retry.';
+        if (listEl) listEl.innerHTML = `<div class="empty-box">${esc(msg)}</div>`;
+        if (!silent) showKeysFeedback('', msg);
       }
     }
 
@@ -920,12 +988,19 @@
       const inputEl = document.getElementById('keys-input');
       const labelEl = document.getElementById('keys-label');
       const btn = document.getElementById('btn-add-keys');
-      const rawKeys = (inputEl.value || '').trim();
-      const label = (labelEl.value || '').trim();
+      let rawKeys = (inputEl.value || '').trim();
+      let label = (labelEl.value || '').trim();
+
+      // Auto-recover if a key was pasted into the optional label field by mistake
+      if (!rawKeys && looksLikeApiKey(label)) {
+        rawKeys = label;
+        label = '';
+      }
 
       if (!rawKeys) {
-        showKeysFeedback('', 'Paste at least one Gemini API key first.');
+        showKeysFeedback('', 'Paste at least one Gemini API key into the Gemini API Key(s) box above.');
         showToast('Paste an API key first');
+        inputEl.focus();
         return;
       }
 
@@ -940,10 +1015,11 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ keys: rawKeys, label }),
         });
-        const d = await r.json();
+        const d = await parseJsonSafe(r);
         if (!r.ok || !d.ok) {
-          showKeysFeedback('', d.error || 'Failed to save API keys.');
-          showToast('Could not save keys');
+          const msg = formatApiError(r, d, 'Failed to save API keys');
+          showKeysFeedback('', msg);
+          showToast(r.status === 404 ? 'Redeploy Railway backend' : 'Could not save keys');
           return;
         }
         inputEl.value = '';
@@ -977,10 +1053,14 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id }),
         });
-        const d = await r.json();
+        const d = await parseJsonSafe(r);
         if (!r.ok || !d.ok) {
-          showKeysFeedback('', d.error || 'Could not delete API key.');
+          showKeysFeedback('', formatApiError(r, d, 'Could not delete API key'));
           showToast('Delete failed');
+          if (triggerBtn) {
+            triggerBtn.disabled = false;
+            triggerBtn.textContent = 'Delete';
+          }
           return;
         }
         renderKeys(d);
@@ -990,6 +1070,10 @@
       } catch (e) {
         showKeysFeedback('', 'Could not reach Project Bailey backend.');
         showToast('Backend offline');
+        if (triggerBtn) {
+          triggerBtn.disabled = false;
+          triggerBtn.textContent = 'Delete';
+        }
       } finally {
         keysBusy = false;
       }
@@ -1010,10 +1094,14 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id }),
         });
-        const d = await r.json();
+        const d = await parseJsonSafe(r);
         if (!r.ok || !d.ok) {
-          showKeysFeedback('', d.error || 'Could not switch active key.');
+          showKeysFeedback('', formatApiError(r, d, 'Could not switch active key'));
           showToast('Switch failed');
+          if (triggerBtn) {
+            triggerBtn.disabled = false;
+            triggerBtn.textContent = 'Use';
+          }
           return;
         }
         renderKeys(d);
@@ -1023,6 +1111,10 @@
       } catch (e) {
         showKeysFeedback('', 'Could not reach Project Bailey backend.');
         showToast('Backend offline');
+        if (triggerBtn) {
+          triggerBtn.disabled = false;
+          triggerBtn.textContent = 'Use';
+        }
       } finally {
         keysBusy = false;
       }
@@ -1051,9 +1143,9 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ all: true }),
         });
-        const d = await r.json();
+        const d = await parseJsonSafe(r);
         if (!r.ok || !d.ok) {
-          showKeysFeedback('', d.error || 'Could not clear API keys.');
+          showKeysFeedback('', formatApiError(r, d, 'Could not clear API keys'));
           showToast('Clear failed');
           return;
         }

@@ -38,6 +38,7 @@ class AIBrain:
 
         self._key_lock = threading.RLock()
         self._active_key_value = None
+        self.last_error = ""
         self.client = None
         self.search_tool = None
 
@@ -67,6 +68,7 @@ class AIBrain:
             if genai is None:
                 self.client = None
                 self._active_key_value = None
+                self.last_error = "google-genai package not installed"
                 return
             if self.backup_key_index >= len(Config.ALL_KEYS):
                 self.backup_key_index = 0
@@ -75,9 +77,11 @@ class AIBrain:
             try:
                 self.client = genai.Client(api_key=api_key)
                 self._active_key_value = api_key
+                self.last_error = ""
             except Exception as e:
                 self.client = None
                 self._active_key_value = None
+                self.last_error = str(e)[:200]
                 print(f"   ❌ Client Init Failed: {e}")
 
     def reload_keys(self, preferred_index=None, db=None):
@@ -89,12 +93,14 @@ class AIBrain:
                 self.client = None
                 self._active_key_value = None
                 self.backup_key_index = 0
+                self.last_error = ""
                 print("   ⚠️ [API Keys] All Gemini API keys cleared. AI replies paused until a key is added.")
                 return self.get_key_status()
 
             if genai is None:
                 self.client = None
                 self._active_key_value = None
+                self.last_error = "google-genai package not installed"
                 return self.get_key_status()
 
             if preferred_index is not None and 0 <= int(preferred_index) < len(Config.ALL_KEYS):
@@ -114,6 +120,7 @@ class AIBrain:
                 self.client = genai.Client(api_key=new_key)
                 self.backup_key_index = target_idx
                 self._active_key_value = new_key
+                self.last_error = ""
                 if was_offline or preferred_index is not None:
                     self.current_model_idx = 0
                     self.model_name = self.available_models[0]
@@ -122,6 +129,7 @@ class AIBrain:
             except Exception as e:
                 self.client = None
                 self._active_key_value = None
+                self.last_error = str(e)[:200]
                 print(f"   ❌ [API Keys] Client re-init failed: {e}")
             return self.get_key_status()
 
@@ -135,6 +143,7 @@ class AIBrain:
                 "active_index": active_idx,
                 "active_model": self.model_name,
                 "client_ready": self.client is not None,
+                "last_error": self.last_error,
             }
 
     def _restore_model_from_memory(self):
@@ -298,13 +307,16 @@ class AIBrain:
                 response = client.models.generate_content(
                     model=model_name, contents=contents, config=current_config
                 )
+                self.last_error = ""
                 return response.text.strip()
 
             except Exception as e:
                 e_str = str(e).lower()
+                self.last_error = str(e)[:220]
 
-                # Invalid / revoked key: skip straight to next key in pool
+                # Invalid / revoked / unsupported key: skip straight to next key in pool
                 if ("api_key_invalid" in e_str or "api key not valid" in e_str or
+                        "access_token_type_unsupported" in e_str or "api_key_service_blocked" in e_str or
                         "401" in e_str or "unauthenticated" in e_str):
                     print(f"   ⚠️ Invalid API Key Notice ({e}). Rotating to next key...")
                     uploaded_doc = None

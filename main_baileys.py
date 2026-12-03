@@ -596,6 +596,8 @@ class UdoBaileysProcessor:
                 )
                 if reply is None and not Config.ALL_KEYS:
                     record_activity("sys", "AI Brain", "Reply skipped — add Gemini API key(s) in the API Keys tab")
+                elif reply is None and getattr(self.brain, "last_error", ""):
+                    record_activity("sys", "AI Brain", f"Reply failed: {self.brain.last_error[:180]}")
 
             if reply and not str(reply).startswith(("[", "VOICENOTE::", "VIDEO::", "VIEWONCE::")):
                 self.brain.history.backfill_history(
@@ -759,6 +761,7 @@ def _start_callback_and_monitor_server(
             "active_index": active_idx,
             "active_model": st.get("active_model") or "",
             "client_ready": bool(st.get("client_ready")),
+            "last_error": st.get("last_error") or "",
             "keys": public_keys,
         }
 
