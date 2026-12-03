@@ -231,15 +231,20 @@
     }
 
     input[type="text"] {
-      flex: 1 1 160px;
+      width: 100%;
       min-width: 0;
-      padding: 0.5rem 0.75rem;
+      padding: 0.55rem 0.75rem;
       border-radius: 0.5rem;
-      border: 1px solid var(--border);
+      border: 1.5px solid var(--border);
       background: var(--surface);
       color: var(--text);
       font-size: 0.85rem;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    .input-row input[type="text"] {
+      width: auto;
+      flex: 1 1 160px;
     }
 
     .feed {
@@ -882,10 +887,10 @@
     }
 
     function formatApiError(r, d, fallback) {
-      if (d && d.error) return d.error;
-      if (r && r.status === 404) {
-        return 'Backend returned HTTP 404 for /api/keys — redeploy your Railway service to the latest GitHub commit so the API Keys endpoints are live.';
+      if (r && (r.status === 404 || (r.status === 401 && d && d.error === 'unauthorized'))) {
+        return `Your Railway backend is still running an older build without /api/keys (HTTP ${r.status}). Redeploy your Railway service from GitHub main (or run "railway up") so the API Keys endpoints go live.`;
       }
+      if (d && d.error) return d.error;
       if (r && r.status) {
         return `${fallback} (HTTP ${r.status})`;
       }
