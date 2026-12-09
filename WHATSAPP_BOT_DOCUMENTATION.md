@@ -256,18 +256,13 @@ Contains heavy-duty client-side JavaScript injection scripts and string sanitize
 Encapsulates `AIBrain`, driving all natural language understanding and multimodal capabilities.
 
 * **Model Failover Pool:**
-  Maintains sequential failover list:
-  1. `gemini-4-argon`
-  2. `gemini-4-carbon`
-  3. `gemini-4-hydrogen`
-  4. `gemini-4-neon`
-  5. `gemini-3.1-pro-preview`
-  6. `gemini-3.8-flash`
-  7. `gemini-3.7-flash`
-  8. `gemini-3.6-flash`
-  9. `gemini-3.5-flash`
-  10. `gemini-3-flash-preview`
-  11. `gemini-2.5-flash`
+  Maintains sequential step-down failover list (switches models on the current key as quota is reached, then rotates to the next API key and resets to the primary model):
+  1. `gemini-4-hydrogen`
+  2. `gemini-3.8-flash`
+  3. `gemini-3.6-flash`
+  4. `gemini-3-flash-preview`
+  5. `gemini-3.5-flash-lite`
+  6. `gemini-3.1-flash-lite`
 * **Key Methods:**
   * `_restore_model_from_memory()` / `_save_model_to_memory()`: Stores and resumes the last working model index in `udo_brain.db` (`bot_state` table) to avoid restarting from model index 0 across sessions.
   * `rotate_model()` / `rotate_key()`: Automatically increments model index upon HTTP 429 (quota) or 503 (overload) errors, and cycles API keys from `my_keys.py`.

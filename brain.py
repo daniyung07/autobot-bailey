@@ -28,10 +28,16 @@ class AIBrain:
         self.user_manager = UserManager()
         self.mood_manager = MoodManager()
 
-        # Available Gemini Free Tier models (ordered from highest capability to lowest/fastest)
+        # Available active Gemini models (ordered from highest capability to fastest/lightest).
+        # Step-down failover: exhaust each model's quota on the current key first,
+        # then rotate to the next API key and reset back to the primary model.
         self.available_models = [
-            "gemini-2.5-flash",
-            "gemini-2.5-flash-lite",
+            "gemini-4-hydrogen",
+            "gemini-3.8-flash",
+            "gemini-3.6-flash",
+            "gemini-3-flash-preview",
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
         ]
         self.current_model_idx = 0
         self.model_name = self.available_models[0]
@@ -142,35 +148,38 @@ class AIBrain:
                 "count": count,
                 "active_index": active_idx,
                 "active_model": self.model_name,
+                "available_models": list(self.available_models),
                 "client_ready": self.client is not None,
                 "last_error": self.last_error,
             }
 
     def _restore_model_from_memory(self):
-        """Loads the last working model index from the DB so we don't restart from scratch."""
+        """Loads the last working model from the DB so we don't restart from scratch."""
         try:
             from database import UdoDB
             db = UdoDB()
-            saved_idx = db.get_state("last_model_idx")
-            if saved_idx is not None:
-                idx = int(saved_idx)
-                if 0 <= idx < len(self.available_models):
-                    self.current_model_idx = idx
-                    self.model_name = self.available_models[idx]
-                    print(f"   🧠 Resumed last model: {self.model_name}")
-                else:
-                    self.current_model_idx = 0
-                    self.model_name = self.available_models[0]
-                    self._save_model_to_memory()
-                    print(f"   🧠 Reset to primary model: {self.model_name}")
+            saved_name = db.get_state("last_model_name")
+            if saved_name and saved_name in self.available_models:
+                idx = self.available_models.index(saved_name)
+                self.current_model_idx = idx
+                self.model_name = saved_name
+                print(f"   🧠 Resumed last model: {self.model_name}")
+                return
+
+            # Reset cleanly to primary model if saved model was deprecated/removed or absent
+            self.current_model_idx = 0
+            self.model_name = self.available_models[0]
+            self._save_model_to_memory()
+            print(f"   🧠 Reset to primary model: {self.model_name}")
         except Exception as e:
             print(f"   ⚠️ Model memory restore failed: {e}")
 
     def _save_model_to_memory(self):
-        """Saves the current model index to DB so it persists across restarts."""
+        """Saves the current model name and index to DB so it persists across restarts."""
         try:
             from database import UdoDB
             db = UdoDB()
+            db.set_state("last_model_name", self.model_name)
             db.set_state("last_model_idx", self.current_model_idx)
         except Exception:
             pass
@@ -198,16 +207,19 @@ class AIBrain:
     def handle_quota_or_capacity_error(self, err_msg=""):
         """
         Step-down rotation strategy:
-        1. Downgrade to next lower model on the CURRENT key.
-        2. Only after the last and lowest model has depleted its quota on the current key,
-           rotate to the next key and reset back to the primary model (gemini-2.5-flash).
+        1. Switch to the next model in self.available_models on the CURRENT key.
+        2. Only after the last model in the failover chain has reached quota on the current key,
+           rotate to the next API key and reset back to the primary model (self.available_models[0]).
+
+        Returns True if the API key rotated, False if only the model switched on the same key.
         """
         with self._key_lock:
             if self.current_model_idx + 1 < len(self.available_models):
                 self.current_model_idx += 1
                 self.model_name = self.available_models[self.current_model_idx]
-                print(f"   🔄 Downgrading model on Key #{self.backup_key_index + 1}: Now using {self.model_name}")
+                print(f"   🔄 Switching model on Key #{self.backup_key_index + 1}: Now using {self.model_name}")
                 self._save_model_to_memory()
+                return False
             else:
                 print(f"   ⚠️ All models exhausted on Key #{self.backup_key_index + 1}. Rotating to next API key...")
                 self.rotate_key()
@@ -215,10 +227,11 @@ class AIBrain:
                 self.model_name = self.available_models[0]
                 print(f"   🔄 Resetting model to {self.model_name} on Key #{self.backup_key_index + 1}.")
                 self._save_model_to_memory()
+                return True
 
     def rotate_model(self):
         """Rotates the model if needed."""
-        self.handle_quota_or_capacity_error()
+        return self.handle_quota_or_capacity_error()
 
     def upload_file(self, file_path):
         """Uploads a file (PDF, Audio, etc.) to Gemini using the File API."""
@@ -247,30 +260,37 @@ class AIBrain:
     def _safe_generate(self, prompt_text, image_data=None, document_path=None, audio_path=None):
         """
         Generates content with robust step-down model and key rotation logic.
-        Handles RE-UPLOADING files if the key rotates.
+        Exhausts all models on the current key first, then rotates to the next key
+        and resets to the primary model. Handles RE-UPLOADING files if the key rotates.
         """
         if not self.client and Config.ALL_KEYS:
             self.reload_keys()
 
         total_keys = max(1, len(Config.ALL_KEYS))
-        retries = total_keys * len(self.available_models) + 2
+        max_attempts = total_keys * len(self.available_models) + 6
 
         if not self.client or types is None:
             return None
 
-        current_config = types.GenerateContentConfig(
-            tools=self.search_tool, response_modalities=["TEXT"]
-        )
+        current_config = types.GenerateContentConfig(tools=self.search_tool) if self.search_tool else None
 
         uploaded_doc = None
         uploaded_audio = None
+        exhausted_pairs = set()
+        invalid_keys = set()
+        network_retries = 0
 
-        for attempt in range(retries):
+        for _ in range(max_attempts):
             try:
                 with self._key_lock:
                     client = self.client
                     model_name = self.model_name
+                    key_idx = self.backup_key_index
+                    model_idx = self.current_model_idx
                 if not client:
+                    return None
+                if key_idx in invalid_keys or (key_idx, model_idx) in exhausted_pairs:
+                    print("   ❌ All models across all configured API keys are currently exhausted.")
                     return None
 
                 contents = [prompt_text]
@@ -304,11 +324,14 @@ class AIBrain:
                         contents.append(uploaded_audio)
                         print("   🎧 Audio attached for AI analysis...")
 
-                response = client.models.generate_content(
-                    model=model_name, contents=contents, config=current_config
-                )
+                gen_kwargs = {"model": model_name, "contents": contents}
+                if current_config is not None:
+                    gen_kwargs["config"] = current_config
+
+                response = client.models.generate_content(**gen_kwargs)
                 self.last_error = ""
-                return response.text.strip()
+                text = getattr(response, "text", None)
+                return text.strip() if text else None
 
             except Exception as e:
                 e_str = str(e).lower()
@@ -319,34 +342,49 @@ class AIBrain:
                         "access_token_type_unsupported" in e_str or "api_key_service_blocked" in e_str or
                         "401" in e_str or "unauthenticated" in e_str):
                     print(f"   ⚠️ Invalid API Key Notice ({e}). Rotating to next key...")
+                    invalid_keys.add(key_idx)
                     uploaded_doc = None
                     uploaded_audio = None
-                    if len(Config.ALL_KEYS) <= 1:
+                    if len(invalid_keys) >= max(1, len(Config.ALL_KEYS)):
                         return None
-                    self.rotate_key()
+                    with self._key_lock:
+                        self.rotate_key()
+                        self.current_model_idx = 0
+                        self.model_name = self.available_models[0]
+                        self._save_model_to_memory()
                     continue
 
-                # Quota, capacity spike, or model unavailable
-                if ("429" in e_str or "quota" in e_str or "exhausted" in e_str or
+                # Quota, rate limit, capacity spike, or model unavailable
+                if ("429" in e_str or "resource_exhausted" in e_str or "quota" in e_str or
+                        "rate limit" in e_str or "exhausted" in e_str or
                         "403" in e_str or "permission_denied" in e_str or
-                        "503" in e_str or "unavailable" in e_str):
+                        "503" in e_str or "unavailable" in e_str or "overloaded" in e_str):
                     print(f"   ⚠️ Quota/Capacity Notice ({e}). Initiating Step-Down Model Rotation...")
-                    uploaded_doc = None
-                    uploaded_audio = None
-                    self.handle_quota_or_capacity_error(e_str)
-                    time.sleep(1.0)
+                    exhausted_pairs.add((key_idx, model_idx))
+                    rotated_key = self.handle_quota_or_capacity_error(e_str)
+                    if rotated_key or "403" in e_str or "permission_denied" in e_str:
+                        uploaded_doc = None
+                        uploaded_audio = None
+                    time.sleep(1.0 if rotated_key else 0.5)
                     continue
 
-                if ("404" in e_str or "not found" in e_str or "not supported" in e_str):
-                    print(f"   ⚠️ Model Name Not Supported ({e}). Rotating to available model...")
-                    uploaded_doc = None
-                    uploaded_audio = None
-                    self.handle_quota_or_capacity_error(e_str)
+                if ("404" in e_str or "not found" in e_str or "not supported" in e_str or
+                        "deprecated" in e_str or "no longer available" in e_str):
+                    print(f"   ⚠️ Model Unavailable ({e}). Switching to next available model...")
+                    exhausted_pairs.add((key_idx, model_idx))
+                    rotated_key = self.handle_quota_or_capacity_error(e_str)
+                    if rotated_key:
+                        uploaded_doc = None
+                        uploaded_audio = None
                     continue
 
                 if ("disconnected" in e_str or "timeout" in e_str or "500" in e_str or
                         "ssl" in e_str or "eof" in e_str or "protocol" in e_str or
                         "getaddrinfo" in e_str or "socket" in e_str or "errno" in e_str or "gaierror" in e_str):
+                    network_retries += 1
+                    if network_retries > 3:
+                        print(f"   ❌ Network Error persisted after retries: {e}")
+                        return None
                     backoff_time = 2
                     print(f"   ⚠️ Connection/Network unstable ({e}). Backing off {backoff_time}s and retrying...")
                     time.sleep(backoff_time)
@@ -593,7 +631,12 @@ class AIBrain:
             if len(raw_log) < 2000:  # Only compress if log is decent size (~2KB)
                 return
 
-            print(f"   🗜️ Compressing Memory for {chat_name} (via Gemini 3.5 Flash)...")
+            with self._key_lock:
+                client = self.client
+            if not client:
+                return
+
+            print(f"   🗜️ Compressing Memory for {chat_name} (via Flash-Lite)...")
 
             prompt = (
                 f"**SYSTEM TASK: MEMORY COMPRESSION**\n"
@@ -603,15 +646,25 @@ class AIBrain:
                 f"*** RAW LOG ***\n{raw_log[-5000:]}"  # Limit to last 5000 chars to save tokens
             )
 
-            # Dedicated Flash call — fast execution without touching main model rotation!
-            response = self.client.models.generate_content(
-                model="gemini-3.5-flash", contents=prompt
-            )
-            summary_text = response.text.strip() if response and response.text else None
+            # Dedicated fast Flash-Lite call without touching main model rotation
+            summary_text = None
+            used_model = None
+            for fast_model in ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"):
+                try:
+                    response = client.models.generate_content(
+                        model=fast_model, contents=prompt
+                    )
+                    text = getattr(response, "text", None)
+                    if text:
+                        summary_text = text.strip()
+                        used_model = fast_model
+                        break
+                except Exception:
+                    continue
 
             if summary_text:
                 self.history.db.save_chat_summary(chat_name, summary_text)
-                print(f"   ✅ Memory Compressed & Saved (Gemini 3.5 Flash).")
+                print(f"   ✅ Memory Compressed & Saved ({used_model}).")
         except Exception:
             pass
 
@@ -1205,11 +1258,9 @@ MESSAGE|Exact message text
 TIME|Timestamp or NONE
 '''
         try:
-            response = self.client.models.generate_content(
-                model=self.model_name,
-                contents=prompt
-            )
-            raw_text = response.text.strip()
+            raw_text = self._safe_generate(prompt)
+            if not raw_text:
+                return [], None, None
             lines = raw_text.split('\n')
             
             targets_str = ""

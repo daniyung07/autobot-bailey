@@ -760,6 +760,7 @@ def _start_callback_and_monitor_server(
             "count": len(public_keys),
             "active_index": active_idx,
             "active_model": st.get("active_model") or "",
+            "available_models": st.get("available_models") or [],
             "client_ready": bool(st.get("client_ready")),
             "last_error": st.get("last_error") or "",
             "keys": public_keys,
