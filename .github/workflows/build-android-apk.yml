@@ -8,6 +8,9 @@ on:
       - '.github/workflows/build-android-apk.yml'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -30,8 +33,27 @@ jobs:
         working-directory: android-app
         run: gradle assembleRelease --no-daemon
 
+      - name: Verify APK signature
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$APKSIGNER" verify --verbose android-app/app/build/outputs/apk/release/app-release.apk
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: ProjectBailey-Udo-APK
           path: android-app/app/build/outputs/apk/release/app-release.apk
+
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp android-app/app/build/outputs/apk/release/app-release.apk ProjectBailey-Udo.apk
+          if gh release view v1.0.0 >/dev/null 2>&1; then
+            gh release upload v1.0.0 ProjectBailey-Udo.apk --clobber
+          else
+            gh release create v1.0.0 ProjectBailey-Udo.apk \
+              --target main \
+              --title "Project Bailey Android App v1.0.0" \
+              --notes "Native Android companion app for Project Bailey (Udo Bot): unique user login, 24/7 screen-lock background GPS sync, personal saved Lodge & custom GPS spots, built-in Nsukka/UNN/Hilltop/Odim/Orba zones, and embedded Bot Dashboard."
+          fi
