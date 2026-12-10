@@ -3,15 +3,19 @@ package com.daniyung.projectbailey;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Icon;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -80,6 +84,8 @@ public class MainActivity extends Activity {
     private LinearLayout dashboardTabView;
     private WebView webView;
 
+    private TextView appTitleView;
+    private TextView userLabelView;
     private TextView replyPreviewView;
     private TextView placeMetaView;
     private TextView statusNoteView;
@@ -106,6 +112,13 @@ public class MainActivity extends Activity {
         public String getAuthToken() {
             return Prefs.getAuthToken(MainActivity.this);
         }
+
+        @JavascriptInterface
+        public void onProfileUpdated(String displayName) {
+            if (displayName == null || displayName.trim().isEmpty()) return;
+            Prefs.setDisplayName(MainActivity.this, displayName.trim());
+            runOnUiThread(() -> applyDynamicBranding());
+        }
     }
 
     @Override
@@ -116,6 +129,7 @@ public class MainActivity extends Activity {
             return;
         }
         buildUi();
+        applyDynamicBranding();
         renderLocalState();
         refreshPermissionsChecklist();
         fetchServerLocation();
@@ -143,6 +157,7 @@ public class MainActivity extends Activity {
             }
             receiverRegistered = true;
         }
+        applyDynamicBranding();
         renderLocalState();
         refreshPermissionsChecklist();
         fetchServerLocation();
@@ -193,20 +208,28 @@ public class MainActivity extends Activity {
 
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
-        TextView appTitle = new TextView(this);
-        appTitle.setText("Project Bailey");
-        appTitle.setTextColor(TEXT);
-        appTitle.setTextSize(17);
-        appTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        titleCol.addView(appTitle);
+        titleCol.setOnClickListener(v -> promptRenameApp());
+        appTitleView = new TextView(this);
+        appTitleView.setText(Prefs.getAppName(this));
+        appTitleView.setTextColor(TEXT);
+        appTitleView.setTextSize(17);
+        appTitleView.setTypeface(Typeface.DEFAULT_BOLD);
+        titleCol.addView(appTitleView);
 
-        TextView userLabel = new TextView(this);
-        userLabel.setText("@" + Prefs.getUsername(this) + " · " + Prefs.getRole(this).toUpperCase(Locale.US));
-        userLabel.setTextColor(GREEN_TEXT);
-        userLabel.setTextSize(11);
-        userLabel.setTypeface(Typeface.DEFAULT_BOLD);
-        titleCol.addView(userLabel);
+        userLabelView = new TextView(this);
+        userLabelView.setText("@" + Prefs.getUsername(this) + " · Tap to rename");
+        userLabelView.setTextColor(GREEN_TEXT);
+        userLabelView.setTextSize(11);
+        userLabelView.setTypeface(Typeface.DEFAULT_BOLD);
+        titleCol.addView(userLabelView);
         header.addView(titleCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button renameBtn = makeSmallButton("Rename", SURFACE_ALT, GREEN_TEXT);
+        renameBtn.setOnClickListener(v -> promptRenameApp());
+        LinearLayout.LayoutParams renLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        renLp.rightMargin = dp(6);
+        header.addView(renameBtn, renLp);
 
         Button logoutBtn = makeSmallButton("Sign Out", SURFACE_ALT, TEXT);
         logoutBtn.setOnClickListener(v -> doLogout());
@@ -570,6 +593,131 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void applyDynamicBranding() {
+        String appName = Prefs.getAppName(this);
+        String disp = Prefs.getDisplayName(this);
+        String uname = Prefs.getUsername(this);
+        if (appTitleView != null) {
+            appTitleView.setText(appName);
+        }
+        if (userLabelView != null) {
+            String who = (disp != null && !disp.isEmpty() && !disp.equalsIgnoreCase(uname))
+                    ? (disp + " (@" + uname + ")")
+                    : ("@" + uname);
+            userLabelView.setText(who + " · Tap to rename");
+        }
+        setTitle(appName);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                setTaskDescription(new ActivityManager.TaskDescription(appName));
+            } else {
+                setTaskDescription(new ActivityManager.TaskDescription(appName));
+            }
+        } catch (Exception ignored) {
+        }
+        if (Prefs.isTrackingEnabled(this) && hasFineOrCoarseLocation()) {
+            startLocationService(LocationSyncService.ACTION_START);
+        }
+    }
+
+    private void promptRenameApp() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(12), dp(20), dp(4));
+
+        TextView hint = new TextView(this);
+        hint.setText("Changing your name dynamically renames this app to \"Project <Your Name>\" (e.g. Udo → Project Udo, Daniel → Project Daniel).");
+        hint.setTextSize(13);
+        box.addView(hint);
+
+        EditText input = new EditText(this);
+        input.setHint("e.g. Udo or Daniel");
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        input.setText(Prefs.getDisplayName(this));
+        input.setSelection(input.getText().length());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(10);
+        box.addView(input, lp);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Rename App (" + Prefs.getAppName(this) + ")")
+                .setView(box)
+                .setPositiveButton("Save", (d, w) -> {
+                    String newName = input.getText().toString().trim();
+                    if (newName.isEmpty()) {
+                        Toast.makeText(this, "Enter a name first.", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    saveNewDisplayName(newName, false);
+                })
+                .setNeutralButton("Save & Pin Home Icon", (d, w) -> {
+                    String newName = input.getText().toString().trim();
+                    if (newName.isEmpty()) {
+                        Toast.makeText(this, "Enter a name first.", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    saveNewDisplayName(newName, true);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void saveNewDisplayName(String newName, boolean pinHomeShortcut) {
+        executor.execute(() -> {
+            ApiClient.ApiResult res = ApiClient.updateProfile(this, newName);
+            runOnUiThread(() -> {
+                if (res.statusCode == 401) {
+                    goToLogin();
+                    return;
+                }
+                if (!res.ok) {
+                    Toast.makeText(this, res.error.isEmpty() ? "Could not rename." : res.error, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                JSONObject uObj = res.json.optJSONObject("user");
+                String savedName = uObj != null ? uObj.optString("display_name", newName) : newName;
+                Prefs.setDisplayName(this, savedName);
+                applyDynamicBranding();
+                if (dashboardLoaded && webView != null) {
+                    webView.reload();
+                }
+                String newAppName = Prefs.getAppName(this);
+                Toast.makeText(this, "Renamed to " + newAppName + "!", Toast.LENGTH_SHORT).show();
+                if (pinHomeShortcut) {
+                    pinDynamicHomeShortcut(newAppName);
+                }
+            });
+        });
+    }
+
+    private void pinDynamicHomeShortcut(String appName) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            Toast.makeText(this, "Pinned shortcuts require Android 8+.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            ShortcutManager sm = getSystemService(ShortcutManager.class);
+            if (sm == null || !sm.isRequestPinShortcutSupported()) {
+                Toast.makeText(this, "Your launcher does not support pinned shortcuts.", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            Intent launchIntent = new Intent(this, AuthActivity.class);
+            launchIntent.setAction(Intent.ACTION_MAIN);
+            String slug = appName.toLowerCase(Locale.US).replaceAll("[^a-z0-9]+", "_");
+            ShortcutInfo pinInfo = new ShortcutInfo.Builder(this, "dynamic_brand_" + slug + "_" + System.currentTimeMillis())
+                    .setShortLabel(appName)
+                    .setLongLabel(appName)
+                    .setIcon(Icon.createWithResource(this, R.mipmap.ic_launcher))
+                    .setIntent(launchIntent)
+                    .build();
+            sm.requestPinShortcut(pinInfo, null);
+        } catch (Exception e) {
+            Toast.makeText(this, "Could not pin shortcut: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
     private void fetchServerLocation() {
         executor.execute(() -> {
             ApiClient.ApiResult res = ApiClient.getLocation(this);
@@ -578,12 +726,20 @@ public class MainActivity extends Activity {
                 return;
             }
             if (res.ok) {
+                JSONObject userObj = res.json.optJSONObject("user");
+                if (userObj != null) {
+                    String serverDisp = userObj.optString("display_name", "").trim();
+                    if (!serverDisp.isEmpty() && !serverDisp.equals(Prefs.getDisplayName(this))) {
+                        Prefs.setDisplayName(this, serverDisp);
+                    }
+                }
                 String loc = res.json.optString("location", "Unknown");
                 String preview = res.json.optString("reply_preview", "im out");
                 long updatedSec = res.json.optLong("updated_at", 0L);
                 Prefs.saveLocationState(this, loc, preview, updatedSec > 0 ? updatedSec * 1000L : Prefs.getLastSyncMs(this), 0, 0, false);
                 JSONArray places = res.json.optJSONArray("places");
                 runOnUiThread(() -> {
+                    applyDynamicBranding();
                     renderLocalState();
                     renderSavedPlaces(places);
                 });

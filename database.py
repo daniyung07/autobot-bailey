@@ -998,6 +998,41 @@ class UdoDB:
         except Exception:
             return None
 
+    def update_user_display_name(self, user_id: int, display_name: str):
+        clean_display = " ".join(str(display_name or "").strip().split())
+        if not clean_display:
+            return None, "Display name cannot be empty."
+        if len(clean_display) > 40:
+            return None, "Display name must be 40 characters or fewer."
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("UPDATE users SET display_name = ? WHERE id = ?", (clean_display, int(user_id)))
+                conn.commit()
+                c.execute(
+                    "SELECT id, username, display_name, role, created_at FROM users WHERE id = ?",
+                    (int(user_id),),
+                )
+                row = c.fetchone()
+                if not row:
+                    return None, "User not found."
+                return {
+                    "id": row[0],
+                    "username": row[1],
+                    "display_name": row[2] or row[1],
+                    "role": row[3] or "user",
+                    "created_at": row[4],
+                }, None
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception as exc:
+            return None, f"Could not update display name: {exc}"
+
     def delete_session(self, raw_token: str) -> bool:
         if not raw_token:
             return False

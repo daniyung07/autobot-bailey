@@ -61,7 +61,25 @@ public final class Prefs {
 
     public static String getDisplayName(Context ctx) {
         String d = sp(ctx).getString("display_name", "");
-        return (d == null || d.isEmpty()) ? getUsername(ctx) : d;
+        return (d == null || d.trim().isEmpty()) ? getUsername(ctx) : d.trim();
+    }
+
+    public static void setDisplayName(Context ctx, String displayName) {
+        String clean = displayName == null ? "" : displayName.trim();
+        sp(ctx).edit().putString("display_name", clean).apply();
+    }
+
+    public static String getAppName(Context ctx) {
+        String raw = getDisplayName(ctx);
+        if (raw == null || raw.trim().isEmpty()) {
+            return "Project Udo";
+        }
+        String clean = raw.trim();
+        if (clean.toLowerCase(java.util.Locale.US).startsWith("project ")) {
+            String tail = clean.substring(8).trim();
+            return tail.isEmpty() ? "Project Udo" : ("Project " + tail);
+        }
+        return "Project " + clean;
     }
 
     public static String getRole(Context ctx) {

@@ -90,7 +90,7 @@ public class AuthActivity extends Activity {
 
         // Brand badge
         TextView brand = new TextView(this);
-        brand.setText("PROJECT BAILEY · UDO BOT");
+        brand.setText("PROJECT UDO");
         brand.setTextColor(GREEN_TEXT);
         brand.setTextSize(12);
         brand.setTypeface(Typeface.DEFAULT_BOLD);
@@ -144,8 +144,8 @@ public class AuthActivity extends Activity {
         displayNameWrap = new LinearLayout(this);
         displayNameWrap.setOrientation(LinearLayout.VERTICAL);
         displayNameWrap.setVisibility(View.GONE);
-        displayNameWrap.addView(makeLabel("Display Name (optional)"));
-        displayNameInput = makeInput("e.g. Udo", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PERSON_NAME);
+        displayNameWrap.addView(makeLabel("Your Name (sets app name -> Project <Name>)"));
+        displayNameInput = makeInput("e.g. Udo or Daniel", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PERSON_NAME);
         displayNameWrap.addView(displayNameInput);
         card.addView(displayNameWrap);
 

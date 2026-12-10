@@ -1017,7 +1017,7 @@ MONITOR_HTML = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Project Bailey — Udo Live Monitor</title>
+<title>Project Udo — Live Monitor</title>
 <style>
   body { margin:0; font-family:system-ui,-apple-system,Segoe UI,sans-serif; background:#0b1117; color:#e6edf3; }
   .wrap { max-width:900px; margin:24px auto; padding:0 16px; }
@@ -1049,7 +1049,7 @@ MONITOR_HTML = """<!doctype html>
 <div class="wrap">
   <div class="top">
     <div>
-      <h2 style="margin:0">Project Bailey — Udo Live Monitor</h2>
+      <h2 style="margin:0">Project Udo — Live Monitor</h2>
       <div style="font-size:12px;color:#8b949e;margin-top:4px">Baileys Primary Engine • Human Pacer Active • Zero Chrome RAM</div>
     </div>
     <div style="display:flex;gap:8px;align-items:center">
@@ -1124,6 +1124,20 @@ setInterval(refresh, 2500);
 </body>
 </html>
 """
+
+
+def _project_name_for_user(user) -> str:
+    """Computes the dynamic app title ('Project <DisplayName>') for the logged-in user (default: Project Udo)."""
+    if isinstance(user, dict):
+        raw = str(user.get("display_name") or user.get("username") or "").strip()
+    else:
+        raw = ""
+    if not raw:
+        return "Project Udo"
+    if raw.lower().startswith("project "):
+        tail = raw[8:].strip()
+        return f"Project {tail}" if tail else "Project Udo"
+    return f"Project {raw}"
 
 
 def _start_callback_and_monitor_server(
@@ -1368,6 +1382,7 @@ def _start_callback_and_monitor_server(
                     "authenticated": bool(user),
                     "has_users": db.count_users() > 0,
                     "user": user,
+                    "app_name": _project_name_for_user(user),
                 })
 
             if path_only == "/api/keys":
@@ -1382,7 +1397,7 @@ def _start_callback_and_monitor_server(
                 if not user:
                     return
                 loc_info = Config.get_live_location(db=db, user_id=user["id"])
-                return self._send_json(200, {"ok": True, **loc_info, "user": user})
+                return self._send_json(200, {"ok": True, **loc_info, "user": user, "app_name": _project_name_for_user(user)})
 
             if path_only == "/api/location/places":
                 user = self._require_auth()
@@ -1605,7 +1620,8 @@ def _start_callback_and_monitor_server(
                         "ok": True,
                         "token": token,
                         "user": user,
-                        "message": f"Welcome, {user['display_name']}!",
+                        "app_name": _project_name_for_user(user),
+                        "message": f"Welcome to {_project_name_for_user(user)}, {user['display_name']}!",
                     },
                     extra_headers=[self._session_cookie_header(token)],
                 )
@@ -1629,9 +1645,33 @@ def _start_callback_and_monitor_server(
                         "ok": True,
                         "token": token,
                         "user": user,
-                        "message": f"Signed in as @{user['username']}.",
+                        "app_name": _project_name_for_user(user),
+                        "message": f"Signed in to {_project_name_for_user(user)} as @{user['username']}.",
                     },
                     extra_headers=[self._session_cookie_header(token)],
+                )
+
+            if path_only == "/api/auth/profile":
+                user = self._require_auth()
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                new_display = str(payload.get("display_name") or payload.get("name") or "").strip()
+                updated_user, upd_err = db.update_user_display_name(int(user["id"]), new_display)
+                if upd_err or not updated_user:
+                    return self._send_json(400, {"ok": False, "error": upd_err or "Could not update name."})
+                app_name = _project_name_for_user(updated_user)
+                record_activity("sys", "Account", f"@{updated_user['username']} updated app name to {app_name}")
+                return self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "user": updated_user,
+                        "app_name": app_name,
+                        "message": f"App renamed to {app_name}!",
+                    },
                 )
 
             if path_only == "/api/auth/logout":
@@ -2034,7 +2074,7 @@ def main():
     env_port = os.getenv("PORT", "").strip()
     is_cloud_default = bool(env_port or os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("RAILWAY_PROJECT_ID"))
 
-    parser = argparse.ArgumentParser(description="Project Bailey — Udo Baileys Engine")
+    parser = argparse.ArgumentParser(description="Project Udo — Baileys Engine")
     parser.add_argument("--pair-phone", default=os.getenv("BAILEYS_PAIR_PHONE", ""), help="Optional phone number (e.g. 2348012345678) for 8-digit pairing code")
     parser.add_argument("--worker-port", type=int, default=8765, help="Preferred local port for Node Baileys bridge")
     parser.add_argument("--callback-port", type=int, default=int(env_port) if env_port.isdigit() else 8766, help="Port for Live Monitor & receiver")
@@ -2047,7 +2087,7 @@ def main():
     worker_port = _find_free_port(worker_pref)
 
     print("============================================================")
-    print("🤖 PROJECT BAILEY — UDO BOT (Human Pacer + Live Monitor)")
+    print("🤖 PROJECT UDO — DYNAMIC WHATSAPP BOT (Human Pacer + Live Monitor)")
     print(f"   Live Monitor UI : http://{args.host}:{callback_port}/")
     print(f"   Worker Bridge   : http://127.0.0.1:{worker_port}")
     print(f"   Mode            : {'CLOUD (24/7 Web UI)' if args.cloud else 'LOCAL'}")
@@ -2080,7 +2120,7 @@ def main():
     http_srv = _start_callback_and_monitor_server(
         callback_port, shared_secret, processor, bot, pacer, bind_host=args.host
     )
-    record_activity("sys", "System", "Project Bailey monitor started")
+    record_activity("sys", "System", "Project Udo monitor started")
     bot.start_worker()
 
     exit_code = 0
@@ -2092,7 +2132,7 @@ def main():
                 print(f"❌ Baileys login failed/exited (code={rc}).")
                 exit_code = 42 if rc in (42, 43) else rc
                 return
-            print(f"🚀 Project Bailey is ONLINE! Open http://127.0.0.1:{callback_port}/ to monitor live.")
+            print(f"🚀 Project Udo is ONLINE! Open http://127.0.0.1:{callback_port}/ to monitor live.")
             start_schedule_checker(bot)
             schedule_started = True
         else:

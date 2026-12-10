@@ -1,4 +1,4 @@
-name: Build Project Bailey Android APK
+name: Build Project Udo Android APK
 
 on:
   push:
@@ -41,19 +41,20 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ProjectBailey-Udo-APK
+          name: ProjectUdo-APK
           path: android-app/app/build/outputs/apk/release/app-release.apk
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          cp android-app/app/build/outputs/apk/release/app-release.apk ProjectUdo.apk
           cp android-app/app/build/outputs/apk/release/app-release.apk ProjectBailey-Udo.apk
           if gh release view v1.0.0 >/dev/null 2>&1; then
-            gh release upload v1.0.0 ProjectBailey-Udo.apk --clobber
+            gh release upload v1.0.0 ProjectUdo.apk ProjectBailey-Udo.apk --clobber
           else
-            gh release create v1.0.0 ProjectBailey-Udo.apk \
+            gh release create v1.0.0 ProjectUdo.apk ProjectBailey-Udo.apk \
               --target main \
-              --title "Project Bailey Android App v1.0.0" \
-              --notes "Native Android companion app for Project Bailey (Udo Bot): unique user login, 24/7 screen-lock background GPS sync, personal saved Lodge & custom GPS spots, built-in Nsukka/UNN/Hilltop/Odim/Orba zones, and embedded Bot Dashboard."
+              --title "Project Udo Android App (Dynamic Branding)" \
+              --notes "Native Android companion app for Project Udo with dynamic per-user branding (Project <Your Name>), 1-tap rename & home-screen shortcut pinning, 24/7 lock-screen background GPS sync, personal saved GPS spots, and embedded Bot Dashboard."
           fi

@@ -280,7 +280,7 @@ public class LocationSyncService extends Service implements LocationListener {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel ch = new NotificationChannel(
                     CHANNEL_ID,
-                    "Udo Background Location",
+                    "Project Udo Background Location",
                     NotificationManager.IMPORTANCE_LOW
             );
             ch.setDescription("Keeps your simple area name updated when your screen is locked.");
@@ -301,7 +301,7 @@ public class LocationSyncService extends Service implements LocationListener {
                 : new Notification.Builder(this);
 
         return builder
-                .setContentTitle("Project Bailey · Location Sync")
+                .setContentTitle(Prefs.getAppName(this) + " · Location Sync")
                 .setContentText(text)
                 .setSmallIcon(R.drawable.ic_notif_location)
                 .setOngoing(true)

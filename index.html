@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Project Bailey — Udo Live Monitor</title>
+  <title>Project Udo — Live Monitor</title>
   <style>
     :root {
       --bg: #f8fafc;
@@ -736,10 +736,10 @@
     <div class="nav-wrap">
       <div class="brand">
         <span class="dot" aria-hidden="true"></span>
-        <span>Project Bailey &middot; Udo Bot</span>
+        <span id="brand-title">Project Udo</span>
       </div>
       <div class="nav-right">
-        <span id="user-badge" class="badge ok" style="display:none;">@user</span>
+        <button type="button" id="user-badge" class="badge ok" style="display:none;border:0;cursor:pointer;" title="Click to change your name (renames app to Project <Name>)" onclick="promptRenameUser()">@user ✎</button>
         <span id="status-badge" class="badge" style="display:none;">CONNECTING</span>
         <button type="button" id="btn-toggle" class="btn btn-primary" style="display:none;" onclick="togglePause()">Pause Bot</button>
         <button type="button" id="btn-logout" class="btn" style="display:none;" onclick="logout()">Sign Out</button>
@@ -750,7 +750,7 @@
 
   <section id="auth-screen" class="auth-wrap" style="display:none;">
     <div class="card">
-      <h1 id="auth-title" style="font-size:1.35rem;">Sign In to Project Bailey</h1>
+      <h1 id="auth-title" style="font-size:1.35rem;">Sign In to Project Udo</h1>
       <p id="auth-sub" class="sub" style="margin-top:0.25rem;">Your location, saved places, and API keys are stored privately under your unique account.</p>
 
       <div class="tabs" style="margin-top:1rem;">
@@ -760,8 +760,8 @@
 
       <form class="auth-form" onsubmit="event.preventDefault(); submitAuth();">
         <div id="auth-display-wrap" class="field-group" style="display:none;">
-          <label class="field-label" for="auth-display">Display Name <span>(optional)</span></label>
-          <input type="text" id="auth-display" placeholder="e.g. Udo" autocomplete="name" />
+          <label class="field-label" for="auth-display">Your Name <span>(sets app name &rarr; Project &lt;Name&gt;)</span></label>
+          <input type="text" id="auth-display" placeholder="e.g. Udo or Daniel" autocomplete="name" />
         </div>
         <div class="field-group">
           <label class="field-label" for="auth-username">Username</label>
@@ -777,7 +777,7 @@
 
       <div style="margin-top:1rem;padding-top:0.9rem;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;">
         <span class="sub">Want 24/7 locked-screen location tracking?</span>
-        <a class="btn btn-blue btn-sm" style="text-decoration:none;" href="https://github.com/daniyung07/autobot-bailey/releases/latest/download/ProjectBailey-Udo.apk">Download Android APK</a>
+        <a class="btn btn-blue btn-sm" style="text-decoration:none;" href="https://github.com/daniyung07/autobot-bailey/releases/latest/download/ProjectUdo.apk">Download Android APK</a>
       </div>
     </div>
   </section>
@@ -786,11 +786,12 @@
     <section class="card">
       <div class="hero-top">
         <div>
-          <h1>Project Bailey Live Monitor</h1>
-          <p class="sub">Direct Baileys WebSocket engine &middot; Unlimited replies &middot; Unique user accounts &middot; Persistent storage.</p>
+          <h1 id="hero-title">Project Udo Live Monitor</h1>
+          <p class="sub">Direct Baileys WebSocket engine &middot; Unlimited replies &middot; Unique user accounts &middot; Dynamic per-user naming.</p>
         </div>
         <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
-          <a class="btn btn-blue" style="text-decoration:none;" href="https://github.com/daniyung07/autobot-bailey/releases/latest/download/ProjectBailey-Udo.apk">Android APK</a>
+          <a class="btn btn-blue" style="text-decoration:none;" href="https://github.com/daniyung07/autobot-bailey/releases/latest/download/ProjectUdo.apk">Android APK</a>
+          <button type="button" class="btn" onclick="promptRenameUser()">Rename App</button>
           <button type="button" class="btn" onclick="refreshMonitor()">Refresh</button>
           <button type="button" id="btn-reset-session" class="btn" onclick="resetSession()">New QR / Reset</button>
         </div>
@@ -1122,7 +1123,7 @@
   </main>
 
   <footer>
-    <span>Project Bailey &middot; autobot-bailey</span>
+    <span id="footer-brand">Project Udo</span>
     <span>Unique User Accounts &middot; Persistent Storage</span>
   </footer>
 
@@ -1141,6 +1142,69 @@
     let currentUser = null;
     let authMode = 'login';
     let monitorTimer = null;
+
+    function getProjectAppName(user) {
+      const raw = user ? String(user.display_name || user.username || '').trim() : '';
+      if (!raw) return 'Project Udo';
+      if (raw.toLowerCase().startsWith('project ')) {
+        const tail = raw.slice(8).trim();
+        return tail ? ('Project ' + tail) : 'Project Udo';
+      }
+      return 'Project ' + raw;
+    }
+
+    function applyDynamicAppBranding(user) {
+      const appName = getProjectAppName(user);
+      document.title = appName + ' — Live Monitor';
+      const brandEl = document.getElementById('brand-title');
+      if (brandEl) brandEl.textContent = appName;
+      const heroEl = document.getElementById('hero-title');
+      if (heroEl) heroEl.textContent = appName + ' Live Monitor';
+      const footerEl = document.getElementById('footer-brand');
+      if (footerEl) footerEl.textContent = appName;
+      const uBadge = document.getElementById('user-badge');
+      if (uBadge && user) {
+        const label = String(user.display_name || user.username || 'user').trim();
+        uBadge.textContent = label + ' ✎';
+      }
+    }
+
+    async function promptRenameUser() {
+      if (!currentUser) return;
+      const currentName = String(currentUser.display_name || currentUser.username || '').trim();
+      const next = window.prompt(
+        'Enter your name (the app will dynamically become "Project <Name>", e.g. Udo → Project Udo, Daniel → Project Daniel):',
+        currentName
+      );
+      if (next === null) return;
+      const clean = String(next).trim();
+      if (!clean) {
+        showToast('Name cannot be empty.');
+        return;
+      }
+      try {
+        const r = await apiFetch('/api/auth/profile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ display_name: clean }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok || !d.user) {
+          showToast(d.error || 'Could not update name.');
+          return;
+        }
+        currentUser = d.user;
+        applyDynamicAppBranding(currentUser);
+        try {
+          if (window.BaileyNative && typeof window.BaileyNative.onProfileUpdated === 'function') {
+            window.BaileyNative.onProfileUpdated(currentUser.display_name || clean);
+          }
+        } catch (e) {}
+        showToast(d.message || ('Renamed to ' + getProjectAppName(currentUser)));
+      } catch (e) {
+        showToast('Could not reach backend to save name.');
+      }
+    }
 
     function getAuthToken() {
       try {
@@ -1181,7 +1245,7 @@
       document.getElementById('auth-tab-login').classList.toggle('active', !isReg);
       document.getElementById('auth-tab-register').classList.toggle('active', isReg);
       document.getElementById('auth-display-wrap').style.display = isReg ? 'flex' : 'none';
-      document.getElementById('auth-title').textContent = isReg ? 'Create Project Bailey Account' : 'Sign In to Project Bailey';
+      document.getElementById('auth-title').textContent = isReg ? 'Create Project Udo Account' : 'Sign In to Project Udo';
       document.getElementById('btn-auth-submit').textContent = isReg ? 'Create Account' : 'Sign In';
       document.getElementById('auth-password').setAttribute('autocomplete', isReg ? 'new-password' : 'current-password');
       const errEl = document.getElementById('auth-error');
@@ -1193,6 +1257,7 @@
         clearInterval(monitorTimer);
         monitorTimer = null;
       }
+      applyDynamicAppBranding(null);
       document.getElementById('auth-screen').style.display = 'block';
       document.getElementById('app-shell').style.display = 'none';
       document.getElementById('user-badge').style.display = 'none';
@@ -1201,7 +1266,7 @@
       document.getElementById('btn-logout').style.display = 'none';
       setAuthMode(hasUsers ? 'login' : 'register');
       if (!hasUsers) {
-        document.getElementById('auth-sub').textContent = 'Create your first account (Bot Owner). Your location, saved places, API keys, and WhatsApp session stay saved under your account.';
+        document.getElementById('auth-sub').textContent = 'Create your first account (Bot Owner). Your name sets the app title (Project <Name>), and your location, saved places, API keys, and WhatsApp session stay saved under your account.';
       } else {
         document.getElementById('auth-sub').textContent = 'Sign in to access your private location, saved GPS spots, API keys, and live monitor.';
       }
@@ -1209,10 +1274,10 @@
 
     function showAppShell(user) {
       currentUser = user;
+      applyDynamicAppBranding(user);
       document.getElementById('auth-screen').style.display = 'none';
       document.getElementById('app-shell').style.display = 'flex';
       const uBadge = document.getElementById('user-badge');
-      uBadge.textContent = '@' + (user.username || 'user');
       uBadge.style.display = 'inline-flex';
       document.getElementById('status-badge').style.display = 'inline-flex';
       document.getElementById('btn-logout').style.display = 'inline-flex';
@@ -1267,7 +1332,7 @@
         showToast(d.message || 'Signed in');
         showAppShell(d.user);
       } catch (e) {
-        errEl.textContent = 'Could not reach Project Bailey backend. Retry in a moment.';
+        errEl.textContent = 'Could not reach backend. Retry in a moment.';
         errEl.style.display = 'block';
       } finally {
         btn.disabled = false;
@@ -1291,7 +1356,7 @@
 
     async function initAuth() {
       if (location.protocol === 'file:') {
-        showAppShell({ id: 1, username: 'preview', display_name: 'Preview', role: 'owner' });
+        showAppShell({ id: 1, username: 'preview', display_name: 'Udo', role: 'owner' });
         return;
       }
       try {
@@ -1519,7 +1584,7 @@
         }
         renderKeys(d);
       } catch (e) {
-        const msg = 'Could not reach Project Bailey backend. Tap Refresh to retry.';
+        const msg = 'Could not reach backend. Tap Refresh to retry.';
         if (listEl) listEl.innerHTML = `<div class="empty-box">${esc(msg)}</div>`;
         if (!silent) showKeysFeedback('', msg);
       }
@@ -1571,7 +1636,7 @@
         showToast(d.message || 'API keys saved');
         refreshMonitor();
       } catch (e) {
-        showKeysFeedback('', 'Could not reach Project Bailey backend. Retry in a moment.');
+        showKeysFeedback('', 'Could not reach backend. Retry in a moment.');
         showToast('Backend offline');
       } finally {
         keysBusy = false;
@@ -1610,7 +1675,7 @@
         showToast('API key deleted');
         refreshMonitor();
       } catch (e) {
-        showKeysFeedback('', 'Could not reach Project Bailey backend.');
+        showKeysFeedback('', 'Could not reach backend.');
         showToast('Backend offline');
         if (triggerBtn) {
           triggerBtn.disabled = false;
@@ -1651,7 +1716,7 @@
         showToast(d.message || 'Active key switched');
         refreshMonitor();
       } catch (e) {
-        showKeysFeedback('', 'Could not reach Project Bailey backend.');
+        showKeysFeedback('', 'Could not reach backend.');
         showToast('Backend offline');
         if (triggerBtn) {
           triggerBtn.disabled = false;
@@ -1696,7 +1761,7 @@
         showToast('All API keys deleted');
         refreshMonitor();
       } catch (e) {
-        showKeysFeedback('', 'Could not reach Project Bailey backend.');
+        showKeysFeedback('', 'Could not reach backend.');
         showToast('Backend offline');
       } finally {
         keysBusy = false;
@@ -1780,7 +1845,7 @@
         setTimeout(refreshMonitor, 1500);
       } catch (e) {
         stEl.style.display = 'none';
-        errEl.textContent = 'Could not reach Project Bailey backend. Please retry in a moment.';
+        errEl.textContent = 'Could not reach backend. Please retry in a moment.';
         errEl.style.display = 'block';
         showToast('Backend offline');
       } finally {
@@ -1932,7 +1997,7 @@
         }
         return true;
       } catch (e) {
-        if (!silent) showLocFeedback('', 'Could not reach Project Bailey backend.');
+        if (!silent) showLocFeedback('', 'Could not reach backend.');
         return false;
       }
     }
@@ -2194,7 +2259,7 @@
         }
         populateSettingsForm(d.settings);
       } catch (e) {
-        if (!silent) showSettingsFeedback('', 'Could not reach Project Bailey backend.');
+        if (!silent) showSettingsFeedback('', 'Could not reach backend.');
       }
     }
 
@@ -2234,7 +2299,7 @@
         showToast('Prompt & settings saved');
         loadGroups(true);
       } catch (e) {
-        showSettingsFeedback('', 'Could not reach Project Bailey backend.');
+        showSettingsFeedback('', 'Could not reach backend.');
         showToast('Backend offline');
       } finally {
         settingsBusy = false;
@@ -2266,7 +2331,7 @@
         showToast('Defaults restored');
         loadGroups(true);
       } catch (e) {
-        showSettingsFeedback('', 'Could not reach Project Bailey backend.');
+        showSettingsFeedback('', 'Could not reach backend.');
       } finally {
         settingsBusy = false;
         btn.disabled = false;
@@ -2356,7 +2421,7 @@
         cachedGroups = Array.isArray(d.groups) ? d.groups : [];
         renderGroups();
       } catch (e) {
-        if (!silent) showGroupsFeedback('', 'Could not reach Project Bailey backend.');
+        if (!silent) showGroupsFeedback('', 'Could not reach backend.');
       }
     }
 
@@ -2381,7 +2446,7 @@
         showToast(d.message || 'Group updated');
         loadGroups(true);
       } catch (e) {
-        showGroupsFeedback('', 'Could not reach Project Bailey backend.');
+        showGroupsFeedback('', 'Could not reach backend.');
         showToast('Backend offline');
       } finally {
         if (selectEl) selectEl.disabled = false;

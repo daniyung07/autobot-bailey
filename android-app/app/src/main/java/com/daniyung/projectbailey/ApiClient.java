@@ -46,7 +46,7 @@ public final class ApiClient {
             conn.setConnectTimeout(12000);
             conn.setReadTimeout(15000);
             conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("User-Agent", "ProjectBailey-Android/1.0");
+            conn.setRequestProperty("User-Agent", "ProjectUdo-Android/1.1");
             if (includeAuth) {
                 String tok = Prefs.getAuthToken(ctx);
                 if (tok != null && !tok.isEmpty()) {
@@ -115,6 +115,16 @@ public final class ApiClient {
             body.put("display_name", displayName);
             body.put("device_name", deviceLabel());
             return request(ctx, "POST", "/api/auth/register", body, false);
+        } catch (Exception e) {
+            return new ApiResult(0, false, null, e.getMessage());
+        }
+    }
+
+    public static ApiResult updateProfile(Context ctx, String displayName) {
+        try {
+            JSONObject body = new JSONObject();
+            body.put("display_name", displayName);
+            return request(ctx, "POST", "/api/auth/profile", body, true);
         } catch (Exception e) {
             return new ApiResult(0, false, null, e.getMessage());
         }
