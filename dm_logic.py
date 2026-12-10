@@ -17,7 +17,7 @@ except ImportError:
 from config import Config
 from alarm_system import trigger_custom_alarm
 from admin_notifier import AdminNotifier
-from personalities import is_exact_location_request, is_unknown_sender
+from personalities import is_exact_location_request, is_unknown_sender, is_external_link_action_request
 
 
 def calculate_typing_delay(text):
@@ -768,5 +768,22 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 f"Udo replied: \"{reply[:100]}\"\n\n"
                 f"👆 Reply directly on your phone if you actually want to share your exact building/classroom or drop a WhatsApp pin."
             )
+        elif is_external_link_action_request(message):
+            direct_urls = brain.extract_urls(message) if hasattr(brain, "extract_urls") else []
+            cached_link = brain.get_last_link_cached(contact) if hasattr(brain, "get_last_link_cached") else None
+            link_url = (
+                direct_urls[0]
+                if direct_urls
+                else ((cached_link or {}).get("youtube_url") or (cached_link or {}).get("url") or "")
+            )
+            if link_url:
+                AdminNotifier.queue_notification(
+                    f"🔔 *Link Action Requested (Like / Sub / Follow)*\n"
+                    f"From: *{sender}* ({contact})\n"
+                    f"Msg: \"{message[:120]}\"\n"
+                    f"Link: {link_url}\n"
+                    f"Udo replied: \"{reply[:100]}\"\n\n"
+                    f"👆 Tap the link on your phone to actually like, subscribe, or follow!"
+                )
 
     return reply

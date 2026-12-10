@@ -1462,16 +1462,30 @@ class AIBrain:
                 final_context_msg += f" [EXTRACTED IMAGE TEXT]:\n{local_ocr_text}\n"
                 self.history.save_chat(chat_name, "System", f"[Local OCR]: {local_ocr_text[:200]}")
                 if any(h in local_ocr_text.upper() for h in ["ASSIGNMENT", "HOMEWORK", "QUESTION", "CALCULATE", "SOLVE", "DERIVE"]):
-                    dynamic_homework_override = (
-                        "\n\n🚨 **CRITICAL OVERRIDE: HOMEWORK/EXAM QUESTION DETECTED!** 🚨\n"
-                        "IGNORE all rules about keeping your reply short or using [IGNORE].\n"
-                        "You MUST solve the homework problem shown in the image step-by-step.\n"
-                        "Do NOT give excuses, do NOT complain, do NOT act lazy. SOLVE IT brilliantly and completely!"
+                    msg_l_ocr = str(message or "").lower()
+                    has_explicit_solve_caption = any(
+                        w in msg_l_ocr
+                        for w in ("solve", "answer", "help", "pdf", "calculate", "work", "explain", "do this", "send it")
                     )
+                    if has_explicit_solve_caption:
+                        dynamic_homework_override = (
+                            "\n\n🚨 **CRITICAL OVERRIDE: HOMEWORK/EXAM QUESTION (EXPLICIT REQUEST)!** 🚨\n"
+                            "IGNORE all rules about keeping your reply short or using [IGNORE].\n"
+                            "You MUST solve the homework problem shown in the image step-by-step (or output `[CREATE_PDF: <Title> | <Full Solution>]` if they asked for a PDF).\n"
+                            "Do NOT give excuses, do NOT complain, do NOT act lazy. SOLVE IT brilliantly and completely!"
+                        )
+                    else:
+                        dynamic_homework_override = (
+                            "\n\n📚 **ACADEMIC IMAGE DETECTED — CHECK INTENT FIRST:**\n"
+                            "The image contains assignment/question text, but had NO caption. Check HISTORY first!\n"
+                            "- If the user ALREADY asked you to solve it, send answers, or make a PDF in recent HISTORY: solve it completely right now (use `[CREATE_PDF: ...]` if they asked for a PDF).\n"
+                            "- If they did NOT ask you to solve it and you are NOT sure why they sent it: DO NOT dump a full solution yet — ask naturally what it's for (e.g. 'what's this for, you want make i solve am or na note?')."
+                        )
                 if not wants_full_detail:
                     image_data = None
 
             if image_data is not None:
+                is_bare_image = len(re.sub(r"\[(?:image|photo)\s+attached\]", "", str(message or ""), flags=re.IGNORECASE).strip()) < 4
                 if wants_full_detail:
                     print("   🔎 [Exhaustive Vision Mode] Sending full image to Gemini with DO-NOT-SUMMARIZE directive.")
                     final_context_msg += (
@@ -1483,18 +1497,29 @@ class AIBrain:
                     )
                 else:
                     print("   👀 Visual photo detected. Feeding directly into unified multimodal reply (exhaustive hidden visual memory).")
+                    bare_img_intent_note = (
+                        "INTENT CHECK (NO CAPTION): Check HISTORY first! "
+                        "If they ALREADY asked for answers/solution/PDF, fulfill it directly (send `[CREATE_PDF: ...]` if PDF was asked). "
+                        "If it's an eFootball squad or gaming pic, react naturally to ONE standout player/card + ask (e.g. 'mad oooo, is that van der sar for post?' or 'na your squad?'). "
+                        "If it's a meme, laugh naturally; if a selfie, keep it brief. "
+                        "If you are NOT sure why they sent this image/assignment/screenshot, DO NOT conclude or blindly solve everything — ask casually what it's for or what they want you to do with it ('what's this for?', 'wetin i go do with this?'). "
+                        if is_bare_image
+                        else ""
+                    )
                     final_context_msg += (
-                        " [Photo Attached - Analyze the image and respond naturally in your reply as Udo. "
+                        f" [Photo Attached - {bare_img_intent_note}Respond naturally in your reply as Udo. "
                         "CRITICAL: At the VERY END of your reply, ALWAYS include a hidden exhaustive visual memory tag: "
                         "[VISUAL_ANALYSIS: Complete, unsummarized breakdown of EVERY visible detail in this image — "
                         "if a scene/photo: setting, foreground/midground/background, every person/clothing/pose/expression, every object & location, colors, lighting, signs/text, atmosphere; "
                         "if a screenshot/document/UI: every readable heading, button, timestamp, log line, username, badge, and text verbatim from top to bottom].]"
                     )
 
-        # --- YOUTUBE VIDEO & WEB LINK INSPECTION (ZERO BLUFFING) ---
+        # --- YOUTUBE VIDEO & WEB LINK INSPECTION (ZERO BLUFFING + INTENT-AWARE) ---
         youtube_url = None
         if msg_urls:
             target_url = msg_urls[0]
+            msg_without_urls = re.sub(r"https?://[^\s<>\"']+", "", str(message or "")).strip()
+            is_bare_link = len(msg_without_urls) < 4
             link_meta = self.fetch_link_metadata(target_url)
             self.set_last_link(chat_name, link_meta)
             if link_meta.get("is_youtube") and link_meta.get("youtube_url"):
@@ -1512,9 +1537,15 @@ class AIBrain:
                         "(Watch the attached video and listen to the audio completely. Give an exhaustive, non-summarized breakdown of everything shown and spoken in the video — topic, key scenes, narration, numbers/facts, and ending. NEVER bluff.)"
                     )
                 else:
+                    bare_link_note = (
+                        "INTENT CHECK (BARE LINK): They dropped this link with NO caption. Check HISTORY first — if they didn't specify what they want (maybe they want you to like & subscribe, comment, review it, or just watch), "
+                        "give a super brief real reaction to ONE specific thing in the video AND casually ask what they want you to do with it (e.g. 'you wan make i like and sub or just watch?', 'na your channel or wetin i go do with am?'). "
+                        if is_bare_link
+                        else "Respond to their actual request (if they asked you to like/subscribe, reply naturally like 'sharp i go run am' without sounding robotic). "
+                    )
                     final_context_msg += (
                         f"\n[YOUTUBE VIDEO ATTACHED — {meta_str}]\n"
-                        "(Watch the attached YouTube video & audio and react specifically to what actually happens in it as Udo — NEVER give a vague bluff! "
+                        f"(Watch the attached YouTube video & audio so you know what actually happens — NEVER give a vague bluff! {bare_link_note}"
                         "CRITICAL: At the VERY END of your reply, include a hidden memory tag: "
                         "[VIDEO_ANALYSIS: Detailed breakdown of what happens in this video — exact topic, visuals/scenes, narration/key points, facts/numbers, and ending] so you remember every detail if asked follow-up questions.)"
                     )
@@ -1523,10 +1554,15 @@ class AIBrain:
                 l_desc = link_meta.get("description") or ""
                 if l_title or l_desc:
                     print(f"   🔗 [Web Link Preview] {l_title[:70]}")
+                    bare_web_note = (
+                        " Since they dropped this link without saying why, briefly acknowledge it and ask casually what they want you to do with it (e.g. 'what's this for?', 'you wan make i check/like am or wetin?')."
+                        if is_bare_link
+                        else ""
+                    )
                     final_context_msg += (
                         f"\n[SHARED WEB LINK PREVIEW]\n"
                         f"Title: {l_title}\nDescription: {l_desc}\n"
-                        "(Use ONLY this verified preview info to respond naturally. Do NOT invent details not shown above.)"
+                        f"(Use ONLY this verified preview info to respond naturally. Do NOT invent details not shown above.{bare_web_note})"
                     )
                 else:
                     print(f"   🔗 [Link Unreadable — Anti-Bluff Guard] {target_url[:70]}")
@@ -1534,7 +1570,7 @@ class AIBrain:
                         "\n[SYSTEM_NOTE — UNOPENED LINK / STRICT ANTI-BLUFF]: "
                         "You could NOT open or watch this link (blocked or login-walled). "
                         "STRICTLY FORBIDDEN to bluff, pretend you watched it, or say 'e sweet oo' / 'haha mad'. "
-                        "Tell them honestly and casually that the link didn't open for you and ask what's in it."
+                        "Tell them honestly and casually that the link didn't open for you and ask what's inside or what they need you to do with it."
                     )
         elif wants_link_rescan and cached_link:
             if cached_link.get("is_youtube") and cached_link.get("youtube_url"):
@@ -1829,7 +1865,11 @@ class AIBrain:
                 "Just reply with something like 'Omo I no fit play this VN now' or 'My network bad, I no fit download this audio'."
             )
 
-        file_ack_instr = "**FILE/DOC RECEIPT:** If a file is sent without a caption, check the **FILENAME**. If it implies a task (e.g. 'Assignment', 'Test', 'Code'), **SOLVE/ANALYZE** it immediately. If generic/unknown, just acknowledge casually (e.g. 'Seen')."
+        file_ack_instr = (
+            "**FILE/DOC RECEIPT (INTENT-FIRST):** If a file is sent without a caption, check HISTORY first. "
+            "If they ALREADY asked you to solve/answer it or send a PDF, fulfill it directly (using `[CREATE_PDF: ...]` when they asked for a PDF). "
+            "If you are NOT sure why they sent the file (no caption and no prior request), DO NOT blindly solve or dump a long essay — ask naturally what it's for (e.g. 'what's this for?', 'wetin i go do with this?')."
+        )
 
         priority_instr = (
             "**CONVERSATION FLOW & TIME:**\n"
@@ -1851,8 +1891,8 @@ class AIBrain:
         else:
             clarity_instr = (
                 "**HUMAN BEHAVIOR & CONVERSATION RULES:**\n"
-                "1. **BE NATURAL, NOT DUMB:** NEVER ask obvious, rhetorical, or foolish questions. If someone shows you an image (like a lucky game pull), **USE the details in the image** to make a specific, hype comment (e.g., 'Epic Kuyt don land for your hand mad'). Deduce the obvious!\n"
-                "2. **CURIOSITY (WHEN NEEDED):** ONLY ask questions if vital context is genuinely missing.\n"
+                "1. **BE NATURAL, NOT DUMB:** NEVER ask obvious, rhetorical, or foolish questions. If someone shows you an eFootball squad or game pull, **USE ONE standout detail in the image** to react with hype + ask a real gamer question (e.g., 'mad oooo, is that van der sar for post?' or 'Epic Kuyt don land for your hand mad').\n"
+                "2. **CURIOSITY (WHEN NEEDED):** When someone drops a bare link, photo, or file and their real intention isn't clear from caption or HISTORY, ASK casually ('what's this for?', 'what should i do with this?', 'you wan make i like and sub?').\n"
                 "3. **MESSAGE LENGTH (CRITICAL):** Keep ALL your replies extremely short. Respond with strictly ONE sentence or a brief phrase. Never write paragraphs or long explanations. Make your point and STOP talking.\n"
                 "4. **STRICTLY NO NAMES:** NEVER use the user's name or title (like 'Class Rep', 'Bro', 'Admin') in your replies. Just talk directly to them. It sounds robotic if you use their contact name.\n"
                 "5. **NEVER SAY 'I AM AI':** If asked why you think a certain way, say 'Na so I reason am'. STRICTLY FORBIDDEN to admit being a bot.\n"
@@ -1880,8 +1920,8 @@ class AIBrain:
                 f"{media_gen_instr}\n"
                 f"{clarity_instr}\n"
                 "1. **SCHEDULE:** Check Schedule Block. If missing, ask time.\n"
-                "2. **IMAGES:** Analyze content thoroughly (Scene->Every visual detail, Screenshot/Doc->Verbatim text & UI, Homework->Solve step-by-step, Game->Stats).\n"
-                "3. **DOCUMENTS/AUDIO:** If a document or audio is attached, READ/LISTEN and answer thoroughly based on it. **Trust the Filename** for context.\n"
+                "2. **IMAGES & LINKS (INTENT-FIRST):** When asked for full details/answers/PDF (in caption or recent HISTORY), inspect thoroughly and deliver (use `[CREATE_PDF: ...]` if PDF was requested). On a bare eFootball squad, react hyped to ONE standout card + ask ('mad oooo, is that van der sar for post?'). On a bare link/image whose goal isn't clear, briefly show you saw it and ask what they want you to do ('what's this for?', 'you wan make i like and sub?').\n"
+                "3. **DOCUMENTS/AUDIO:** Check caption & recent HISTORY first — if they requested answers/summary/PDF, fulfill thoroughly; if dropped with no context, ask casually what they need done with it.\n"
                 f"4. {file_ack_instr}\n"
                 "5. **EXCUSES:** Use `[GAME_EXCUSE]` for game challenges, `[GENERAL_EXCUSE]` for favors. Never excuse analyzed images/docs.\n"
                 f"{unknown_number_instruction}\n"
