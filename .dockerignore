@@ -16,3 +16,4 @@ chrome-data
 __pycache__
 .idea
 .pytest_cache
+android-app

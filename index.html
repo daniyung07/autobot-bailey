@@ -558,6 +558,64 @@
     }
 
     .toast.show { opacity: 1; }
+
+    input[type="password"] {
+      width: 100%;
+      min-width: 0;
+      padding: 0.55rem 0.75rem;
+      border-radius: 0.5rem;
+      border: 1.5px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 0.85rem;
+      font-family: inherit;
+    }
+
+    input[type="password"]:focus {
+      outline: 2px solid var(--green-border);
+      outline-offset: 1px;
+      border-color: var(--green);
+    }
+
+    .auth-wrap {
+      max-width: 440px;
+      margin: 2.5rem auto 0;
+      padding: 0 1.25rem;
+    }
+
+    .auth-form {
+      display: flex;
+      flex-direction: column;
+      gap: 0.8rem;
+      margin-top: 1rem;
+    }
+
+    .place-chip-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      margin-top: 0.35rem;
+    }
+
+    .place-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.25rem 0.55rem;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    .place-chip button {
+      border: 0;
+      background: transparent;
+      color: var(--red);
+      font-weight: 700;
+      cursor: pointer;
+      padding: 0 0.15rem;
+    }
   </style>
 </head>
 <body>
@@ -568,24 +626,60 @@
         <span>Project Bailey &middot; Udo Bot</span>
       </div>
       <div class="nav-right">
-        <span class="badge ok">No Login Needed</span>
-        <span id="status-badge" class="badge">CONNECTING</span>
-        <button type="button" id="btn-toggle" class="btn btn-primary" onclick="togglePause()">Pause Bot</button>
+        <span id="user-badge" class="badge ok" style="display:none;">@user</span>
+        <span id="status-badge" class="badge" style="display:none;">CONNECTING</span>
+        <button type="button" id="btn-toggle" class="btn btn-primary" style="display:none;" onclick="togglePause()">Pause Bot</button>
+        <button type="button" id="btn-logout" class="btn" style="display:none;" onclick="logout()">Sign Out</button>
         <button type="button" id="themeBtn" class="btn" onclick="toggleTheme()">Dark Mode</button>
       </div>
     </div>
   </header>
 
-  <main>
+  <section id="auth-screen" class="auth-wrap" style="display:none;">
+    <div class="card">
+      <h1 id="auth-title" style="font-size:1.35rem;">Sign In to Project Bailey</h1>
+      <p id="auth-sub" class="sub" style="margin-top:0.25rem;">Your location, saved places, and API keys are stored privately under your unique account.</p>
+
+      <div class="tabs" style="margin-top:1rem;">
+        <button type="button" id="auth-tab-login" class="tab-btn active" onclick="setAuthMode('login')">Sign In</button>
+        <button type="button" id="auth-tab-register" class="tab-btn" onclick="setAuthMode('register')">Create Account</button>
+      </div>
+
+      <form class="auth-form" onsubmit="event.preventDefault(); submitAuth();">
+        <div id="auth-display-wrap" class="field-group" style="display:none;">
+          <label class="field-label" for="auth-display">Display Name <span>(optional)</span></label>
+          <input type="text" id="auth-display" placeholder="e.g. Udo" autocomplete="name" />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="auth-username">Username</label>
+          <input type="text" id="auth-username" placeholder="e.g. daniyung" autocomplete="username" autocapitalize="off" spellcheck="false" required />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="auth-password">Password <span>(min 6 chars)</span></label>
+          <input type="password" id="auth-password" placeholder="Enter your password" autocomplete="current-password" required />
+        </div>
+        <div id="auth-error" class="notice err"></div>
+        <button type="submit" id="btn-auth-submit" class="btn btn-primary" style="padding:0.65rem 1rem;">Sign In</button>
+      </form>
+
+      <div style="margin-top:1rem;padding-top:0.9rem;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;">
+        <span class="sub">Want 24/7 locked-screen location tracking?</span>
+        <a class="btn btn-blue btn-sm" style="text-decoration:none;" href="https://github.com/daniyung07/autobot-bailey/releases/latest/download/ProjectBailey-Udo.apk">Download Android APK</a>
+      </div>
+    </div>
+  </section>
+
+  <main id="app-shell" style="display:none;">
     <section class="card">
       <div class="hero-top">
         <div>
           <h1>Project Bailey Live Monitor</h1>
-          <p class="sub">Direct Baileys WebSocket engine &middot; HumanPacer anti-ban delays &middot; Hybrid Selenium failover ready.</p>
+          <p class="sub">Direct Baileys WebSocket engine &middot; Unlimited replies &middot; Unique user accounts &middot; Persistent storage.</p>
         </div>
         <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+          <a class="btn btn-blue" style="text-decoration:none;" href="https://github.com/daniyung07/autobot-bailey/releases/latest/download/ProjectBailey-Udo.apk">Android APK</a>
           <button type="button" class="btn" onclick="refreshMonitor()">Refresh</button>
-          <button type="button" class="btn" onclick="resetSession()">New QR / Reset</button>
+          <button type="button" id="btn-reset-session" class="btn" onclick="resetSession()">New QR / Reset</button>
         </div>
       </div>
       <div id="api-key-notice" class="notice" style="margin-top:0.85rem;">
@@ -681,13 +775,18 @@
           </div>
           <div style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-top:0.15rem;">
             <button type="button" class="btn btn-sm" onclick="setQuickLocation('my lodge')">My Lodge</button>
+            <button type="button" class="btn btn-sm" onclick="setQuickLocation('school')">School</button>
             <button type="button" class="btn btn-sm" onclick="setQuickLocation('Hilltop')">Hilltop</button>
             <button type="button" class="btn btn-sm" onclick="setQuickLocation('Nsukka market')">Nsukka Market</button>
-            <button type="button" class="btn btn-sm" onclick="setQuickLocation('school')">School</button>
+            <button type="button" class="btn btn-sm" onclick="setQuickLocation('Orba')">Orba</button>
             <button type="button" class="btn btn-sm" onclick="setQuickLocation('Odim')">Odim</button>
           </div>
+          <div id="saved-places-wrap" style="display:none;">
+            <div class="kpi-label" style="margin-top:0.25rem;">Your Saved GPS Spots</div>
+            <div id="saved-places-list" class="place-chip-row"></div>
+          </div>
           <div class="input-row">
-            <input type="text" id="loc-manual-input" placeholder="Type any place (e.g. hilltop, my lodge, nsukka market)" aria-label="Manual location" />
+            <input type="text" id="loc-manual-input" placeholder="Type any place (e.g. hilltop, my lodge, orba, nsukka market)" aria-label="Manual location" />
             <button type="button" id="btn-save-loc" class="btn btn-blue" onclick="saveManualLocation()">Set Place</button>
           </div>
           <div id="loc-status" class="notice ok"></div>
@@ -719,7 +818,7 @@
           </div>
           <div class="cmd-row">
             <code>udo i dey &lt;place&gt;</code>
-            <span class="sub" style="flex:1 1 200px;">Set a simple place (e.g. <code>udo i dey hilltop</code>, <code>udo i dey lodge</code>, <code>udo i dey nsukka market</code>).</span>
+            <span class="sub" style="flex:1 1 200px;">Set a simple place (e.g. <code>udo i dey hilltop</code>, <code>udo i dey lodge</code>, <code>udo i dey orba</code>).</span>
             <button type="button" class="btn" onclick="copyText('udo i dey hilltop')">Copy</button>
           </div>
         </div>
@@ -787,7 +886,7 @@
         </div>
 
         <p class="sub" style="margin-top:0.85rem;">
-          Full keys are masked after saving so they are never exposed back to the browser. Saved keys, your WhatsApp login, location, and chat memory are stored on the persistent Railway volume so they survive future redeploys automatically.
+          Full keys are masked after saving so they are never exposed back to the browser. Saved keys, your WhatsApp login, location, and chat memory are stored under your unique account on the persistent Railway volume.
         </p>
       </section>
     </div>
@@ -795,7 +894,7 @@
 
   <footer>
     <span>Project Bailey &middot; autobot-bailey</span>
-    <span>Open Access Monitor &middot; Zero Login</span>
+    <span>Unique User Accounts &middot; Persistent Storage</span>
   </footer>
 
   <div id="toast" class="toast" role="status" aria-live="polite">Done</div>
@@ -803,12 +902,180 @@
   <script>
     let isPaused = false;
     let lastQrRefresh = 0;
+    let lastQrBlobUrl = '';
     let pairInFlight = false;
     let activeTab = 'monitor';
     let lastKnownKeysCount = null;
     let keysBusy = false;
     let clearAllArmed = false;
     let clearAllTimer = null;
+    let currentUser = null;
+    let authMode = 'login';
+    let monitorTimer = null;
+
+    function getAuthToken() {
+      try {
+        if (window.BaileyNative && typeof window.BaileyNative.getAuthToken === 'function') {
+          const nativeTok = String(window.BaileyNative.getAuthToken() || '').trim();
+          if (nativeTok) {
+            localStorage.setItem('bailey_auth_token', nativeTok);
+            return nativeTok;
+          }
+        }
+      } catch (e) {}
+      return String(localStorage.getItem('bailey_auth_token') || '').trim();
+    }
+
+    function setAuthToken(tok) {
+      if (tok) localStorage.setItem('bailey_auth_token', tok);
+      else localStorage.removeItem('bailey_auth_token');
+    }
+
+    async function apiFetch(url, opts = {}) {
+      const headers = new Headers(opts.headers || {});
+      const tok = getAuthToken();
+      if (tok && !headers.has('Authorization')) {
+        headers.set('Authorization', 'Bearer ' + tok);
+      }
+      const res = await fetch(url, { ...opts, headers, credentials: 'same-origin' });
+      if (res.status === 401 && !String(url).startsWith('/api/auth/')) {
+        setAuthToken('');
+        currentUser = null;
+        showAuthScreen(true);
+      }
+      return res;
+    }
+
+    function setAuthMode(mode) {
+      authMode = mode === 'register' ? 'register' : 'login';
+      const isReg = authMode === 'register';
+      document.getElementById('auth-tab-login').classList.toggle('active', !isReg);
+      document.getElementById('auth-tab-register').classList.toggle('active', isReg);
+      document.getElementById('auth-display-wrap').style.display = isReg ? 'flex' : 'none';
+      document.getElementById('auth-title').textContent = isReg ? 'Create Project Bailey Account' : 'Sign In to Project Bailey';
+      document.getElementById('btn-auth-submit').textContent = isReg ? 'Create Account' : 'Sign In';
+      document.getElementById('auth-password').setAttribute('autocomplete', isReg ? 'new-password' : 'current-password');
+      const errEl = document.getElementById('auth-error');
+      errEl.style.display = 'none';
+    }
+
+    function showAuthScreen(hasUsers = true) {
+      if (monitorTimer) {
+        clearInterval(monitorTimer);
+        monitorTimer = null;
+      }
+      document.getElementById('auth-screen').style.display = 'block';
+      document.getElementById('app-shell').style.display = 'none';
+      document.getElementById('user-badge').style.display = 'none';
+      document.getElementById('status-badge').style.display = 'none';
+      document.getElementById('btn-toggle').style.display = 'none';
+      document.getElementById('btn-logout').style.display = 'none';
+      setAuthMode(hasUsers ? 'login' : 'register');
+      if (!hasUsers) {
+        document.getElementById('auth-sub').textContent = 'Create your first account (Bot Owner). Your location, saved places, API keys, and WhatsApp session stay saved under your account.';
+      } else {
+        document.getElementById('auth-sub').textContent = 'Sign in to access your private location, saved GPS spots, API keys, and live monitor.';
+      }
+    }
+
+    function showAppShell(user) {
+      currentUser = user;
+      document.getElementById('auth-screen').style.display = 'none';
+      document.getElementById('app-shell').style.display = 'flex';
+      const uBadge = document.getElementById('user-badge');
+      uBadge.textContent = '@' + (user.username || 'user');
+      uBadge.style.display = 'inline-flex';
+      document.getElementById('status-badge').style.display = 'inline-flex';
+      document.getElementById('btn-logout').style.display = 'inline-flex';
+      const isOwner = user.role === 'owner';
+      document.getElementById('btn-toggle').style.display = isOwner ? 'inline-flex' : 'none';
+      const resetBtn = document.getElementById('btn-reset-session');
+      if (resetBtn) resetBtn.style.display = isOwner ? 'inline-flex' : 'none';
+
+      if (location.hash === '#keys') switchTab('keys');
+      if (location.protocol !== 'file:' && localStorage.getItem('bailey_auto_gps') === '1' && navigator.geolocation && gpsWatchId === null) {
+        toggleAutoGps();
+      }
+      refreshMonitor();
+      if (!monitorTimer) {
+        monitorTimer = setInterval(refreshMonitor, 3000);
+      }
+    }
+
+    async function submitAuth() {
+      const username = (document.getElementById('auth-username').value || '').trim();
+      const password = document.getElementById('auth-password').value || '';
+      const display_name = (document.getElementById('auth-display').value || '').trim();
+      const errEl = document.getElementById('auth-error');
+      const btn = document.getElementById('btn-auth-submit');
+      errEl.style.display = 'none';
+
+      if (!username || !password) {
+        errEl.textContent = 'Enter both username and password.';
+        errEl.style.display = 'block';
+        return;
+      }
+
+      btn.disabled = true;
+      btn.textContent = authMode === 'register' ? 'Creating...' : 'Signing in...';
+      try {
+        const endpoint = authMode === 'register' ? '/api/auth/register' : '/api/auth/login';
+        const r = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ username, password, display_name, device_name: 'Web Dashboard' }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          errEl.textContent = d.error || 'Authentication failed.';
+          errEl.style.display = 'block';
+          return;
+        }
+        if (d.token) setAuthToken(d.token);
+        document.getElementById('auth-password').value = '';
+        showToast(d.message || 'Signed in');
+        showAppShell(d.user);
+      } catch (e) {
+        errEl.textContent = 'Could not reach Project Bailey backend. Retry in a moment.';
+        errEl.style.display = 'block';
+      } finally {
+        btn.disabled = false;
+        btn.textContent = authMode === 'register' ? 'Create Account' : 'Sign In';
+      }
+    }
+
+    async function logout() {
+      try {
+        await apiFetch('/api/auth/logout', { method: 'POST' });
+      } catch (e) {}
+      setAuthToken('');
+      currentUser = null;
+      if (gpsWatchId !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(gpsWatchId);
+        gpsWatchId = null;
+      }
+      showToast('Signed out');
+      showAuthScreen(true);
+    }
+
+    async function initAuth() {
+      if (location.protocol === 'file:') {
+        showAppShell({ id: 1, username: 'preview', display_name: 'Preview', role: 'owner' });
+        return;
+      }
+      try {
+        const r = await apiFetch('/api/auth/me', { cache: 'no-store' });
+        const d = await parseJsonSafe(r);
+        if (r.ok && d.authenticated && d.user) {
+          showAppShell(d.user);
+        } else {
+          showAuthScreen(Boolean(d.has_users));
+        }
+      } catch (e) {
+        showAuthScreen(true);
+      }
+    }
 
     if (localStorage.getItem('bailey_theme') === 'dark') {
       document.body.classList.add('dark');
@@ -1009,7 +1276,7 @@
       }
       const listEl = document.getElementById('keys-list');
       try {
-        const r = await fetch('/api/keys', { cache: 'no-store' });
+        const r = await apiFetch('/api/keys', { cache: 'no-store' });
         const d = await parseJsonSafe(r);
         if (!r.ok) {
           const msg = formatApiError(r, d, 'Could not load API keys from backend');
@@ -1052,7 +1319,7 @@
       showKeysFeedback('', '');
 
       try {
-        const r = await fetch('/api/keys', {
+        const r = await apiFetch('/api/keys', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ keys: rawKeys, label }),
@@ -1090,7 +1357,7 @@
       showKeysFeedback('', '');
 
       try {
-        const r = await fetch('/api/keys/delete', {
+        const r = await apiFetch('/api/keys/delete', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id }),
@@ -1131,7 +1398,7 @@
       showKeysFeedback('', '');
 
       try {
-        const r = await fetch('/api/keys/activate', {
+        const r = await apiFetch('/api/keys/activate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id }),
@@ -1180,7 +1447,7 @@
       showKeysFeedback('', '');
 
       try {
-        const r = await fetch('/api/keys/delete', {
+        const r = await apiFetch('/api/keys/delete', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ all: true }),
@@ -1223,7 +1490,7 @@
 
     async function togglePause() {
       try {
-        await fetch(isPaused ? '/api/resume' : '/api/pause', { method: 'POST' });
+        await apiFetch(isPaused ? '/api/resume' : '/api/pause', { method: 'POST' });
         showToast(isPaused ? 'Bot resumed' : 'Bot paused');
         refreshMonitor();
       } catch (e) {
@@ -1254,7 +1521,7 @@
       stEl.style.display = 'block';
 
       try {
-        const r = await fetch('/api/pair', {
+        const r = await apiFetch('/api/pair', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ phone }),
@@ -1292,7 +1559,7 @@
 
     async function resetSession() {
       try {
-        const r = await fetch('/api/reset-session', { method: 'POST' });
+        const r = await apiFetch('/api/reset-session', { method: 'POST' });
         const d = await r.json();
         showToast(d.message || 'Resetting session...');
         lastQrRefresh = 0;
@@ -1367,6 +1634,35 @@
       } else {
         metaEl.textContent = 'Tap a place below, type where you are, or auto-detect your area name.';
       }
+
+      const wrapEl = document.getElementById('saved-places-wrap');
+      const listEl = document.getElementById('saved-places-list');
+      if (wrapEl && listEl && Array.isArray(loc?.places)) {
+        if (loc.places.length > 0) {
+          wrapEl.style.display = 'block';
+          listEl.innerHTML = loc.places.map(p =>
+            `<span class="place-chip"><span>${esc(p.name)}</span><button type="button" title="Remove saved spot" onclick="deleteSavedPlace(${Number(p.id)})">&times;</button></span>`
+          ).join('');
+        } else {
+          wrapEl.style.display = 'none';
+          listEl.innerHTML = '';
+        }
+      }
+    }
+
+    async function deleteSavedPlace(id) {
+      if (!id) return;
+      try {
+        const r = await apiFetch('/api/location/places/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id }),
+        });
+        if (r.ok) {
+          showToast('Saved spot removed');
+          refreshMonitor();
+        }
+      } catch (e) {}
     }
 
     function distanceMeters(lat1, lon1, lat2, lon2) {
@@ -1385,7 +1681,7 @@
         return false;
       }
       try {
-        const r = await fetch('/api/location', {
+        const r = await apiFetch('/api/location', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -1589,7 +1885,7 @@
         return;
       }
       try {
-        const r = await fetch('/api/monitor', { cache: 'no-store' });
+        const r = await apiFetch('/api/monitor', { cache: 'no-store' });
         if (!r.ok) return;
         const d = await r.json();
         const w = d.worker || {};
@@ -1672,8 +1968,14 @@
             qrEmpty.style.display = 'none';
             const now = Date.now();
             if (now - lastQrRefresh > 8000 || !qrImg.src) {
-              qrImg.src = '/qr.png?t=' + now;
               lastQrRefresh = now;
+              apiFetch('/qr.png?t=' + now).then(async (qrRes) => {
+                if (!qrRes.ok) return;
+                const blob = await qrRes.blob();
+                if (lastQrBlobUrl) URL.revokeObjectURL(lastQrBlobUrl);
+                lastQrBlobUrl = URL.createObjectURL(blob);
+                qrImg.src = lastQrBlobUrl;
+              }).catch(() => {});
             }
           } else {
             qrImg.style.display = 'none';
@@ -1693,14 +1995,7 @@
       } catch (e) {}
     }
 
-    if (location.hash === '#keys') {
-      switchTab('keys');
-    }
-    if (location.protocol !== 'file:' && localStorage.getItem('bailey_auto_gps') === '1' && navigator.geolocation) {
-      toggleAutoGps();
-    }
-    refreshMonitor();
-    setInterval(refreshMonitor, 3000);
+    initAuth();
   </script>
 </body>
 </html>

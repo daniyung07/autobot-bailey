@@ -10,6 +10,9 @@ except:
 import sqlite3
 import os
 import time
+import hashlib
+import hmac
+import secrets
 from datetime import datetime
 
 
@@ -136,7 +139,57 @@ class UdoDB:
                             id INTEGER PRIMARY KEY AUTOINCREMENT,
                             api_key TEXT UNIQUE NOT NULL,
                             label TEXT DEFAULT '',
+                            created_at REAL,
+                            user_id INTEGER DEFAULT 0
+                        )''')
+            # Safe migration for existing databases lacking user_id on gemini_api_keys
+            c.execute("PRAGMA table_info(gemini_api_keys)")
+            key_cols = {row[1] for row in c.fetchall()}
+            if "user_id" not in key_cols:
+                c.execute("ALTER TABLE gemini_api_keys ADD COLUMN user_id INTEGER DEFAULT 0")
+
+            # 9. User Accounts (Unique Login Per User)
+            c.execute('''CREATE TABLE IF NOT EXISTS users (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            username TEXT UNIQUE NOT NULL,
+                            display_name TEXT DEFAULT '',
+                            password_hash TEXT NOT NULL,
+                            role TEXT DEFAULT 'owner',
                             created_at REAL
+                        )''')
+
+            # 10. Persistent Auth Sessions (Bearer Token + Cookie)
+            c.execute('''CREATE TABLE IF NOT EXISTS auth_sessions (
+                            token_hash TEXT PRIMARY KEY,
+                            user_id INTEGER NOT NULL,
+                            device_name TEXT DEFAULT '',
+                            created_at REAL,
+                            last_seen REAL,
+                            expires_at REAL
+                        )''')
+
+            # 11. Per-User Real Location & Lodge GPS Spot
+            c.execute('''CREATE TABLE IF NOT EXISTS user_locations (
+                            user_id INTEGER PRIMARY KEY,
+                            location TEXT DEFAULT 'Unknown',
+                            lat REAL,
+                            lon REAL,
+                            source TEXT DEFAULT 'unset',
+                            updated_at REAL,
+                            lodge_lat REAL,
+                            lodge_lon REAL
+                        )''')
+
+            # 12. Per-User Saved GPS Places (e.g. My Lodge, School, Hilltop, Orba)
+            c.execute('''CREATE TABLE IF NOT EXISTS user_saved_places (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            user_id INTEGER NOT NULL,
+                            name TEXT NOT NULL,
+                            lat REAL NOT NULL,
+                            lon REAL NOT NULL,
+                            radius_m REAL DEFAULT 220.0,
+                            created_at REAL,
+                            UNIQUE(user_id, name)
                         )''')
 
             conn.commit()
@@ -580,15 +633,21 @@ class UdoDB:
             return False
 
     # --- GEMINI API KEY MANAGEMENT ---
-    def get_api_keys(self):
+    def get_api_keys(self, user_id=None):
         def op():
             conn = self._connect()
             try:
                 c = conn.cursor()
-                c.execute("SELECT id, api_key, label, created_at FROM gemini_api_keys ORDER BY id ASC")
+                if user_id is not None:
+                    c.execute(
+                        "SELECT id, api_key, label, created_at, user_id FROM gemini_api_keys WHERE user_id = ? OR user_id = 0 ORDER BY id ASC",
+                        (int(user_id),),
+                    )
+                else:
+                    c.execute("SELECT id, api_key, label, created_at, user_id FROM gemini_api_keys ORDER BY id ASC")
                 rows = c.fetchall()
                 return [
-                    {"id": r[0], "api_key": r[1], "label": r[2] or "", "created_at": r[3]}
+                    {"id": r[0], "api_key": r[1], "label": r[2] or "", "created_at": r[3], "user_id": r[4] or 0}
                     for r in rows
                 ]
             finally:
@@ -598,9 +657,10 @@ class UdoDB:
         except Exception:
             return []
 
-    def add_api_keys(self, entries):
+    def add_api_keys(self, entries, user_id=0):
         """Inserts a list of (api_key, label) tuples. Returns {'added': int, 'duplicates': int}."""
         now = time.time()
+        uid = int(user_id or 0)
         def op():
             conn = self._connect()
             try:
@@ -609,8 +669,8 @@ class UdoDB:
                 duplicates = 0
                 for api_key, label in entries:
                     c.execute(
-                        "INSERT OR IGNORE INTO gemini_api_keys (api_key, label, created_at) VALUES (?, ?, ?)",
-                        (api_key, label or "", now),
+                        "INSERT OR IGNORE INTO gemini_api_keys (api_key, label, created_at, user_id) VALUES (?, ?, ?, ?)",
+                        (api_key, label or "", now, uid),
                     )
                     if c.rowcount > 0:
                         added += 1
@@ -625,12 +685,18 @@ class UdoDB:
         except Exception:
             return {"added": 0, "duplicates": 0}
 
-    def delete_api_key(self, key_id):
+    def delete_api_key(self, key_id, user_id=None):
         def op():
             conn = self._connect()
             try:
                 c = conn.cursor()
-                c.execute("DELETE FROM gemini_api_keys WHERE id = ?", (int(key_id),))
+                if user_id is not None:
+                    c.execute(
+                        "DELETE FROM gemini_api_keys WHERE id = ? AND (user_id = ? OR user_id = 0)",
+                        (int(key_id), int(user_id)),
+                    )
+                else:
+                    c.execute("DELETE FROM gemini_api_keys WHERE id = ?", (int(key_id),))
                 conn.commit()
                 return c.rowcount > 0
             finally:
@@ -640,12 +706,18 @@ class UdoDB:
         except Exception:
             return False
 
-    def delete_api_key_by_value(self, api_key):
+    def delete_api_key_by_value(self, api_key, user_id=None):
         def op():
             conn = self._connect()
             try:
                 c = conn.cursor()
-                c.execute("DELETE FROM gemini_api_keys WHERE api_key = ?", (str(api_key),))
+                if user_id is not None:
+                    c.execute(
+                        "DELETE FROM gemini_api_keys WHERE api_key = ? AND (user_id = ? OR user_id = 0)",
+                        (str(api_key), int(user_id)),
+                    )
+                else:
+                    c.execute("DELETE FROM gemini_api_keys WHERE api_key = ?", (str(api_key),))
                 conn.commit()
                 return c.rowcount > 0
             finally:
@@ -655,12 +727,15 @@ class UdoDB:
         except Exception:
             return False
 
-    def clear_api_keys(self):
+    def clear_api_keys(self, user_id=None):
         def op():
             conn = self._connect()
             try:
                 c = conn.cursor()
-                c.execute("DELETE FROM gemini_api_keys")
+                if user_id is not None:
+                    c.execute("DELETE FROM gemini_api_keys WHERE user_id = ? OR user_id = 0", (int(user_id),))
+                else:
+                    c.execute("DELETE FROM gemini_api_keys")
                 deleted = c.rowcount
                 conn.commit()
                 return max(0, deleted)
@@ -685,4 +760,430 @@ class UdoDB:
     def set_disabled_env_key_hashes(self, hashes):
         import json
         return self.set_state("disabled_env_api_key_hashes", json.dumps(sorted(set(hashes))))
+
+    # --- USER ACCOUNTS & AUTH SESSIONS (UNIQUE PER-USER DATA) ---
+    @staticmethod
+    def _hash_password(password: str, salt_hex: str = "") -> str:
+        salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 200_000)
+        return f"pbkdf2_sha256$200000${salt.hex()}${dk.hex()}"
+
+    @staticmethod
+    def _verify_password(password: str, stored_hash: str) -> bool:
+        try:
+            parts = str(stored_hash or "").split("$")
+            if len(parts) != 4 or parts[0] != "pbkdf2_sha256":
+                return False
+            iters = int(parts[1])
+            salt = bytes.fromhex(parts[2])
+            expected = bytes.fromhex(parts[3])
+            actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iters)
+            return hmac.compare_digest(actual, expected)
+        except Exception:
+            return False
+
+    @staticmethod
+    def _hash_token(raw_token: str) -> str:
+        return hashlib.sha256(str(raw_token or "").encode("utf-8")).hexdigest()
+
+    def count_users(self) -> int:
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("SELECT COUNT(*) FROM users")
+                row = c.fetchone()
+                return int(row[0] if row else 0)
+            finally:
+                conn.close()
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return 0
+
+    def get_owner_user(self):
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("SELECT id, username, display_name, role, created_at FROM users WHERE role = 'owner' ORDER BY id ASC LIMIT 1")
+                row = c.fetchone()
+                if not row:
+                    c.execute("SELECT id, username, display_name, role, created_at FROM users ORDER BY id ASC LIMIT 1")
+                    row = c.fetchone()
+                if not row:
+                    return None
+                return {"id": row[0], "username": row[1], "display_name": row[2] or row[1], "role": row[3] or "owner", "created_at": row[4]}
+            finally:
+                conn.close()
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return None
+
+    def create_user(self, username: str, password: str, display_name: str = ""):
+        clean_user = str(username or "").strip().lower()
+        clean_display = str(display_name or "").strip() or str(username or "").strip()
+        if not clean_user or len(clean_user) < 3 or len(clean_user) > 40:
+            return None, "Username must be 3 to 40 characters."
+        import re as _re
+        if not _re.match(r"^[a-z0-9._@-]+$", clean_user):
+            return None, "Username can only contain letters, numbers, and . _ @ -"
+        if not password or len(password) < 6:
+            return None, "Password must be at least 6 characters."
+
+        pw_hash = self._hash_password(password)
+        now = time.time()
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("SELECT COUNT(*) FROM users")
+                existing_count = int((c.fetchone() or [0])[0])
+                role = "owner" if existing_count == 0 else "user"
+                c.execute(
+                    "INSERT INTO users (username, display_name, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (clean_user, clean_display, pw_hash, role, now),
+                )
+                uid = c.lastrowid
+                # If first owner account, adopt any pre-existing legacy state/keys cleanly
+                if role == "owner":
+                    c.execute("UPDATE gemini_api_keys SET user_id = ? WHERE user_id = 0", (uid,))
+                    c.execute("SELECT value FROM bot_state WHERE key = 'current_location'")
+                    loc_row = c.fetchone()
+                    legacy_loc = (loc_row[0] if loc_row and loc_row[0] else "Unknown")
+                    c.execute(
+                        "INSERT OR IGNORE INTO user_locations (user_id, location, source, updated_at) VALUES (?, ?, ?, ?)",
+                        (uid, legacy_loc, "manual" if legacy_loc.lower() != "unknown" else "unset", now),
+                    )
+                else:
+                    c.execute(
+                        "INSERT OR IGNORE INTO user_locations (user_id, location, source, updated_at) VALUES (?, 'Unknown', 'unset', ?)",
+                        (uid, now),
+                    )
+                conn.commit()
+                return {
+                    "id": uid,
+                    "username": clean_user,
+                    "display_name": clean_display,
+                    "role": role,
+                    "created_at": now,
+                }, None
+            except sqlite3.IntegrityError:
+                return None, "That username is already taken."
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception as exc:
+            return None, f"Could not create account: {exc}"
+
+    def authenticate_user(self, username: str, password: str):
+        clean_user = str(username or "").strip().lower()
+        if not clean_user or not password:
+            return None
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    "SELECT id, username, display_name, password_hash, role, created_at FROM users WHERE username = ?",
+                    (clean_user,),
+                )
+                row = c.fetchone()
+                if not row:
+                    return None
+                if not self._verify_password(password, row[3]):
+                    return None
+                return {
+                    "id": row[0],
+                    "username": row[1],
+                    "display_name": row[2] or row[1],
+                    "role": row[4] or "user",
+                    "created_at": row[5],
+                }
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return None
+
+    def create_session(self, user_id: int, device_name: str = "", ttl_days: int = 90) -> str:
+        raw_token = secrets.token_urlsafe(32)
+        tok_hash = self._hash_token(raw_token)
+        now = time.time()
+        exp = now + max(1, int(ttl_days)) * 86400
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("DELETE FROM auth_sessions WHERE expires_at < ?", (now,))
+                c.execute(
+                    "INSERT INTO auth_sessions (token_hash, user_id, device_name, created_at, last_seen, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (tok_hash, int(user_id), str(device_name or "")[:80], now, now, exp),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        self._execute_with_retry(op)
+        return raw_token
+
+    def get_session_user(self, raw_token: str):
+        if not raw_token:
+            return None
+        tok_hash = self._hash_token(raw_token)
+        now = time.time()
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    SELECT u.id, u.username, u.display_name, u.role, u.created_at, s.expires_at
+                    FROM auth_sessions s
+                    JOIN users u ON u.id = s.user_id
+                    WHERE s.token_hash = ?
+                    """,
+                    (tok_hash,),
+                )
+                row = c.fetchone()
+                if not row:
+                    return None
+                if float(row[5] or 0) < now:
+                    c.execute("DELETE FROM auth_sessions WHERE token_hash = ?", (tok_hash,))
+                    conn.commit()
+                    return None
+                c.execute("UPDATE auth_sessions SET last_seen = ? WHERE token_hash = ?", (now, tok_hash))
+                conn.commit()
+                return {
+                    "id": row[0],
+                    "username": row[1],
+                    "display_name": row[2] or row[1],
+                    "role": row[3] or "user",
+                    "created_at": row[4],
+                }
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return None
+
+    def delete_session(self, raw_token: str) -> bool:
+        if not raw_token:
+            return False
+        tok_hash = self._hash_token(raw_token)
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("DELETE FROM auth_sessions WHERE token_hash = ?", (tok_hash,))
+                conn.commit()
+                return c.rowcount > 0
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return False
+
+    # --- PER-USER LOCATION & SAVED GPS PLACES ---
+    def get_user_location(self, user_id: int) -> dict:
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    "SELECT location, lat, lon, source, updated_at, lodge_lat, lodge_lon FROM user_locations WHERE user_id = ?",
+                    (int(user_id),),
+                )
+                row = c.fetchone()
+                if not row:
+                    return {
+                        "location": "Unknown",
+                        "lat": None,
+                        "lon": None,
+                        "source": "unset",
+                        "updated_at": 0,
+                        "lodge_lat": None,
+                        "lodge_lon": None,
+                    }
+                return {
+                    "location": row[0] or "Unknown",
+                    "lat": row[1],
+                    "lon": row[2],
+                    "source": row[3] or "unset",
+                    "updated_at": int(row[4] or 0),
+                    "lodge_lat": row[5],
+                    "lodge_lon": row[6],
+                }
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return {
+                "location": "Unknown",
+                "lat": None,
+                "lon": None,
+                "source": "unset",
+                "updated_at": 0,
+                "lodge_lat": None,
+                "lodge_lon": None,
+            }
+
+    def set_user_location(self, user_id: int, location: str, lat=None, lon=None, source: str = "manual"):
+        now = int(time.time())
+        uid = int(user_id)
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    INSERT INTO user_locations (user_id, location, lat, lon, source, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(user_id) DO UPDATE SET
+                        location = excluded.location,
+                        lat = excluded.lat,
+                        lon = excluded.lon,
+                        source = excluded.source,
+                        updated_at = excluded.updated_at
+                    """,
+                    (uid, location, lat, lon, source, now),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        self._execute_with_retry(op)
+        return self.get_user_location(uid)
+
+    def set_user_lodge_coords(self, user_id: int, lat: float, lon: float):
+        now = int(time.time())
+        uid = int(user_id)
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    INSERT INTO user_locations (user_id, location, lat, lon, source, updated_at, lodge_lat, lodge_lon)
+                    VALUES (?, 'my lodge', ?, ?, 'gps', ?, ?, ?)
+                    ON CONFLICT(user_id) DO UPDATE SET
+                        location = 'my lodge',
+                        lat = excluded.lat,
+                        lon = excluded.lon,
+                        source = 'gps',
+                        updated_at = excluded.updated_at,
+                        lodge_lat = excluded.lodge_lat,
+                        lodge_lon = excluded.lodge_lon
+                    """,
+                    (uid, lat, lon, now, lat, lon),
+                )
+                c.execute(
+                    """
+                    INSERT INTO user_saved_places (user_id, name, lat, lon, radius_m, created_at)
+                    VALUES (?, 'my lodge', ?, ?, 160.0, ?)
+                    ON CONFLICT(user_id, name) DO UPDATE SET
+                        lat = excluded.lat,
+                        lon = excluded.lon,
+                        radius_m = excluded.radius_m
+                    """,
+                    (uid, lat, lon, now),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        self._execute_with_retry(op)
+        return self.get_user_location(uid)
+
+    def list_user_places(self, user_id: int) -> list:
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    "SELECT id, name, lat, lon, radius_m, created_at FROM user_saved_places WHERE user_id = ? ORDER BY id ASC",
+                    (int(user_id),),
+                )
+                return [
+                    {
+                        "id": r[0],
+                        "name": r[1],
+                        "lat": r[2],
+                        "lon": r[3],
+                        "radius_m": r[4],
+                        "created_at": r[5],
+                    }
+                    for r in c.fetchall()
+                ]
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return []
+
+    def upsert_user_place(self, user_id: int, name: str, lat: float, lon: float, radius_m: float = 220.0) -> dict:
+        now = time.time()
+        uid = int(user_id)
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    INSERT INTO user_saved_places (user_id, name, lat, lon, radius_m, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(user_id, name) DO UPDATE SET
+                        lat = excluded.lat,
+                        lon = excluded.lon,
+                        radius_m = excluded.radius_m
+                    """,
+                    (uid, name, float(lat), float(lon), float(radius_m), now),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        self._execute_with_retry(op)
+        places = self.list_user_places(uid)
+        return next((p for p in places if p["name"] == name), {"name": name, "lat": lat, "lon": lon, "radius_m": radius_m})
+
+    def delete_user_place(self, user_id: int, place_id: int) -> bool:
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    "DELETE FROM user_saved_places WHERE id = ? AND user_id = ?",
+                    (int(place_id), int(user_id)),
+                )
+                conn.commit()
+                return c.rowcount > 0
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return False
 

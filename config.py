@@ -83,8 +83,8 @@ class Config:
     GEMINI_API_KEY = ALL_KEYS[0] if ALL_KEYS else None
 
     @classmethod
-    def get_api_key_entries(cls, db=None):
-        """Returns active API key entries combining dashboard SQLite keys and env/my_keys.py."""
+    def get_api_key_entries(cls, db=None, user_id=None):
+        """Returns active API key entries combining user's dashboard SQLite keys and env/my_keys.py."""
         if db is None:
             try:
                 from database import UdoDB
@@ -92,9 +92,21 @@ class Config:
             except Exception:
                 db = None
 
-        disabled_hashes = db.get_disabled_env_key_hashes() if db else set()
-        saved_rows = db.get_api_keys() if db else []
-        base_entries = _collect_base_key_entries()
+        owner = db.get_owner_user() if db else None
+        is_owner_scope = (user_id is None) or (owner is None) or (int(user_id) == int(owner["id"]))
+        disabled_hashes = db.get_disabled_env_key_hashes() if (db and is_owner_scope) else set()
+        if db:
+            if user_id is not None:
+                saved_rows = db.get_api_keys(user_id=user_id) if is_owner_scope else [
+                    r for r in db.get_api_keys() if int(r.get("user_id") or 0) == int(user_id)
+                ]
+            elif owner is not None:
+                saved_rows = db.get_api_keys(user_id=owner["id"])
+            else:
+                saved_rows = db.get_api_keys()
+        else:
+            saved_rows = []
+        base_entries = _collect_base_key_entries() if is_owner_scope else []
 
         entries = []
         seen_keys = set()
@@ -135,17 +147,17 @@ class Config:
         return entries
 
     @classmethod
-    def reload_api_keys(cls, db=None):
-        """Refreshes Config.ALL_KEYS in-place from SQLite + env/my_keys.py."""
-        entries = cls.get_api_key_entries(db=db)
+    def reload_api_keys(cls, db=None, user_id=None):
+        """Refreshes Config.ALL_KEYS in-place from owner's SQLite keys + env/my_keys.py."""
+        entries = cls.get_api_key_entries(db=db, user_id=user_id)
         new_keys = [e["raw_key"] for e in entries]
         cls.ALL_KEYS[:] = new_keys
         cls.GEMINI_API_KEY = cls.ALL_KEYS[0] if cls.ALL_KEYS else None
         return list(cls.ALL_KEYS)
 
     @classmethod
-    def add_api_keys(cls, raw_input, label="", db=None):
-        """Parses, persists, and activates one or multiple Gemini API keys."""
+    def add_api_keys(cls, raw_input, label="", db=None, user_id=0):
+        """Parses, persists, and activates one or multiple Gemini API keys for a unique user."""
         if db is None:
             from database import UdoDB
             db = UdoDB()
@@ -154,9 +166,13 @@ class Config:
         if not valid_keys:
             return {"added": 0, "duplicates": 0, "invalid": len(rejected), "total": len(cls.ALL_KEYS)}
 
+        owner = db.get_owner_user()
+        uid = int(user_id or (owner["id"] if owner else 0))
+        is_owner_scope = (owner is None) or (uid == int(owner["id"]))
+
         clean_label = str(label or "").strip()[:40]
-        active_set = {e["raw_key"] for e in cls.get_api_key_entries(db=db)}
-        disabled_hashes = db.get_disabled_env_key_hashes()
+        active_set = {e["raw_key"] for e in cls.get_api_key_entries(db=db, user_id=uid if uid else None)}
+        disabled_hashes = db.get_disabled_env_key_hashes() if is_owner_scope else set()
         disabled_changed = False
 
         to_insert = []
@@ -174,32 +190,37 @@ class Config:
             )
             to_insert.append((k, entry_label))
 
-        if disabled_changed:
+        if disabled_changed and is_owner_scope:
             db.set_disabled_env_key_hashes(disabled_hashes)
 
         added = 0
         if to_insert:
-            res = db.add_api_keys(to_insert)
+            res = db.add_api_keys(to_insert, user_id=uid)
             added = res.get("added", 0)
             duplicates += res.get("duplicates", 0)
 
-        cls.reload_api_keys(db=db)
+        if is_owner_scope:
+            cls.reload_api_keys(db=db)
+        total_for_user = len(cls.get_api_key_entries(db=db, user_id=uid if uid else None))
         return {
             "added": added,
             "duplicates": duplicates,
             "invalid": len(rejected),
-            "total": len(cls.ALL_KEYS),
+            "total": total_for_user,
         }
 
     @classmethod
-    def delete_api_key_entry(cls, entry_id: str, db=None):
+    def delete_api_key_entry(cls, entry_id: str, db=None, user_id=None):
         """Deletes a dashboard key or disables an env/my_keys.py key by its public ID."""
         if db is None:
             from database import UdoDB
             db = UdoDB()
 
+        owner = db.get_owner_user()
+        is_owner_scope = (user_id is None) or (owner is None) or (int(user_id) == int(owner["id"]))
+
         target_id = str(entry_id or "").strip()
-        entries = cls.get_api_key_entries(db=db)
+        entries = cls.get_api_key_entries(db=db, user_id=user_id)
         match = next((e for e in entries if e["id"] == target_id), None)
         if not match:
             return False
@@ -207,38 +228,41 @@ class Config:
         raw_key = match["raw_key"]
         if target_id.startswith("db:"):
             try:
-                db.delete_api_key(int(target_id.split(":", 1)[1]))
+                db.delete_api_key(int(target_id.split(":", 1)[1]), user_id=user_id)
             except Exception:
-                db.delete_api_key_by_value(raw_key)
+                db.delete_api_key_by_value(raw_key, user_id=user_id)
         else:
-            db.delete_api_key_by_value(raw_key)
+            db.delete_api_key_by_value(raw_key, user_id=user_id)
 
-        base_keys = {b["raw_key"] for b in _collect_base_key_entries()}
-        if raw_key in base_keys:
-            disabled_hashes = db.get_disabled_env_key_hashes()
-            disabled_hashes.add(hash_api_key(raw_key))
-            db.set_disabled_env_key_hashes(disabled_hashes)
-
-        cls.reload_api_keys(db=db)
+        if is_owner_scope:
+            base_keys = {b["raw_key"] for b in _collect_base_key_entries()}
+            if raw_key in base_keys:
+                disabled_hashes = db.get_disabled_env_key_hashes()
+                disabled_hashes.add(hash_api_key(raw_key))
+                db.set_disabled_env_key_hashes(disabled_hashes)
+            cls.reload_api_keys(db=db)
         return True
 
     @classmethod
-    def clear_all_api_keys(cls, db=None):
-        """Removes all dashboard keys and disables any active env/my_keys.py keys."""
+    def clear_all_api_keys(cls, db=None, user_id=None):
+        """Removes all dashboard keys for a user (and disables env keys if owner)."""
         if db is None:
             from database import UdoDB
             db = UdoDB()
 
-        prev_count = len(cls.get_api_key_entries(db=db))
-        db.clear_api_keys()
-        base_entries = _collect_base_key_entries()
-        if base_entries:
-            disabled_hashes = db.get_disabled_env_key_hashes()
-            for b in base_entries:
-                disabled_hashes.add(hash_api_key(b["raw_key"]))
-            db.set_disabled_env_key_hashes(disabled_hashes)
+        owner = db.get_owner_user()
+        is_owner_scope = (user_id is None) or (owner is None) or (int(user_id) == int(owner["id"]))
 
-        cls.reload_api_keys(db=db)
+        prev_count = len(cls.get_api_key_entries(db=db, user_id=user_id))
+        db.clear_api_keys(user_id=user_id)
+        if is_owner_scope:
+            base_entries = _collect_base_key_entries()
+            if base_entries:
+                disabled_hashes = db.get_disabled_env_key_hashes()
+                for b in base_entries:
+                    disabled_hashes.add(hash_api_key(b["raw_key"]))
+                db.set_disabled_env_key_hashes(disabled_hashes)
+            cls.reload_api_keys(db=db)
         return prev_count
 
     # --- IDENTITY ---
@@ -325,14 +349,31 @@ class Config:
             return f"im in {low}"
         return f"im in {low}"
 
+    # Verified local Nsukka / UNN / Orba place zones (checked after user's personal saved spots)
+    LOCAL_PLACE_ZONES = [
+        {"name": "Nsukka market", "lat": 6.8511, "lon": 7.3996, "radius_m": 450.0},
+        {"name": "Odim", "lat": 6.8716, "lon": 7.4142, "radius_m": 500.0},
+        {"name": "Hilltop", "lat": 6.8541, "lon": 7.4190, "radius_m": 750.0},
+        {"name": "school", "lat": 6.8641, "lon": 7.4097, "radius_m": 820.0},
+        {"name": "Orba", "lat": 6.8568, "lon": 7.4588, "radius_m": 2200.0},
+    ]
+
     @classmethod
-    def get_lodge_coords(cls, db=None):
-        """Returns saved Lodge GPS coordinates dict {'lat': float, 'lon': float} if configured."""
+    def get_lodge_coords(cls, db=None, user_id=None):
+        """Returns saved Lodge GPS coordinates dict {'lat': float, 'lon': float} for a user."""
         try:
             target_db = db
             if target_db is None:
                 from database import UdoDB
                 target_db = UdoDB()
+            if user_id is not None:
+                uloc = target_db.get_user_location(int(user_id))
+                if uloc.get("lodge_lat") is not None and uloc.get("lodge_lon") is not None:
+                    return {"lat": float(uloc["lodge_lat"]), "lon": float(uloc["lodge_lon"])}
+                for p in target_db.list_user_places(int(user_id)):
+                    if str(p.get("name") or "").lower() in ("my lodge", "lodge"):
+                        return {"lat": float(p["lat"]), "lon": float(p["lon"])}
+                return None
             raw = target_db.get_state("lodge_gps_coords")
             if raw:
                 parsed = json.loads(raw)
@@ -343,34 +384,81 @@ class Config:
         return None
 
     @classmethod
-    def set_lodge_coords(cls, lat, lon, db=None) -> dict:
-        """Saves your Lodge GPS spot so future GPS checks automatically resolve to 'my lodge'."""
+    def set_lodge_coords(cls, lat, lon, db=None, user_id=None) -> dict:
+        """Saves a user's Lodge GPS spot so future GPS checks automatically resolve to 'my lodge'."""
         lat_f = round(float(lat), 6)
         lon_f = round(float(lon), 6)
+        target_db = db
         try:
-            target_db = db
             if target_db is None:
                 from database import UdoDB
                 target_db = UdoDB()
-            target_db.set_state("lodge_gps_coords", json.dumps({"lat": lat_f, "lon": lon_f}))
+            owner = target_db.get_owner_user()
+            is_owner_scope = (user_id is None) or (owner is None) or (int(user_id) == int(owner["id"]))
+            if user_id is not None:
+                target_db.set_user_lodge_coords(int(user_id), lat_f, lon_f)
+            if is_owner_scope:
+                target_db.set_state("lodge_gps_coords", json.dumps({"lat": lat_f, "lon": lon_f}))
         except Exception:
             pass
-        return cls.set_live_location(label="my lodge", lat=lat_f, lon=lon_f, source="gps", db=db)
+        return cls.set_live_location(label="my lodge", lat=lat_f, lon=lon_f, source="gps", db=target_db, user_id=user_id)
 
     @classmethod
-    def reverse_geocode_coords(cls, lat, lon, db=None) -> str:
-        """Resolves GPS coordinates into ONE short, casual local place name (e.g. 'Hilltop', 'my lodge', 'Nsukka Market')."""
+    def reverse_geocode_coords(cls, lat, lon, db=None, user_id=None) -> str:
+        """
+        Resolves GPS coordinates into ONE short, casual local place name (e.g. 'my lodge', 'school', 'Hilltop', 'Orba', 'Nsukka market'):
+        1. User's saved Lodge spot (<= 160m)
+        2. User's custom saved places (closest match within radius_m)
+        3. Built-in Nsukka / UNN / Hilltop / Odim / Nsukka market / Orba zones
+        4. OpenStreetMap Nominatim short neighborhood/town name
+        """
         try:
             lat_f = float(lat)
             lon_f = float(lon)
         except Exception:
             return ""
 
-        # If within 160m of the user's saved Lodge spot, always return 'my lodge'
-        lodge = cls.get_lodge_coords(db=db)
+        target_db = db
+        if target_db is None:
+            try:
+                from database import UdoDB
+                target_db = UdoDB()
+            except Exception:
+                target_db = None
+
+        # 1. Check saved Lodge spot first
+        lodge = cls.get_lodge_coords(db=target_db, user_id=user_id)
         if lodge and cls._haversine_meters(lat_f, lon_f, lodge["lat"], lodge["lon"]) <= 160.0:
             return "my lodge"
 
+        # 2. Check user's own custom saved GPS spots (e.g., My Lodge, School, Orba, Hilltop, Dept)
+        if target_db is not None and user_id is not None:
+            best_place = None
+            best_dist = float("inf")
+            for p in target_db.list_user_places(int(user_id)):
+                try:
+                    d = cls._haversine_meters(lat_f, lon_f, float(p["lat"]), float(p["lon"]))
+                    rad = max(80.0, float(p.get("radius_m") or 220.0))
+                    if d <= rad and d < best_dist:
+                        best_dist = d
+                        best_place = cls.normalize_simple_location(p["name"])
+                except Exception:
+                    continue
+            if best_place:
+                return best_place
+
+        # 3. Check verified Nsukka / UNN / Hilltop / Odim / Nsukka market / Orba zones
+        best_zone = None
+        best_zone_dist = float("inf")
+        for z in cls.LOCAL_PLACE_ZONES:
+            d = cls._haversine_meters(lat_f, lon_f, z["lat"], z["lon"])
+            if d <= z["radius_m"] and d < best_zone_dist:
+                best_zone_dist = d
+                best_zone = z["name"]
+        if best_zone:
+            return best_zone
+
+        # 4. Fallback to OpenStreetMap Nominatim (single short neighborhood/town name anywhere in the world)
         try:
             import requests
             r = requests.get(
@@ -392,7 +480,6 @@ class Config:
                 return ""
             data = r.json() if r.content else {}
             addr = data.get("address") or {}
-            # Prefer a single recognizable neighborhood / landmark / market / campus name
             for key in (
                 "neighbourhood",
                 "quarter",
@@ -410,7 +497,6 @@ class Config:
             ):
                 val = cls.normalize_simple_location(str(addr.get(key) or ""))
                 if val:
-                    # Shorten University of Nigeria, Nsukka -> UNN / school naturally
                     if "university of nigeria" in val.lower():
                         return "school"
                     return val
@@ -424,8 +510,16 @@ class Config:
         return ""
 
     @classmethod
-    def set_live_location(cls, label: str = "", lat=None, lon=None, source: str = "manual", db=None) -> dict:
-        """Updates Udo's real location in memory and SQLite as a simple human place name (no map pins/coordinates in replies)."""
+    def set_live_location(cls, label: str = "", lat=None, lon=None, source: str = "manual", db=None, user_id=None) -> dict:
+        """Updates real location as a simple place name per unique user (and syncs owner's location to the active bot)."""
+        target_db = db
+        if target_db is None:
+            try:
+                from database import UdoDB
+                target_db = UdoDB()
+            except Exception:
+                target_db = None
+
         clean_label = cls.normalize_simple_location(label)
         lat_val = None
         lon_val = None
@@ -438,13 +532,18 @@ class Config:
                 lon_val = None
 
         if not clean_label and lat_val is not None and lon_val is not None:
-            clean_label = cls.reverse_geocode_coords(lat_val, lon_val, db=db)
+            clean_label = cls.reverse_geocode_coords(lat_val, lon_val, db=target_db, user_id=user_id)
 
         if not clean_label:
-            # Never overwrite a valid location with raw coordinates if reverse geocode failed
-            existing = str(cls.CURRENT_LOCATION or "").strip()
+            existing = (
+                target_db.get_user_location(int(user_id)).get("location", "Unknown")
+                if (target_db is not None and user_id is not None)
+                else str(cls.CURRENT_LOCATION or "").strip()
+            )
             clean_label = existing if (existing and existing.lower() != "unknown") else "Unknown"
 
+        owner = target_db.get_owner_user() if target_db else None
+        is_owner_scope = (user_id is None) or (owner is None) or (int(user_id) == int(owner["id"]))
         now_ts = int(time.time())
         meta = {
             "location": clean_label,
@@ -453,45 +552,90 @@ class Config:
             "source": str(source or "manual").strip(),
             "updated_at": now_ts,
         }
-        cls.CURRENT_LOCATION = clean_label
-        cls.CURRENT_LOCATION_META = meta
 
-        try:
-            target_db = db
-            if target_db is None:
-                from database import UdoDB
-                target_db = UdoDB()
-            target_db.set_state("current_location", clean_label)
-            target_db.set_state("current_location_meta", json.dumps(meta))
-        except Exception:
-            pass
+        if target_db is not None:
+            try:
+                if user_id is not None:
+                    target_db.set_user_location(int(user_id), clean_label, lat=lat_val, lon=lon_val, source=meta["source"])
+                elif owner is not None:
+                    target_db.set_user_location(int(owner["id"]), clean_label, lat=lat_val, lon=lon_val, source=meta["source"])
+                if is_owner_scope:
+                    target_db.set_state("current_location", clean_label)
+                    target_db.set_state("current_location_meta", json.dumps(meta))
+            except Exception:
+                pass
 
-        return cls.get_live_location(db=None)
+        if is_owner_scope:
+            cls.CURRENT_LOCATION = clean_label
+            cls.CURRENT_LOCATION_META = meta
+
+        return cls.get_live_location(db=target_db, user_id=user_id)
 
     @classmethod
-    def get_live_location(cls, db=None) -> dict:
-        """Returns the current simple location, preview reply, and metadata."""
+    def get_live_location(cls, db=None, user_id=None) -> dict:
+        """Returns simple location, reply preview, saved lodge status, and custom places for a user (or owner)."""
+        target_db = db
+        if target_db is None and user_id is not None:
+            try:
+                from database import UdoDB
+                target_db = UdoDB()
+            except Exception:
+                target_db = None
+
+        if target_db is not None and user_id is not None:
+            uloc = target_db.get_user_location(int(user_id))
+            loc = str(uloc.get("location") or "Unknown").strip() or "Unknown"
+            places = target_db.list_user_places(int(user_id))
+            lodge_saved = bool(uloc.get("lodge_lat") is not None and uloc.get("lodge_lon") is not None) or any(
+                str(p.get("name") or "").lower() in ("my lodge", "lodge") for p in places
+            )
+            return {
+                "location": loc,
+                "configured": bool(loc and loc.lower() != "unknown"),
+                "reply_preview": cls.format_location_reply_preview(loc),
+                "lodge_saved": lodge_saved,
+                "places": places,
+                "source": uloc.get("source") or ("manual" if loc.lower() != "unknown" else "unset"),
+                "updated_at": int(uloc.get("updated_at") or 0),
+            }
+
         loc = str(cls.CURRENT_LOCATION or "Unknown").strip() or "Unknown"
         meta = dict(cls.CURRENT_LOCATION_META or {})
-        if db is not None and (not meta or loc == "Unknown"):
+        if target_db is not None and (not meta or loc == "Unknown"):
             try:
-                saved = db.get_state("current_location", loc)
-                if saved:
-                    loc = str(saved).strip()
-                    cls.CURRENT_LOCATION = loc
-                raw_meta = db.get_state("current_location_meta")
-                if raw_meta:
-                    parsed = json.loads(raw_meta)
-                    if isinstance(parsed, dict):
-                        meta = parsed
+                owner = target_db.get_owner_user()
+                if owner is not None:
+                    uloc = target_db.get_user_location(int(owner["id"]))
+                    if uloc.get("location") and uloc["location"].lower() != "unknown":
+                        loc = str(uloc["location"]).strip()
+                        cls.CURRENT_LOCATION = loc
+                        meta = {
+                            "location": loc,
+                            "lat": uloc.get("lat"),
+                            "lon": uloc.get("lon"),
+                            "source": uloc.get("source") or "manual",
+                            "updated_at": int(uloc.get("updated_at") or 0),
+                        }
                         cls.CURRENT_LOCATION_META = meta
+                if loc == "Unknown":
+                    saved = target_db.get_state("current_location", loc)
+                    if saved:
+                        loc = str(saved).strip()
+                        cls.CURRENT_LOCATION = loc
+                    raw_meta = target_db.get_state("current_location_meta")
+                    if raw_meta:
+                        parsed = json.loads(raw_meta)
+                        if isinstance(parsed, dict):
+                            meta = parsed
+                            cls.CURRENT_LOCATION_META = meta
             except Exception:
                 pass
         return {
             "location": loc,
             "configured": bool(loc and loc.lower() != "unknown"),
             "reply_preview": cls.format_location_reply_preview(loc),
-            "lodge_saved": bool(cls.get_lodge_coords(db=db)),
+            "lodge_saved": bool(cls.get_lodge_coords(db=target_db)),
+            "places": [],
             "source": meta.get("source") or ("manual" if loc.lower() != "unknown" else "unset"),
             "updated_at": meta.get("updated_at") or 0,
         }

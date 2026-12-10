@@ -962,10 +962,12 @@ def _start_callback_and_monitor_server(
     keys_ctrl_lock = threading.Lock()
     pairing_state = {"pending": False, "phone": "", "started_at": 0.0}
 
-    def _serialize_keys_payload() -> dict:
-        entries = Config.get_api_key_entries(db=db)
+    def _serialize_keys_payload(user_id=None) -> dict:
+        entries = Config.get_api_key_entries(db=db, user_id=user_id)
         st = processor.brain.get_key_status()
-        active_idx = st.get("active_index", -1)
+        owner = db.get_owner_user()
+        is_owner_scope = (user_id is None) or (owner is None) or (int(user_id) == int(owner["id"]))
+        active_idx = st.get("active_index", -1) if is_owner_scope else (0 if entries else -1)
         public_keys = []
         for idx, entry in enumerate(entries):
             public_keys.append({
@@ -984,8 +986,8 @@ def _start_callback_and_monitor_server(
             "active_index": active_idx,
             "active_model": st.get("active_model") or "",
             "available_models": st.get("available_models") or [],
-            "client_ready": bool(st.get("client_ready")),
-            "last_error": st.get("last_error") or "",
+            "client_ready": bool(st.get("client_ready")) if is_owner_scope else bool(public_keys),
+            "last_error": (st.get("last_error") or "") if is_owner_scope else "",
             "keys": public_keys,
         }
 
@@ -1032,15 +1034,69 @@ def _start_callback_and_monitor_server(
         def log_message(self, fmt, *args):
             return
 
-        def _send_json(self, code: int, obj: dict):
+        def _send_json(self, code: int, obj: dict, extra_headers=None):
             body = json.dumps(obj).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
+            if extra_headers:
+                for k, v in extra_headers:
+                    self.send_header(k, v)
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(body)
+
+        def _extract_session_token(self) -> str:
+            auth_hdr = str(self.headers.get("Authorization") or "").strip()
+            if auth_hdr.lower().startswith("bearer "):
+                tok = auth_hdr[7:].strip()
+                if tok:
+                    return tok
+            raw_cookie = str(self.headers.get("Cookie") or "")
+            if raw_cookie:
+                for part in raw_cookie.split(";"):
+                    if "=" in part:
+                        ck, cv = part.split("=", 1)
+                        if ck.strip() == "bailey_session":
+                            val = urllib.parse.unquote(cv.strip())
+                            if val:
+                                return val
+            return ""
+
+        def _get_current_user(self):
+            tok = self._extract_session_token()
+            if not tok:
+                return None
+            return db.get_session_user(tok)
+
+        def _require_auth(self, require_owner: bool = False):
+            user = self._get_current_user()
+            if not user:
+                self._send_json(401, {
+                    "ok": False,
+                    "error": "Please sign in to continue.",
+                    "login_required": True,
+                    "has_users": db.count_users() > 0,
+                })
+                return None
+            if require_owner and user.get("role") != "owner":
+                self._send_json(403, {
+                    "ok": False,
+                    "error": "Only the bot owner account can control WhatsApp pairing or pause state.",
+                })
+                return None
+            return user
+
+        def _session_cookie_header(self, token: str, clear: bool = False):
+            is_https = (
+                str(self.headers.get("X-Forwarded-Proto") or "").lower() == "https"
+                or bool(os.getenv("RAILWAY_PUBLIC_DOMAIN"))
+            )
+            secure_flag = "; Secure" if is_https else ""
+            if clear:
+                return ("Set-Cookie", f"bailey_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure_flag}")
+            return ("Set-Cookie", f"bailey_session={urllib.parse.quote(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=7776000{secure_flag}")
 
         def _read_json_body(self, max_bytes: int = 262144):
             length = int(self.headers.get("Content-Length", "0") or 0)
@@ -1057,16 +1113,19 @@ def _start_callback_and_monitor_server(
             except Exception:
                 return None, "Invalid JSON body"
 
-        def _handle_delete_keys(self, payload: dict, query_params: dict, path_id: str = ""):
+        def _handle_delete_keys(self, user: dict, payload: dict, query_params: dict, path_id: str = ""):
             clear_all = bool(payload.get("all")) or str(query_params.get("all", [""])[0]).lower() in ("1", "true", "yes")
             target_id = str(payload.get("id") or path_id or query_params.get("id", [""])[0] or "").strip()
+            uid = int(user["id"])
+            is_owner = user.get("role") == "owner"
 
             with keys_ctrl_lock:
                 if clear_all:
-                    removed = Config.clear_all_api_keys(db=db)
-                    processor.brain.reload_keys(db=db)
-                    record_activity("sys", "API Keys", f"Deleted all Gemini API keys ({removed} removed)")
-                    resp = _serialize_keys_payload()
+                    removed = Config.clear_all_api_keys(db=db, user_id=uid)
+                    if is_owner:
+                        processor.brain.reload_keys(db=db)
+                    record_activity("sys", "API Keys", f"@{user['username']} deleted all Gemini API keys ({removed} removed)")
+                    resp = _serialize_keys_payload(user_id=uid)
                     resp["deleted"] = removed
                     resp["message"] = f"Deleted {removed} API key(s)." if removed else "No API keys to delete."
                     return self._send_json(200, resp)
@@ -1074,14 +1133,15 @@ def _start_callback_and_monitor_server(
                 if not target_id:
                     return self._send_json(400, {"ok": False, "error": "Provide a key id or set all=true."})
 
-                removed = Config.delete_api_key_entry(target_id, db=db)
+                removed = Config.delete_api_key_entry(target_id, db=db, user_id=uid)
                 if not removed:
                     return self._send_json(404, {"ok": False, "error": "API key not found."})
 
-                processor.brain.reload_keys(db=db)
-                rem_count = len(Config.ALL_KEYS)
-                record_activity("sys", "API Keys", f"Deleted 1 Gemini API key ({rem_count} active)")
-                resp = _serialize_keys_payload()
+                if is_owner:
+                    processor.brain.reload_keys(db=db)
+                resp = _serialize_keys_payload(user_id=uid)
+                rem_count = resp["count"]
+                record_activity("sys", "API Keys", f"@{user['username']} deleted 1 Gemini API key ({rem_count} active)")
                 resp["deleted"] = 1
                 resp["message"] = f"API key deleted. {rem_count} active in pool."
                 return self._send_json(200, resp)
@@ -1090,7 +1150,8 @@ def _start_callback_and_monitor_server(
             self.do_GET()
 
         def do_GET(self):
-            path_only = (self.path or "/").split("?")[0]
+            parsed = urllib.parse.urlparse(self.path or "/")
+            path_only = parsed.path
             if path_only in ("/", "/index.html"):
                 if os.path.exists(index_path):
                     body = open(index_path, "rb").read()
@@ -1111,22 +1172,48 @@ def _start_callback_and_monitor_server(
                     "ok": True,
                     "app": "autobot-bailey",
                     "engine": "baileys",
-                    "login_required": False,
+                    "login_required": True,
+                    "has_users": db.count_users() > 0,
                     "api_keys_configured": bool(Config.ALL_KEYS),
                     "api_keys_count": len(Config.ALL_KEYS),
                     "worker_status": st.get("status", "STARTING"),
                     "connected": bool(st.get("connected")),
                 })
 
+            if path_only == "/api/auth/me":
+                user = self._get_current_user()
+                return self._send_json(200, {
+                    "ok": True,
+                    "authenticated": bool(user),
+                    "has_users": db.count_users() > 0,
+                    "user": user,
+                })
+
             if path_only == "/api/keys":
+                user = self._require_auth()
+                if not user:
+                    return
                 with keys_ctrl_lock:
-                    return self._send_json(200, _serialize_keys_payload())
+                    return self._send_json(200, _serialize_keys_payload(user_id=user["id"]))
 
             if path_only == "/api/location":
-                loc_info = Config.get_live_location(db=db)
-                return self._send_json(200, {"ok": True, **loc_info})
+                user = self._require_auth()
+                if not user:
+                    return
+                loc_info = Config.get_live_location(db=db, user_id=user["id"])
+                return self._send_json(200, {"ok": True, **loc_info, "user": user})
+
+            if path_only == "/api/location/places":
+                user = self._require_auth()
+                if not user:
+                    return
+                places = db.list_user_places(int(user["id"]))
+                return self._send_json(200, {"ok": True, "places": places})
 
             if path_only == "/api/monitor":
+                user = self._require_auth()
+                if not user:
+                    return
                 with ACTIVITY_LOCK:
                     activity = list(RECENT_ACTIVITY)
                 worker_st = dict(bot.get_status() or {})
@@ -1147,16 +1234,18 @@ def _start_callback_and_monitor_server(
                 else:
                     worker_st["pairing_pending"] = False
                 key_st = processor.brain.get_key_status()
+                user_keys = Config.get_api_key_entries(db=db, user_id=user["id"])
                 return self._send_json(200, {
                     "ok": True,
                     "app": "autobot-bailey",
                     "engine": "baileys",
-                    "login_required": False,
-                    "api_keys_configured": bool(key_st.get("configured")),
-                    "api_keys_count": int(key_st.get("count", 0)),
+                    "login_required": True,
+                    "user": user,
+                    "api_keys_configured": bool(user_keys),
+                    "api_keys_count": len(user_keys),
                     "active_model": key_st.get("active_model") or "",
                     "pause_mode": pause_mode,
-                    "location": Config.get_live_location(db=db),
+                    "location": Config.get_live_location(db=db, user_id=user["id"]),
                     "owner_takeover_sec": int(processor.owner_takeover_sec),
                     "worker": worker_st,
                     "pacer": pacer.get_stats(),
@@ -1164,6 +1253,9 @@ def _start_callback_and_monitor_server(
                 })
 
             if path_only == "/qr.png":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
                 if os.path.exists(qr_path):
                     data = open(qr_path, "rb").read()
                     self.send_response(200)
@@ -1186,11 +1278,30 @@ def _start_callback_and_monitor_server(
             path_only = parsed.path
             query_params = urllib.parse.parse_qs(parsed.query)
             if path_only == "/api/keys" or path_only.startswith("/api/keys/"):
+                user = self._require_auth()
+                if not user:
+                    return
                 payload, err = self._read_json_body()
                 if err:
                     return self._send_json(400, {"ok": False, "error": err})
                 path_id = urllib.parse.unquote(path_only[len("/api/keys/"):]).strip() if path_only.startswith("/api/keys/") else ""
-                return self._handle_delete_keys(payload, query_params, path_id=path_id)
+                return self._handle_delete_keys(user, payload, query_params, path_id=path_id)
+            if path_only == "/api/location/places" or path_only.startswith("/api/location/places/"):
+                user = self._require_auth()
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                pid = payload.get("id") or (path_only[len("/api/location/places/"):].strip() if path_only.startswith("/api/location/places/") else "") or query_params.get("id", [""])[0]
+                try:
+                    pid_int = int(pid)
+                except Exception:
+                    return self._send_json(400, {"ok": False, "error": "Provide a valid place id."})
+                deleted = db.delete_user_place(int(user["id"]), pid_int)
+                if not deleted:
+                    return self._send_json(404, {"ok": False, "error": "Saved place not found."})
+                return self._send_json(200, {"ok": True, "places": db.list_user_places(int(user["id"]))})
             self.send_response(404)
             self.end_headers()
 
@@ -1199,17 +1310,91 @@ def _start_callback_and_monitor_server(
             path_only = parsed.path
             query_params = urllib.parse.parse_qs(parsed.query)
 
-            # Open no-login Monitor UI controls
-            if path_only == "/api/pause":
-                set_pause("pause", "monitor")
-                return self._send_json(200, {"ok": True, "pause_mode": pause_mode})
-            if path_only == "/api/resume":
-                set_pause("resume", "monitor")
-                return self._send_json(200, {"ok": True, "pause_mode": pause_mode})
-            if path_only == "/api/location":
+            # --- AUTHENTICATION ENDPOINTS (PUBLIC) ---
+            if path_only == "/api/auth/register":
                 payload, err = self._read_json_body()
                 if err:
                     return self._send_json(400, {"ok": False, "error": err})
+                username = str(payload.get("username") or "").strip()
+                password = str(payload.get("password") or "")
+                display_name = str(payload.get("display_name") or "").strip()
+                device_name = str(payload.get("device_name") or self.headers.get("User-Agent") or "device")[:80]
+
+                user, create_err = db.create_user(username, password, display_name=display_name)
+                if create_err or not user:
+                    return self._send_json(400, {"ok": False, "error": create_err or "Could not register account."})
+
+                token = db.create_session(user["id"], device_name=device_name)
+                if user.get("role") == "owner":
+                    Config.reload_api_keys(db=db)
+                    processor.brain.reload_keys(db=db)
+                record_activity("sys", "Account", f"New {user['role']} account created: @{user['username']}")
+                return self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "token": token,
+                        "user": user,
+                        "message": f"Welcome, {user['display_name']}!",
+                    },
+                    extra_headers=[self._session_cookie_header(token)],
+                )
+
+            if path_only == "/api/auth/login":
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                username = str(payload.get("username") or "").strip()
+                password = str(payload.get("password") or "")
+                device_name = str(payload.get("device_name") or self.headers.get("User-Agent") or "device")[:80]
+
+                user = db.authenticate_user(username, password)
+                if not user:
+                    return self._send_json(401, {"ok": False, "error": "Invalid username or password."})
+
+                token = db.create_session(user["id"], device_name=device_name)
+                return self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "token": token,
+                        "user": user,
+                        "message": f"Signed in as @{user['username']}.",
+                    },
+                    extra_headers=[self._session_cookie_header(token)],
+                )
+
+            if path_only == "/api/auth/logout":
+                tok = self._extract_session_token()
+                if tok:
+                    db.delete_session(tok)
+                return self._send_json(
+                    200,
+                    {"ok": True, "message": "Signed out."},
+                    extra_headers=[self._session_cookie_header("", clear=True)],
+                )
+
+            # --- AUTHENTICATED USER CONTROLS ---
+            if path_only == "/api/pause":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                set_pause("pause", "monitor")
+                return self._send_json(200, {"ok": True, "pause_mode": pause_mode})
+            if path_only == "/api/resume":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                set_pause("resume", "monitor")
+                return self._send_json(200, {"ok": True, "pause_mode": pause_mode})
+            if path_only == "/api/location":
+                user = self._require_auth()
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                uid = int(user["id"])
                 raw_label = str(payload.get("location") or payload.get("label") or "").strip()
                 raw_lat = payload.get("lat")
                 raw_lon = payload.get("lon")
@@ -1230,19 +1415,19 @@ def _start_callback_and_monitor_server(
                 if save_as_lodge:
                     if lat_val is None or lon_val is None:
                         return self._send_json(400, {"ok": False, "error": "GPS coordinates are required to save your lodge spot."})
-                    info = Config.set_lodge_coords(lat_val, lon_val, db=db)
-                    record_activity("sys", "Location", "Saved lodge spot — replies as 'im in my lodge'")
+                    info = Config.set_lodge_coords(lat_val, lon_val, db=db, user_id=uid)
+                    record_activity("sys", "Location", f"@{user['username']} saved lodge spot — replies \"im in my lodge\"")
                     return self._send_json(200, {
                         "ok": True,
                         **info,
                         "message": "Saved! Whenever you're here, Udo will reply: \"im in my lodge\".",
                     })
                 if not raw_label and lat_val is not None and lon_val is not None:
-                    resolved_name = Config.reverse_geocode_coords(lat_val, lon_val, db=db)
+                    resolved_name = Config.reverse_geocode_coords(lat_val, lon_val, db=db, user_id=uid)
                     if not resolved_name:
                         return self._send_json(422, {
                             "ok": False,
-                            "error": "Couldn't detect the neighborhood name automatically. Tap a quick place button or type it below (e.g. hilltop).",
+                            "error": "Couldn't detect the neighborhood name automatically. Tap a quick place button or pin this spot.",
                         })
                     raw_label = resolved_name
                 info = Config.set_live_location(
@@ -1251,15 +1436,67 @@ def _start_callback_and_monitor_server(
                     lon=lon_val,
                     source=source,
                     db=db,
+                    user_id=uid,
                 )
                 src_pretty = "GPS Area" if source == "gps" else "Manual"
-                record_activity("sys", "Location", f"Set to '{info['location']}' ({src_pretty}) -> replies \"{info['reply_preview']}\"")
+                record_activity("sys", "Location", f"@{user['username']} -> '{info['location']}' ({src_pretty}) -> \"{info['reply_preview']}\"")
                 return self._send_json(200, {
                     "ok": True,
                     **info,
                     "message": f"Updated! Udo will now reply: \"{info['reply_preview']}\"",
                 })
+            if path_only == "/api/location/places":
+                user = self._require_auth()
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                uid = int(user["id"])
+                name = Config.normalize_simple_location(str(payload.get("name") or payload.get("label") or ""))
+                if not name:
+                    return self._send_json(400, {"ok": False, "error": "Enter a short place name (e.g. my lodge, school, Orba, Hilltop)."})
+                try:
+                    lat_val = float(payload.get("lat"))
+                    lon_val = float(payload.get("lon"))
+                    radius_m = float(payload.get("radius_m") or 220.0)
+                    if not (-90.0 <= lat_val <= 90.0 and -180.0 <= lon_val <= 180.0):
+                        raise ValueError("out of range")
+                except Exception:
+                    return self._send_json(400, {"ok": False, "error": "Valid GPS coordinates (lat, lon) are required."})
+                radius_m = max(80.0, min(radius_m, 3000.0))
+                saved = db.upsert_user_place(uid, name, lat_val, lon_val, radius_m=radius_m)
+                if name.lower() in ("my lodge", "lodge"):
+                    info = Config.set_lodge_coords(lat_val, lon_val, db=db, user_id=uid)
+                else:
+                    info = Config.set_live_location(label=name, lat=lat_val, lon=lon_val, source="gps", db=db, user_id=uid)
+                record_activity("sys", "Location", f"@{user['username']} pinned spot '{name}' -> \"{info['reply_preview']}\"")
+                return self._send_json(200, {
+                    "ok": True,
+                    "place": saved,
+                    "places": db.list_user_places(uid),
+                    **info,
+                    "message": f"Pinned '{name}'! Whenever you're here, Udo will reply: \"{info['reply_preview']}\"",
+                })
+            if path_only == "/api/location/places/delete":
+                user = self._require_auth()
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                try:
+                    pid_int = int(payload.get("id"))
+                except Exception:
+                    return self._send_json(400, {"ok": False, "error": "Provide a valid place id."})
+                deleted = db.delete_user_place(int(user["id"]), pid_int)
+                if not deleted:
+                    return self._send_json(404, {"ok": False, "error": "Saved place not found."})
+                return self._send_json(200, {"ok": True, "places": db.list_user_places(int(user["id"]))})
             if path_only == "/api/keys":
+                user = self._require_auth()
+                if not user:
+                    return
                 payload, err = self._read_json_body()
                 if err:
                     return self._send_json(400, {"ok": False, "error": err})
@@ -1269,21 +1506,24 @@ def _start_callback_and_monitor_server(
                 if raw_keys is None:
                     raw_keys = payload.get("api_key", "")
                 label = str(payload.get("label") or "").strip()
+                uid = int(user["id"])
+                is_owner = user.get("role") == "owner"
 
                 with keys_ctrl_lock:
-                    result = Config.add_api_keys(raw_keys, label=label, db=db)
+                    result = Config.add_api_keys(raw_keys, label=label, db=db, user_id=uid)
                     if result["added"] == 0 and result["duplicates"] == 0:
                         return self._send_json(400, {
                             "ok": False,
                             "error": "Paste at least one valid Gemini API key (10+ characters, one per line or comma-separated).",
                             "invalid": result["invalid"],
                         })
-                    processor.brain.reload_keys(db=db)
+                    if is_owner:
+                        processor.brain.reload_keys(db=db)
                     if result["added"] > 0:
                         record_activity(
                             "sys",
                             "API Keys",
-                            f"Added {result['added']} Gemini API key(s) ({result['total']} active in pool)",
+                            f"@{user['username']} added {result['added']} Gemini API key(s) ({result['total']} active)",
                         )
                     parts = []
                     if result["added"]:
@@ -1293,7 +1533,7 @@ def _start_callback_and_monitor_server(
                     if result["invalid"]:
                         parts.append(f"{result['invalid']} invalid entry(s) ignored")
                     msg = (". ".join(parts) + ".") if parts else "No changes made."
-                    resp = _serialize_keys_payload()
+                    resp = _serialize_keys_payload(user_id=uid)
                     resp.update({
                         "added": result["added"],
                         "duplicates": result["duplicates"],
@@ -1302,16 +1542,23 @@ def _start_callback_and_monitor_server(
                     })
                     return self._send_json(200, resp)
             if path_only == "/api/keys/delete":
+                user = self._require_auth()
+                if not user:
+                    return
                 payload, err = self._read_json_body()
                 if err:
                     return self._send_json(400, {"ok": False, "error": err})
-                return self._handle_delete_keys(payload, query_params)
+                return self._handle_delete_keys(user, payload, query_params)
             if path_only == "/api/keys/activate":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
                 payload, err = self._read_json_body()
                 if err:
                     return self._send_json(400, {"ok": False, "error": err})
+                uid = int(user["id"])
                 with keys_ctrl_lock:
-                    entries = Config.get_api_key_entries(db=db)
+                    entries = Config.get_api_key_entries(db=db, user_id=uid)
                     target_idx = None
                     if payload.get("id"):
                         tid = str(payload.get("id")).strip()
@@ -1330,10 +1577,13 @@ def _start_callback_and_monitor_server(
                         return self._send_json(404, {"ok": False, "error": "API key not found."})
                     processor.brain.reload_keys(preferred_index=target_idx, db=db)
                     record_activity("sys", "API Keys", f"Switched active Gemini key to #{target_idx + 1}")
-                    resp = _serialize_keys_payload()
+                    resp = _serialize_keys_payload(user_id=uid)
                     resp["message"] = f"Switched active key to #{target_idx + 1}."
                     return self._send_json(200, resp)
             if path_only == "/api/pair":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
                 length = int(self.headers.get("Content-Length", "0") or 0)
                 raw = self.rfile.read(length) if length > 0 else b"{}"
                 try:
@@ -1375,6 +1625,9 @@ def _start_callback_and_monitor_server(
                     "message": f"Waiting for WhatsApp to confirm 8-digit code for +{digits}...",
                 })
             if path_only == "/api/reset-session":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
                 record_activity("sys", "System", "Resetting WhatsApp session & generating fresh QR")
                 threading.Thread(
                     target=_restart_worker,
