@@ -955,7 +955,9 @@ def _start_callback_and_monitor_server(
 ) -> ThreadingHTTPServer:
     qr_path = os.path.join(bot.project_dir, "whatsapp_qr.png")
     index_path = os.path.join(bot.project_dir, "index.html")
-    auth_dir = os.path.abspath(os.getenv("BAILEYS_AUTH_DIR") or os.path.join(bot.project_dir, "baileys_auth"))
+    data_dir_env = (os.getenv("UDO_DATA_DIR") or "").strip()
+    default_auth_dir = os.path.join(data_dir_env, "baileys_auth") if data_dir_env else os.path.join(bot.project_dir, "baileys_auth")
+    auth_dir = os.path.abspath(os.getenv("BAILEYS_AUTH_DIR") or default_auth_dir)
     worker_ctrl_lock = threading.Lock()
     keys_ctrl_lock = threading.Lock()
     pairing_state = {"pending": False, "phone": "", "started_at": 0.0}
@@ -1224,6 +1226,25 @@ def _start_callback_and_monitor_server(
                 if not raw_label and (lat_val is None or lon_val is None):
                     return self._send_json(400, {"ok": False, "error": "Provide a location name or GPS coordinates (lat, lon)."})
                 source = str(payload.get("source") or ("gps" if lat_val is not None else "manual")).strip().lower()
+                save_as_lodge = bool(payload.get("save_as_lodge"))
+                if save_as_lodge:
+                    if lat_val is None or lon_val is None:
+                        return self._send_json(400, {"ok": False, "error": "GPS coordinates are required to save your lodge spot."})
+                    info = Config.set_lodge_coords(lat_val, lon_val, db=db)
+                    record_activity("sys", "Location", "Saved lodge spot — replies as 'im in my lodge'")
+                    return self._send_json(200, {
+                        "ok": True,
+                        **info,
+                        "message": "Saved! Whenever you're here, Udo will reply: \"im in my lodge\".",
+                    })
+                if not raw_label and lat_val is not None and lon_val is not None:
+                    resolved_name = Config.reverse_geocode_coords(lat_val, lon_val, db=db)
+                    if not resolved_name:
+                        return self._send_json(422, {
+                            "ok": False,
+                            "error": "Couldn't detect the neighborhood name automatically. Tap a quick place button or type it below (e.g. hilltop).",
+                        })
+                    raw_label = resolved_name
                 info = Config.set_live_location(
                     label=raw_label,
                     lat=lat_val,
@@ -1231,12 +1252,12 @@ def _start_callback_and_monitor_server(
                     source=source,
                     db=db,
                 )
-                src_pretty = "Live GPS" if source == "gps" else ("WhatsApp Pin" if source == "whatsapp_pin" else "Manual")
-                record_activity("sys", "Location", f"Updated to {info['location']} ({src_pretty})")
+                src_pretty = "GPS Area" if source == "gps" else "Manual"
+                record_activity("sys", "Location", f"Set to '{info['location']}' ({src_pretty}) -> replies \"{info['reply_preview']}\"")
                 return self._send_json(200, {
                     "ok": True,
                     **info,
-                    "message": f"Live location updated to {info['location']}.",
+                    "message": f"Updated! Udo will now reply: \"{info['reply_preview']}\"",
                 })
             if path_only == "/api/keys":
                 payload, err = self._read_json_body()

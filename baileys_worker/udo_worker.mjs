@@ -49,10 +49,12 @@ function parseArgs(argv) {
 const args = parseArgs(process.argv.slice(2));
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_DIR = path.resolve(args["project-dir"] || path.resolve(SCRIPT_DIR, ".."));
-const AUTH_DIR = path.resolve(args["auth-dir"] || process.env.BAILEYS_AUTH_DIR || path.join(PROJECT_DIR, "baileys_auth"));
-const AUTH_BACKUP_DIR = path.join(PROJECT_DIR, "baileys_auth_backup");
+const DATA_DIR = process.env.UDO_DATA_DIR ? path.resolve(process.env.UDO_DATA_DIR) : PROJECT_DIR;
+try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch {}
+const AUTH_DIR = path.resolve(args["auth-dir"] || process.env.BAILEYS_AUTH_DIR || path.join(DATA_DIR, "baileys_auth"));
+const AUTH_BACKUP_DIR = path.join(DATA_DIR, "baileys_auth_backup");
 const LOCK_FILE = path.join(AUTH_DIR, ".worker.lock");
-const DIR_FILE = path.join(PROJECT_DIR, "jid_directory.json");
+const DIR_FILE = path.join(DATA_DIR, "jid_directory.json");
 const VERSION_CACHE_FILE = path.join(PROJECT_DIR, "baileys_worker", "_baileys_version_cache.json");
 const QR_FILE = path.resolve(args["qr-file"] || process.env.WHATSAPP_QR_FILE || path.join(PROJECT_DIR, "whatsapp_qr.png"));
 const DOWNLOADS_DIR = path.resolve(args["downloads-dir"] || path.join(PROJECT_DIR, "downloads"));

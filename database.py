@@ -17,9 +17,23 @@ class UdoDB:
     _db_initialized = False
     _initialized_paths = set()
 
-    def __init__(self, db_name="udo_brain.db"):
-        self.db_name = db_name
-        abs_path = os.path.abspath(db_name)
+    @staticmethod
+    def _resolve_default_db_path() -> str:
+        explicit = (os.getenv("UDO_DB_PATH") or "").strip()
+        if explicit:
+            return explicit
+        data_dir = (os.getenv("UDO_DATA_DIR") or "").strip()
+        if data_dir:
+            return os.path.join(data_dir, "udo_brain.db")
+        return "udo_brain.db"
+
+    def __init__(self, db_name=None):
+        resolved = db_name or self._resolve_default_db_path()
+        self.db_name = resolved
+        abs_path = os.path.abspath(resolved)
+        parent = os.path.dirname(abs_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         if abs_path not in UdoDB._initialized_paths:
             self._init_db()
             UdoDB._initialized_paths.add(abs_path)
@@ -128,7 +142,7 @@ class UdoDB:
             conn.commit()
         finally:
             conn.close()
-        print("   💾 Database Initialized (udo_brain.db)")
+        print(f"   💾 Database Initialized ({self.db_name})")
 
     # --- STATE MANAGEMENT ---
     # --- ORIGINAL (COMMENTED OUT) ---

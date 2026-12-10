@@ -46,7 +46,9 @@ def append_contact_vcf(project_dir: str, name: str, phone: str) -> bool:
     clean_phone = re.sub(r"[^\d+]", "", str(phone)).strip()
     if not clean_name or len(re.sub(r"\D", "", clean_phone)) < 8:
         return False
-    vcf_path = os.path.join(project_dir, "new_contacts.vcf")
+    base_dir = (os.getenv("UDO_DATA_DIR") or "").strip() or project_dir
+    os.makedirs(base_dir, exist_ok=True)
+    vcf_path = os.path.join(base_dir, "new_contacts.vcf")
     try:
         if os.path.exists(vcf_path):
             existing = open(vcf_path, "r", encoding="utf-8", errors="ignore").read()
@@ -196,7 +198,12 @@ class BaileysBot:
 
     def _preload_directory(self):
         """Cross-indexes jid_directory.json, Config.CONTACT_JID_MAP, and contact_list.xlsx on boot."""
-        dir_file = os.path.join(self.project_dir, "jid_directory.json")
+        data_dir_env = (os.getenv("UDO_DATA_DIR") or "").strip()
+        dir_file = (
+            os.path.join(data_dir_env, "jid_directory.json")
+            if data_dir_env and os.path.exists(os.path.join(data_dir_env, "jid_directory.json"))
+            else os.path.join(self.project_dir, "jid_directory.json")
+        )
         if os.path.exists(dir_file):
             try:
                 data = json.load(open(dir_file, "r", encoding="utf-8"))

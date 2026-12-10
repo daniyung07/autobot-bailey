@@ -282,15 +282,95 @@ class Config:
     CURRENT_LOCATION = "Unknown"
     CURRENT_LOCATION_META = {}
 
+    @staticmethod
+    def _haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+        import math
+        r = 6371000.0
+        p1, p2 = math.radians(lat1), math.radians(lat2)
+        dp = math.radians(lat2 - lat1)
+        dl = math.radians(lon2 - lon1)
+        a = math.sin(dp / 2.0) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2.0) ** 2
+        return 2.0 * r * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
+
     @classmethod
-    def reverse_geocode_coords(cls, lat, lon) -> str:
-        """Resolves GPS latitude/longitude into a human-friendly real place name via OpenStreetMap Nominatim."""
+    def normalize_simple_location(cls, raw: str) -> str:
+        """Cleans user-entered or geocoded location into a short, natural place name (e.g. 'hilltop', 'my lodge', 'Nsukka market')."""
+        s = re.sub(r"\s+", " ", str(raw or "")).strip(" .,!?;:\"'")
+        if not s:
+            return ""
+        # Strip leading conversational prefixes if user typed "I'm in hilltop" or "i dey nsukka market"
+        s = re.sub(
+            r"^(?:i'?m\s+(?:in|at)|im\s+(?:in|at)|i\s+am\s+(?:in|at)|i\s+dey|currently\s+(?:in|at)|right\s+now\s+(?:in|at))\s+",
+            "",
+            s,
+            flags=re.IGNORECASE,
+        ).strip(" .,!?;:\"'")
+        low = s.lower()
+        if low in ("lodge", "hostel", "my room", "room", "home", "my lodge", "at lodge", "in lodge", "in my lodge"):
+            return "my lodge"
+        # Trim verbose administrative suffixes
+        s = re.sub(r"\b(?:local\s+government\s+area|l\.?g\.?a\.?|municipal|metropolis)\b", "", s, flags=re.IGNORECASE)
+        s = re.sub(r"\s+", " ", s).strip(" ,.-")
+        return s
+
+    @classmethod
+    def format_location_reply_preview(cls, loc: str) -> str:
+        clean = str(loc or "").strip()
+        if not clean or clean.lower() == "unknown":
+            return "im out"
+        low = clean.lower()
+        if low in ("lodge", "my lodge", "hostel"):
+            return "im in my lodge"
+        if low.startswith(("my ", "the ")):
+            return f"im in {low}"
+        return f"im in {low}"
+
+    @classmethod
+    def get_lodge_coords(cls, db=None):
+        """Returns saved Lodge GPS coordinates dict {'lat': float, 'lon': float} if configured."""
+        try:
+            target_db = db
+            if target_db is None:
+                from database import UdoDB
+                target_db = UdoDB()
+            raw = target_db.get_state("lodge_gps_coords")
+            if raw:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict) and parsed.get("lat") is not None and parsed.get("lon") is not None:
+                    return {"lat": float(parsed["lat"]), "lon": float(parsed["lon"])}
+        except Exception:
+            pass
+        return None
+
+    @classmethod
+    def set_lodge_coords(cls, lat, lon, db=None) -> dict:
+        """Saves your Lodge GPS spot so future GPS checks automatically resolve to 'my lodge'."""
+        lat_f = round(float(lat), 6)
+        lon_f = round(float(lon), 6)
+        try:
+            target_db = db
+            if target_db is None:
+                from database import UdoDB
+                target_db = UdoDB()
+            target_db.set_state("lodge_gps_coords", json.dumps({"lat": lat_f, "lon": lon_f}))
+        except Exception:
+            pass
+        return cls.set_live_location(label="my lodge", lat=lat_f, lon=lon_f, source="gps", db=db)
+
+    @classmethod
+    def reverse_geocode_coords(cls, lat, lon, db=None) -> str:
+        """Resolves GPS coordinates into ONE short, casual local place name (e.g. 'Hilltop', 'my lodge', 'Nsukka Market')."""
         try:
             lat_f = float(lat)
             lon_f = float(lon)
         except Exception:
             return ""
-        fallback = f"{lat_f:.4f}, {lon_f:.4f}"
+
+        # If within 160m of the user's saved Lodge spot, always return 'my lodge'
+        lodge = cls.get_lodge_coords(db=db)
+        if lodge and cls._haversine_meters(lat_f, lon_f, lodge["lat"], lodge["lon"]) <= 160.0:
+            return "my lodge"
+
         try:
             import requests
             r = requests.get(
@@ -309,44 +389,44 @@ class Config:
                 timeout=6.0,
             )
             if not r.ok:
-                return fallback
+                return ""
             data = r.json() if r.content else {}
             addr = data.get("address") or {}
-            parts = []
+            # Prefer a single recognizable neighborhood / landmark / market / campus name
             for key in (
+                "neighbourhood",
+                "quarter",
+                "suburb",
                 "amenity",
-                "building",
+                "commercial",
+                "retail",
                 "university",
                 "college",
-                "neighbourhood",
-                "suburb",
-                "quarter",
+                "hamlet",
                 "village",
+                "road",
                 "town",
                 "city",
-                "county",
-                "state",
             ):
-                val = str(addr.get(key) or "").strip()
-                if val and val.lower() not in [p.lower() for p in parts]:
-                    parts.append(val)
-                if len(parts) >= 3:
-                    break
-            if parts:
-                return ", ".join(parts)
+                val = cls.normalize_simple_location(str(addr.get(key) or ""))
+                if val:
+                    # Shorten University of Nigeria, Nsukka -> UNN / school naturally
+                    if "university of nigeria" in val.lower():
+                        return "school"
+                    return val
             display = str(data.get("display_name") or "").strip()
             if display:
-                short_parts = [p.strip() for p in display.split(",") if p.strip()][:3]
-                if short_parts:
-                    return ", ".join(short_parts)
+                first_part = cls.normalize_simple_location(display.split(",")[0])
+                if first_part:
+                    return first_part
         except Exception:
             pass
-        return fallback
+        return ""
 
     @classmethod
     def set_live_location(cls, label: str = "", lat=None, lon=None, source: str = "manual", db=None) -> dict:
-        """Updates Udo's real live location in memory and SQLite (supports GPS coords and manual place names)."""
-        clean_label = str(label or "").strip()
+        """Updates Udo's real location in memory and SQLite as a simple human place name (no map pins/coordinates in replies)."""
+        clean_label = cls.normalize_simple_location(label)
         lat_val = None
         lon_val = None
         if lat is not None and lon is not None:
@@ -358,10 +438,12 @@ class Config:
                 lon_val = None
 
         if not clean_label and lat_val is not None and lon_val is not None:
-            clean_label = cls.reverse_geocode_coords(lat_val, lon_val)
+            clean_label = cls.reverse_geocode_coords(lat_val, lon_val, db=db)
 
         if not clean_label:
-            clean_label = "Unknown"
+            # Never overwrite a valid location with raw coordinates if reverse geocode failed
+            existing = str(cls.CURRENT_LOCATION or "").strip()
+            clean_label = existing if (existing and existing.lower() != "unknown") else "Unknown"
 
         now_ts = int(time.time())
         meta = {
@@ -388,7 +470,7 @@ class Config:
 
     @classmethod
     def get_live_location(cls, db=None) -> dict:
-        """Returns the current real location and metadata."""
+        """Returns the current simple location, preview reply, and metadata."""
         loc = str(cls.CURRENT_LOCATION or "Unknown").strip() or "Unknown"
         meta = dict(cls.CURRENT_LOCATION_META or {})
         if db is not None and (not meta or loc == "Unknown"):
@@ -408,8 +490,8 @@ class Config:
         return {
             "location": loc,
             "configured": bool(loc and loc.lower() != "unknown"),
-            "lat": meta.get("lat"),
-            "lon": meta.get("lon"),
+            "reply_preview": cls.format_location_reply_preview(loc),
+            "lodge_saved": bool(cls.get_lodge_coords(db=db)),
             "source": meta.get("source") or ("manual" if loc.lower() != "unknown" else "unset"),
             "updated_at": meta.get("updated_at") or 0,
         }
@@ -455,7 +537,8 @@ class Config:
     ENABLE_AUDIO_ANALYSIS_GROUP = False
 
     # --- PATHS ---
-    LOGS_DIR = "chat_logs"
+    DATA_DIR = os.path.abspath(os.getenv("UDO_DATA_DIR")) if os.getenv("UDO_DATA_DIR") else ""
+    LOGS_DIR = os.path.join(DATA_DIR, "chat_logs") if DATA_DIR else "chat_logs"
     MEMORY_FILE = "udo_memory.xlsx"
     CONTACT_LIST_FILE = "contact_list.xlsx"
     CLASS_LIST_FILE = CONTACT_LIST_FILE  # Backwards compatibility alias

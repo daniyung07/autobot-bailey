@@ -193,9 +193,18 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
 
     is_laughter = (msg_lower in Config.LAUGHTER_KEYWORDS) or bool(re.match(r'^[😂🤣😭skull💀]+$', msg_lower))
 
-    # Visit/Lodge Requests
+    # Visit/Lodge Requests & Simple Location Questions
+    location_question_phrases = [
+        "where are you", "where r u", "where you dey", "where u dey",
+        "where you at", "where u at", "wey you", "you dey lodge",
+        "u dey lodge", "you dey school", "u dey school", "you dey campus",
+        "you dey around", "u dey around", "are you in lodge", "are you at lodge",
+        "are you in school", "are you home",
+    ]
+    is_location_question = any(x in msg_lower for x in location_question_phrases)
     visit_keywords = Config.VISIT_KEYWORDS
-    is_visit_request = any(x in msg_lower for x in visit_keywords)
+    actual_visit_action = any(x in msg_lower for x in ["come", "visit", "meet", "go out", "outside", "show up", "pull up"])
+    is_visit_request = any(x in msg_lower for x in visit_keywords) and (not is_location_question or actual_visit_action)
 
     # Check for Playful Roasts/Insults
     roast_keywords = Config.ROAST_KEYWORDS
@@ -257,54 +266,38 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
     # --- 3. FACTS INJECTION ---
     game_facts_str = "\n".join([f"- {fact}" for fact in Config.GAME_KNOWLEDGE])
 
-    # --- REAL LIVE LOCATION LOGIC ---
+    # --- SIMPLE REAL LOCATION LOGIC ---
     raw_loc = str(getattr(Config, "CURRENT_LOCATION", "") or "").strip()
-    loc_meta = getattr(Config, "CURRENT_LOCATION_META", {}) or {}
     loc_lower = raw_loc.lower()
-    loc_updated_at = int(loc_meta.get("updated_at") or 0)
-    loc_source = str(loc_meta.get("source") or "").strip()
-    loc_freshness = ""
-    if loc_updated_at > 0:
-        age_mins = max(0, int((time.time() - loc_updated_at) // 60))
-        if age_mins < 2:
-            loc_freshness = " (updated just now)"
-        elif age_mins < 60:
-            loc_freshness = f" (updated {age_mins}m ago)"
-        elif age_mins < 1440:
-            loc_freshness = f" (updated {age_mins // 60}h ago)"
-        else:
-            loc_freshness = f" (updated {age_mins // 1440}d ago)"
-    if loc_source in ("gps", "whatsapp_pin"):
-        loc_freshness = f" [Live GPS]{loc_freshness}"
+    has_real_location = bool(raw_loc and loc_lower != "unknown")
+    simple_loc = raw_loc.split(",")[0].strip() if has_real_location else ""
+    simple_loc_lower = simple_loc.lower()
 
-    if raw_loc and loc_lower != "unknown":
-        short_loc = ", ".join([p.strip() for p in raw_loc.split(",") if p.strip()][:2]) or raw_loc
-        if loc_lower in ("lodge", "hostel"):
+    if has_real_location:
+        if simple_loc_lower in ("lodge", "my lodge", "hostel"):
+            sample_reply = "im in my lodge"
             location_instruction = (
-                f"Your REAL current location is Lodge/Hostel{loc_freshness}. "
-                "If asked 'you dey lodge?' reply simply 'yes' or 'i dey lodge'. "
-                "If asked 'where are you?' reply 'i dey lodge'."
+                "Your current location is your lodge. "
+                "When asked where you are ('where are you?', 'where you dey?', 'you dey lodge?'), "
+                "give a SHORT, SIMPLE text reply like 'im in my lodge' or 'i dey lodge' (or 'yeah im in my lodge'). "
+                "NEVER send map links, pins, GPS coordinates, or full street addresses."
             )
-        elif loc_lower in ("school", "class", "department"):
-            location_instruction = (
-                f"Your REAL current location is {raw_loc}{loc_freshness}. "
-                f"If asked 'you dey lodge?' reply 'no i dey {loc_lower}'. "
-                f"If asked 'where are you?' reply 'i dey {loc_lower}'."
-            )
+            location_status_display = "my lodge"
         else:
+            sample_reply = f"im in {simple_loc_lower}"
             location_instruction = (
-                f"Your REAL live location right now is '{raw_loc}'{loc_freshness}. "
-                f"Whenever someone asks where you are ('where you dey?', 'where are you?', 'you dey lodge?', 'you dey school?', 'you dey around?'), "
-                f"answer truthfully using your real location '{short_loc}' in your casual lowercase tone "
-                f"(e.g. 'i dey {short_loc.lower()}' or 'no i dey {short_loc.lower()}'). "
-                f"NEVER say 'Unknown' and NEVER make up a fake location like 'school' or 'lodge' unless it matches '{raw_loc}'."
+                f"Your current location is {simple_loc}. "
+                f"When asked where you are ('where are you?', 'where you dey?', 'you dey lodge?', 'you dey school?'), "
+                f"give a SHORT, SIMPLE text reply using ONLY '{simple_loc_lower}' — e.g. 'im in {simple_loc_lower}', 'i dey {simple_loc_lower}', or 'no im in {simple_loc_lower}'. "
+                "Keep it super short (3 to 6 words). NEVER share map links, pins, coordinates, full street addresses, state/country names, or mention GPS."
             )
-        location_status_display = f"{raw_loc}{loc_freshness}"
+            location_status_display = simple_loc
     else:
+        sample_reply = "im out"
         location_instruction = (
-            "Your live location has not been set yet. If asked 'Where are you?', reply casually like 'i dey movement' without inventing a fake place."
+            "Your current location has not been set yet. If asked where you are, give a short casual reply like 'im out' or 'i dey around' without inventing a specific place."
         )
-        location_status_display = "Not set (Unknown)"
+        location_status_display = "Not set"
 
     # --- 4. SELECT PERSONALITY ---
     forbidden_phrase = ""
@@ -409,8 +402,12 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
             "- **Context:** You are talking to Royalty, a female friend.\n"
             "- **Tone:** Calm, chill, casual, clean.\n"
             "- **STRICT LANGUAGE:** 100% Casual English ONLY. Absolutely ZERO Pidgin words under ANY circumstance. NEVER use 'na', 'dey', 'wetin', 'omo', 'abi', 'sha', 'sef', 'abeg', 'no vex', 'na me', etc.\n"
-            "- **CRITICAL:** Do NOT guess user's personal presence, whereabouts, or class attendance. If she is asking about attendance or plans, do NOT claim you were there or give fake commitments.\n"
-            "- **Rule:** Do NOT ask overly caring questions like 'are you going to bed'. Just match her energy. If she gives a one-word reply like 'okay', either drop the conversation (output `[IGNORE]`) or reply with a simple 'yeah'."
+            + (
+                f"- **LOCATION:** If she asks where you are, reply simply in clean English: '{sample_reply}'. Do NOT guess past class attendance or make fake commitments.\n"
+                if has_real_location
+                else "- **CRITICAL:** Do NOT guess user's personal presence, whereabouts, or class attendance. If she is asking about attendance or plans, do NOT claim you were there or give fake commitments.\n"
+            )
+            + "- **Rule:** Do NOT ask overly caring questions like 'are you going to bed'. Just match her energy. If she gives a one-word reply like 'okay', either drop the conversation (output `[IGNORE]`) or reply with a simple 'yeah'."
         )
 
     elif is_homework:
@@ -425,11 +422,20 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
             "  2. **IF PROBLEM SOLVING:** Show all formulas, substitutions, and final answers clearly step-by-step.\n"
         )
 
-    # PERSONAL INTERROGATION MODE
-    elif any(x in msg_lower for x in ["where is my", "where are you", "my money", "where you dey", "send my money"]):
+    # SIMPLE LOCATION REPLY MODE
+    elif is_location_question:
+        personality_block = (
+            "📍 **MODE: SIMPLE LOCATION REPLY**\n"
+            f"- **Current Place:** {location_status_display}\n"
+            f"- **Action:** Reply with a SHORT, SIMPLE text message stating where you are, like '{sample_reply}' (or in Pidgin if they used Pidgin, e.g. 'i dey {simple_loc_lower or 'around'}').\n"
+            "- **CRITICAL RULE:** Keep it to 3 to 6 words. NEVER output `[SILENT_ALARM]`. NEVER share map links, pins, GPS coordinates, street addresses, or mention GPS."
+        )
+
+    # PERSONAL INTERROGATION MODE (Money / Missing Items)
+    elif any(x in msg_lower for x in ["where is my", "my money", "send my money"]):
         personality_block = (
             "🚨 **MODE: SILENT INTERROGATION ALARM**\n"
-            "- **Context:** The user is asking a highly personal question or accusation (e.g., 'where is my money?', 'where are you?', 'where is my sim card?').\n"
+            "- **Context:** The user is asking a highly personal question or accusation about money or missing items (e.g., 'where is my money?', 'where is my sim card?').\n"
             "- **Action:** You have NO IDEA how to answer this, and guessing will expose you as a bot. You MUST NOT reply at all.\n"
             "- **CRITICAL RULE:** Your ENTIRE output MUST be exactly `[SILENT_ALARM]`. Do not write anything else. This will alert the admin and mark the chat as unread."
         )

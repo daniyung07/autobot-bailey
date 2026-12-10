@@ -661,26 +661,34 @@
       <section class="card">
         <div class="card-head">
           <div>
-            <h2>Live Real Location</h2>
-            <p class="sub">Used automatically when someone asks where you are. Sync phone GPS or share a WhatsApp Location Pin in <strong>Message Yourself</strong>.</p>
+            <h2>Where Are You? (Simple Reply)</h2>
+            <p class="sub">When someone asks where you are, Udo sends a simple text reply like <strong>&ldquo;im in hilltop&rdquo;</strong>, <strong>&ldquo;im in my lodge&rdquo;</strong>, or <strong>&ldquo;im in nsukka market&rdquo;</strong> &mdash; never shares map pins or coordinates.</p>
           </div>
           <span id="loc-source-badge" class="badge">NOT SET</span>
         </div>
         <div class="pair-box" style="margin-top:0.85rem;">
           <div class="card-head" style="align-items:center;">
             <div>
-              <div class="kpi-label">Current Real Location</div>
-              <div class="kpi-val" id="loc-current-val" style="font-size:1.02rem;font-family:inherit;">Not set yet</div>
-              <div class="sub" id="loc-updated-meta">Tap Use My Live GPS or share a WhatsApp Location Pin.</div>
+              <div class="kpi-label">Udo Will Reply</div>
+              <div class="kpi-val" id="loc-current-val" style="font-size:1.05rem;font-family:inherit;">Not set yet</div>
+              <div class="sub" id="loc-updated-meta">Tap a place below, type where you are, or auto-detect your area name.</div>
             </div>
             <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
-              <button type="button" id="btn-sync-gps" class="btn btn-primary" onclick="syncLiveGps()">Use My Live GPS</button>
-              <button type="button" id="btn-auto-gps" class="btn" onclick="toggleAutoGps()">Auto-Sync GPS: Off</button>
+              <button type="button" id="btn-sync-gps" class="btn btn-primary btn-sm" onclick="syncLiveGps()">Detect Area (GPS)</button>
+              <button type="button" id="btn-save-lodge" class="btn btn-sm" onclick="saveCurrentSpotAsLodge()">Save Here as My Lodge</button>
+              <button type="button" id="btn-auto-gps" class="btn btn-sm" onclick="toggleAutoGps()">Auto-Update: Off</button>
             </div>
           </div>
+          <div style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-top:0.15rem;">
+            <button type="button" class="btn btn-sm" onclick="setQuickLocation('my lodge')">My Lodge</button>
+            <button type="button" class="btn btn-sm" onclick="setQuickLocation('Hilltop')">Hilltop</button>
+            <button type="button" class="btn btn-sm" onclick="setQuickLocation('Nsukka market')">Nsukka Market</button>
+            <button type="button" class="btn btn-sm" onclick="setQuickLocation('school')">School</button>
+            <button type="button" class="btn btn-sm" onclick="setQuickLocation('Odim')">Odim</button>
+          </div>
           <div class="input-row">
-            <input type="text" id="loc-manual-input" placeholder="Or type real place (e.g. Odim Gate, Nsukka)" aria-label="Manual location" />
-            <button type="button" id="btn-save-loc" class="btn btn-blue" onclick="saveManualLocation()">Save Location</button>
+            <input type="text" id="loc-manual-input" placeholder="Type any place (e.g. hilltop, my lodge, nsukka market)" aria-label="Manual location" />
+            <button type="button" id="btn-save-loc" class="btn btn-blue" onclick="saveManualLocation()">Set Place</button>
           </div>
           <div id="loc-status" class="notice ok"></div>
           <div id="loc-error" class="notice err"></div>
@@ -710,9 +718,9 @@
             <button type="button" class="btn" onclick="copyText('udo wake up')">Copy</button>
           </div>
           <div class="cmd-row">
-            <code>udo i dey &lt;location&gt;</code>
-            <span class="sub" style="flex:1 1 200px;">Set any real location in SQLite memory (or share a WhatsApp Location / Live Location pin to Message Yourself).</span>
-            <button type="button" class="btn" onclick="copyText('udo i dey hostel')">Copy</button>
+            <code>udo i dey &lt;place&gt;</code>
+            <span class="sub" style="flex:1 1 200px;">Set a simple place (e.g. <code>udo i dey hilltop</code>, <code>udo i dey lodge</code>, <code>udo i dey nsukka market</code>).</span>
+            <button type="button" class="btn" onclick="copyText('udo i dey hilltop')">Copy</button>
           </div>
         </div>
       </section>
@@ -779,7 +787,7 @@
         </div>
 
         <p class="sub" style="margin-top:0.85rem;">
-          Full keys are masked after saving so they are never exposed back to the browser. On Railway without a persistent volume, dashboard-saved keys stay live until a full container redeploy (add <code>GEMINI_API_KEYS</code> in Railway Variables to also persist across redeploys).
+          Full keys are masked after saving so they are never exposed back to the browser. Saved keys, your WhatsApp login, location, and chat memory are stored on the persistent Railway volume so they survive future redeploys automatically.
         </p>
       </section>
     </div>
@@ -1326,10 +1334,10 @@
 
     function formatLocSource(src) {
       const s = String(src || '').toLowerCase();
-      if (s === 'gps') return { text: 'LIVE GPS', cls: 'ok' };
-      if (s === 'whatsapp_pin') return { text: 'WHATSAPP PIN', cls: 'ok' };
-      if (s === 'whatsapp_cmd') return { text: 'WHATSAPP CMD', cls: 'ok' };
-      if (s === 'manual') return { text: 'MANUAL', cls: 'ok' };
+      if (s === 'gps') return { text: 'GPS AREA', cls: 'ok' };
+      if (s === 'whatsapp_pin') return { text: 'GPS AREA', cls: 'ok' };
+      if (s === 'whatsapp_cmd') return { text: 'WHATSAPP', cls: 'ok' };
+      if (s === 'manual') return { text: 'SET', cls: 'ok' };
       return { text: 'NOT SET', cls: '' };
     }
 
@@ -1337,24 +1345,27 @@
       const valEl = document.getElementById('loc-current-val');
       const metaEl = document.getElementById('loc-updated-meta');
       const badgeEl = document.getElementById('loc-source-badge');
+      const lodgeBtn = document.getElementById('btn-save-lodge');
       if (!valEl || !metaEl || !badgeEl) return;
 
       const label = String(loc?.location || '').trim();
       const isKnown = Boolean(label) && label.toLowerCase() !== 'unknown';
-      valEl.textContent = isKnown ? label : 'Not set yet';
+      const preview = loc?.reply_preview || (isKnown ? `im in ${label.toLowerCase()}` : 'im out');
+      valEl.textContent = isKnown ? `"${preview}"` : 'Not set yet';
 
       const srcInfo = isKnown ? formatLocSource(loc?.source) : { text: 'NOT SET', cls: '' };
       badgeEl.textContent = srcInfo.text;
       badgeEl.className = 'badge' + (srcInfo.cls ? ' ' + srcInfo.cls : '');
 
+      if (lodgeBtn && loc?.lodge_saved) {
+        lodgeBtn.textContent = 'Update My Lodge Spot';
+      }
+
       if (isKnown) {
         const age = formatAgeText(loc?.updated_at);
-        const coords = (loc?.lat != null && loc?.lon != null)
-          ? ` (${Number(loc.lat).toFixed(4)}, ${Number(loc.lon).toFixed(4)})`
-          : '';
-        metaEl.textContent = `Updated ${age || 'recently'}${coords} — Udo replies using this real location.`;
+        metaEl.textContent = `Place: ${label} · Updated ${age || 'recently'} (simple text reply only — no map pins).`;
       } else {
-        metaEl.textContent = 'Tap Use My Live GPS or share a WhatsApp Location Pin to Message Yourself.';
+        metaEl.textContent = 'Tap a place below, type where you are, or auto-detect your area name.';
       }
     }
 
@@ -1387,8 +1398,8 @@
         }
         renderLocation(d);
         if (!silent) {
-          showLocFeedback(d.message || `Location updated to ${d.location}.`, '');
-          showToast('Location updated');
+          showLocFeedback(d.message || `Updated! Udo will reply: "${d.reply_preview || d.location}"`, '');
+          showToast(d.reply_preview ? `Replies: "${d.reply_preview}"` : 'Location updated');
         }
         return true;
       } catch (e) {
@@ -1397,16 +1408,63 @@
       }
     }
 
+    async function setQuickLocation(place) {
+      if (locBusy) return;
+      locBusy = true;
+      showLocFeedback('', '');
+      try {
+        await sendLocationUpdate({ location: place, source: 'manual' }, false);
+      } finally {
+        locBusy = false;
+      }
+    }
+
+    function saveCurrentSpotAsLodge() {
+      if (locBusy) return;
+      if (!navigator.geolocation) {
+        setQuickLocation('my lodge');
+        return;
+      }
+      const btn = document.getElementById('btn-save-lodge');
+      const prevText = btn.textContent;
+      locBusy = true;
+      btn.disabled = true;
+      btn.textContent = 'Saving...';
+      showLocFeedback('', '');
+
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          try {
+            const { latitude, longitude } = pos.coords;
+            await sendLocationUpdate({ lat: latitude, lon: longitude, save_as_lodge: true, source: 'gps' }, false);
+          } finally {
+            locBusy = false;
+            btn.disabled = false;
+            btn.textContent = 'Update My Lodge Spot';
+          }
+        },
+        (err) => {
+          locBusy = false;
+          btn.disabled = false;
+          btn.textContent = prevText;
+          showLocFeedback('', err && err.code === 1
+            ? 'Allow location access in your browser to save your lodge GPS spot, or just tap "My Lodge" below.'
+            : 'Could not read GPS right now. You can just tap "My Lodge" below.');
+        },
+        { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }
+      );
+    }
+
     function syncLiveGps() {
       if (locBusy) return;
       if (!navigator.geolocation) {
-        showLocFeedback('', 'Your browser does not support GPS. Share a WhatsApp Location Pin to Message Yourself or enter your place manually below.');
+        showLocFeedback('', 'Your browser does not support GPS. Tap a quick place button or type your place below.');
         return;
       }
       const btn = document.getElementById('btn-sync-gps');
       locBusy = true;
       btn.disabled = true;
-      btn.textContent = 'Locating...';
+      btn.textContent = 'Detecting...';
       showLocFeedback('', '');
 
       navigator.geolocation.getCurrentPosition(
@@ -1420,18 +1478,18 @@
           } finally {
             locBusy = false;
             btn.disabled = false;
-            btn.textContent = 'Use My Live GPS';
+            btn.textContent = 'Detect Area (GPS)';
           }
         },
         (err) => {
           locBusy = false;
           btn.disabled = false;
-          btn.textContent = 'Use My Live GPS';
-          let reason = 'Could not read GPS location.';
+          btn.textContent = 'Detect Area (GPS)';
+          let reason = 'Could not detect area via GPS.';
           if (err && err.code === 1) {
-            reason = 'Location permission denied. Allow location access in your browser, or share a WhatsApp Location Pin to Message Yourself.';
+            reason = 'Location permission denied. Allow location access in your browser, or tap a place below.';
           } else if (err && err.code === 3) {
-            reason = 'GPS timed out. Try again outside or enter your location manually below.';
+            reason = 'GPS timed out. Tap a place below or type where you are.';
           }
           showLocFeedback('', reason);
         },
@@ -1443,8 +1501,8 @@
       const btn = document.getElementById('btn-auto-gps');
       if (!btn) return;
       const on = gpsWatchId !== null;
-      btn.textContent = on ? 'Auto-Sync GPS: On' : 'Auto-Sync GPS: Off';
-      btn.className = on ? 'btn btn-blue' : 'btn';
+      btn.textContent = on ? 'Auto-Update: On' : 'Auto-Update: Off';
+      btn.className = on ? 'btn btn-blue btn-sm' : 'btn btn-sm';
     }
 
     function toggleAutoGps() {
@@ -1453,11 +1511,11 @@
         gpsWatchId = null;
         localStorage.setItem('bailey_auto_gps', '0');
         updateAutoGpsButton();
-        showToast('Auto-Sync GPS turned off');
+        showToast('Auto-Update turned off');
         return;
       }
       if (!navigator.geolocation) {
-        showLocFeedback('', 'Your browser does not support live GPS watching. Use WhatsApp Location Pin in Message Yourself instead.');
+        showLocFeedback('', 'Your browser does not support GPS watching. Tap a quick place button instead.');
         return;
       }
       showLocFeedback('', '');
@@ -1483,14 +1541,14 @@
             updateAutoGpsButton();
           }
           showLocFeedback('', err && err.code === 1
-            ? 'Location permission denied for Auto-Sync GPS.'
-            : 'Auto-Sync GPS paused due to GPS signal error.');
+            ? 'Location permission denied for Auto-Update.'
+            : 'Auto-Update paused due to GPS signal error.');
         },
         { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
       );
       localStorage.setItem('bailey_auto_gps', '1');
       updateAutoGpsButton();
-      showToast('Auto-Sync GPS active while dashboard is open');
+      showToast('Auto-Update active while dashboard is open');
     }
 
     async function saveManualLocation() {
@@ -1499,7 +1557,7 @@
       const btn = document.getElementById('btn-save-loc');
       const val = (input.value || '').trim();
       if (!val) {
-        showLocFeedback('', 'Type your current real location first (e.g. Odim Gate, Nsukka).');
+        showLocFeedback('', 'Type where you are first (e.g. hilltop, my lodge, nsukka market).');
         input.focus();
         return;
       }
@@ -1513,7 +1571,7 @@
       } finally {
         locBusy = false;
         btn.disabled = false;
-        btn.textContent = 'Save Location';
+        btn.textContent = 'Set Place';
       }
     }
 
