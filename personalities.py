@@ -119,6 +119,53 @@ def _build_personality_from_profile(profile: dict) -> str:
     return "\n".join(lines)
 
 
+# --- EXACT LOCATION / PIN / SUB-LOCATION REQUEST DETECTION ---
+_EXACT_LOCATION_STRONG_PHRASES = (
+    "send location", "send ur location", "send your location", "send me location", "send me your location",
+    "drop location", "drop ur location", "drop your location",
+    "share location", "share ur location", "share your location", "live location",
+    "drop pin", "send pin", "drop a pin", "send a pin", "location pin", "your pin", "ur pin", "send map",
+    "where exactly", "exact location", "exact spot",
+    "which building", "what building", "which dept", "which department", "which faculty",
+    "which class", "which classroom", "which hall", "which room", "which floor", "which lecture",
+    "which junction", "which street", "which road", "which area", "which bustop", "which bus stop",
+    "send address", "your address", "ur address", "house address", "lodge address",
+    "describe the place", "give me direction", "how do i get there", "how i go take reach",
+)
+_EXACT_LOCATION_CONTEXT_PHRASES = (
+    "which side", "what side", "which part", "near where", "close to where", "by where", "around where",
+)
+_SPORTS_SIDE_TERMS = (
+    "team", "club", "match", "arsenal", "chelsea", "madrid", "barca", "city",
+    "united", "liverpool", "efootball", "pes", "fc", "league", "bet",
+)
+
+
+def is_exact_location_request(message_text: str) -> bool:
+    """Detects when someone presses for a live pin, exact street/landmark, building, or classroom."""
+    low = str(message_text or "").lower().strip()
+    if not low:
+        return False
+    if any(p in low for p in _EXACT_LOCATION_STRONG_PHRASES):
+        return True
+    if any(p in low for p in _EXACT_LOCATION_CONTEXT_PHRASES):
+        if not any(t in low for t in _SPORTS_SIDE_TERMS):
+            return True
+    return False
+
+
+def is_unknown_sender(chat_name: str) -> bool:
+    """True when the chat name looks like an unsaved phone number / raw JID rather than a saved contact."""
+    name = str(chat_name or "").strip()
+    if not name:
+        return True
+    if "@s.whatsapp.net" in name.lower() or "@lid" in name.lower():
+        return True
+    if re.fullmatch(r"[\+\d\s\-()]{7,20}", name):
+        return True
+    return False
+
+
 # Config is passed as an argument from brain.py
 
 def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood_instruction="", group_engaged=False, full_detail_mode=False):
@@ -193,7 +240,7 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
 
     is_laughter = (msg_lower in Config.LAUGHTER_KEYWORDS) or bool(re.match(r'^[😂🤣😭skull💀]+$', msg_lower))
 
-    # Visit/Lodge Requests & Simple Location Questions
+    # Visit/Lodge Requests & Location Questions
     location_question_phrases = [
         "where are you", "where r u", "where you dey", "where u dey",
         "where you at", "where u at", "wey you", "you dey lodge",
@@ -202,9 +249,11 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
         "are you in school", "are you home",
     ]
     is_location_question = any(x in msg_lower for x in location_question_phrases)
+    is_exact_loc_req = is_exact_location_request(message_text)
+    is_unknown_contact = is_unknown_sender(chat_name)
     visit_keywords = Config.VISIT_KEYWORDS
     actual_visit_action = any(x in msg_lower for x in ["come", "visit", "meet", "go out", "outside", "show up", "pull up"])
-    is_visit_request = any(x in msg_lower for x in visit_keywords) and (not is_location_question or actual_visit_action)
+    is_visit_request = any(x in msg_lower for x in visit_keywords) and (not (is_location_question or is_exact_loc_req) or actual_visit_action)
 
     # Check for Playful Roasts/Insults
     roast_keywords = Config.ROAST_KEYWORDS
@@ -253,7 +302,7 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
             is_gaming_context or is_match_request or is_general_request or
             is_homework or is_achievement or has_code or is_image_only or
             is_question or is_laughter or is_elder or is_talking_to_crush or is_greeting or
-            is_roast or is_time_correction or is_visit_request or
+            is_roast or is_time_correction or is_visit_request or is_location_question or is_exact_loc_req or
             is_talking_about_crush or is_delay_complaint or is_conflict or is_praise or is_missed_call or is_bot_accusation
     )
 
@@ -266,12 +315,21 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
     # --- 3. FACTS INJECTION ---
     game_facts_str = "\n".join([f"- {fact}" for fact in Config.GAME_KNOWLEDGE])
 
-    # --- SIMPLE REAL LOCATION LOGIC ---
+    # --- SIMPLE & STREET-SMART REAL LOCATION LOGIC ---
     raw_loc = str(getattr(Config, "CURRENT_LOCATION", "") or "").strip()
     loc_lower = raw_loc.lower()
     has_real_location = bool(raw_loc and loc_lower != "unknown")
     simple_loc = raw_loc.split(",")[0].strip() if has_real_location else ""
     simple_loc_lower = simple_loc.lower()
+
+    street_smart_loc_rules = (
+        "CRITICAL LOCATION REALISM: You ONLY know that general spot — you do NOT know exact streets, junctions, nearby shops, market squares, floors, or classrooms unless literally written in your current location name. "
+        "STRICTLY NEVER invent or guess landmarks, street directions, junctions, or classrooms! "
+        "If someone pushes for an exact side/building/classroom ('which side?', 'which class?', 'where exactly?') or says 'send location' / 'drop pin': "
+        "NEVER sound like a robot or say 'i no dey share location online', 'privacy policy', 'for privacy/security reasons', or mention GPS. "
+        "Act like a real, street-smart Nigerian student: ask WHY they need it first ('why you need my location', 'why, you dey come', 'wetin happen, you wan link up', or 'who be this first' for unknown numbers). "
+        "If they already explained a legit reason (e.g. trying to meet you or find your class), stall casually ('hold on small i go hit you up', 'wait make i finish wetin i dey do i go message you') without dropping fake directions or coordinates."
+    )
 
     if has_real_location:
         if simple_loc_lower in ("lodge", "my lodge", "hostel"):
@@ -279,8 +337,8 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
             location_instruction = (
                 "Your current location is your lodge. "
                 "When asked where you are ('where are you?', 'where you dey?', 'you dey lodge?'), "
-                "give a SHORT, SIMPLE text reply like 'im in my lodge' or 'i dey lodge' (or 'yeah im in my lodge'). "
-                "NEVER send map links, pins, GPS coordinates, or full street addresses."
+                "give a SHORT, SIMPLE text reply like 'im in my lodge' or 'i dey lodge'. "
+                + street_smart_loc_rules
             )
             location_status_display = "my lodge"
         else:
@@ -288,14 +346,15 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
             location_instruction = (
                 f"Your current location is {simple_loc}. "
                 f"When asked where you are ('where are you?', 'where you dey?', 'you dey lodge?', 'you dey school?'), "
-                f"give a SHORT, SIMPLE text reply using ONLY '{simple_loc_lower}' — e.g. 'im in {simple_loc_lower}', 'i dey {simple_loc_lower}', or 'no im in {simple_loc_lower}'. "
-                "Keep it super short (3 to 6 words). NEVER share map links, pins, coordinates, full street addresses, state/country names, or mention GPS."
+                f"give a SHORT, SIMPLE text reply using ONLY '{simple_loc_lower}' — e.g. 'im in {simple_loc_lower}' or 'i dey {simple_loc_lower}'. "
+                + street_smart_loc_rules
             )
             location_status_display = simple_loc
     else:
         sample_reply = "im out"
         location_instruction = (
-            "Your current location has not been set yet. If asked where you are, give a short casual reply like 'im out' or 'i dey around' without inventing a specific place."
+            "Your current location has not been set yet. If asked where you are, give a short casual reply like 'im out' or 'i dey around' without inventing a specific place. "
+            + street_smart_loc_rules
         )
         location_status_display = "Not set"
 
@@ -403,7 +462,7 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
             "- **Tone:** Calm, chill, casual, clean.\n"
             "- **STRICT LANGUAGE:** 100% Casual English ONLY. Absolutely ZERO Pidgin words under ANY circumstance. NEVER use 'na', 'dey', 'wetin', 'omo', 'abi', 'sha', 'sef', 'abeg', 'no vex', 'na me', etc.\n"
             + (
-                f"- **LOCATION:** If she asks where you are, reply simply in clean English: '{sample_reply}'. Do NOT guess past class attendance or make fake commitments.\n"
+                f"- **LOCATION:** If she asks where you are, reply simply in clean English: '{sample_reply}'. If she asks which exact side/class/pin, NEVER invent fake landmarks or say 'privacy policy' — just ask casually 'why, are you around' or 'hold on ill text you in a bit'. Do NOT guess past class attendance or make fake commitments.\n"
                 if has_real_location
                 else "- **CRITICAL:** Do NOT guess user's personal presence, whereabouts, or class attendance. If she is asking about attendance or plans, do NOT claim you were there or give fake commitments.\n"
             )
@@ -422,13 +481,33 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
             "  2. **IF PROBLEM SOLVING:** Show all formulas, substitutions, and final answers clearly step-by-step.\n"
         )
 
+    # STREET-SMART EXACT LOCATION / PIN REQUEST MODE
+    elif is_exact_loc_req:
+        trust_note = (
+            "UNSAVED / UNKNOWN NUMBER — BE EXTRA GUARDED! Ask 'who be this first' or 'who dey ask' or 'why you need my location'. Never give any extra detail."
+            if is_unknown_contact
+            else "Saved contact — stay chill, natural, and street-smart."
+        )
+        personality_block = (
+            "🛡️ **MODE: STREET-SMART LOCATION CHECK (NO FAKE LANDMARKS, NO BOT EXCUSES)**\n"
+            f"- **Only Known Area:** {location_status_display}\n"
+            f"- **Sender Status:** {trust_note}\n"
+            "- **THE REALITY:** You ONLY know the general area above. You do NOT know the exact street, junction, market square, building, or classroom.\n"
+            "- **ZERO HALLUCINATION (CRITICAL):** NEVER invent nearby landmarks, street names, junctions, buildings, or directions!\n"
+            "- **ZERO ROBOT SPEAK (CRITICAL):** NEVER say 'i no dey share location online', 'privacy policy', 'for privacy/security reasons', 'i cannot share', or mention GPS. That exposes you as a bot immediately!\n"
+            "- **WHAT TO ACTUALLY SAY (100% HUMAN):**\n"
+            "  1. If they haven't explained WHY they need your exact spot or pin (e.g. 'which side for orba', 'send location', 'drop pin'): ask them back casually like a real Nigerian student — e.g. 'why you need my location', 'why, you dey come', 'wetin happen, you wan link up', 'drop location for wetin' (or 'who be this first' for unknown numbers).\n"
+            "  2. If the chat history shows they ALREADY gave a legit reason (e.g. they're coming to meet you or find your classroom): buy time casually like a real human ('hold on small i go hit you up', 'wait small i dey come out', 'give me a min i go message you') without making up fake directions or dropping coordinates.\n"
+            "- **Length:** Short, casual, lowercase (3 to 8 words). NEVER output `[SILENT_ALARM]`."
+        )
+
     # SIMPLE LOCATION REPLY MODE
     elif is_location_question:
         personality_block = (
             "📍 **MODE: SIMPLE LOCATION REPLY**\n"
             f"- **Current Place:** {location_status_display}\n"
-            f"- **Action:** Reply with a SHORT, SIMPLE text message stating where you are, like '{sample_reply}' (or in Pidgin if they used Pidgin, e.g. 'i dey {simple_loc_lower or 'around'}').\n"
-            "- **CRITICAL RULE:** Keep it to 3 to 6 words. NEVER output `[SILENT_ALARM]`. NEVER share map links, pins, GPS coordinates, street addresses, or mention GPS."
+            f"- **Action:** Reply with a SHORT, SIMPLE text message stating ONLY this general place, like '{sample_reply}' (or in Pidgin if they used Pidgin, e.g. 'i dey {simple_loc_lower or 'around'}').\n"
+            "- **CRITICAL RULE:** Keep it to 3 to 6 words. NEVER invent landmarks, junctions, streets, or classrooms. NEVER output `[SILENT_ALARM]`. NEVER say 'privacy policy' or mention GPS."
         )
 
     # PERSONAL INTERROGATION MODE (Money / Missing Items)
@@ -693,7 +772,8 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
         "    - Check the conversation history. If there are multiple past messages or if their reference is ambiguous, ask naturally in character which one they are referring to.\n"
         "    - Examples: 'Which one specifically?', 'Which message be that?', 'The one about what?', 'Which one you mean?'\n"
         "    - Keep it natural, sharp, and concise (under 6 words). Never sound robotic.\n"
-        "28. **NEVER BLUFF UNSEEN VIDEOS OR LINKS (CRITICAL):** If someone sends a video or link and you do NOT have an attached video stream, verified title/preview, or cached memory of what is inside it, NEVER pretend you watched or read it (no 'e sweet oo 😂', no 'haha mad', no 'i no fit remember'). Honestly say you couldn't open it and ask what's inside."
+        "28. **NEVER BLUFF UNSEEN VIDEOS OR LINKS (CRITICAL):** If someone sends a video or link and you do NOT have an attached video stream, verified title/preview, or cached memory of what is inside it, NEVER pretend you watched or read it (no 'e sweet oo 😂', no 'haha mad', no 'i no fit remember'). Honestly say you couldn't open it and ask what's inside.\n"
+        "29. **ZERO ROBOT / CORPORATE EXCUSES (CRITICAL):** NEVER use corporate, legal, or AI-safety phrasing like 'privacy policy', 'terms', 'i no dey share location online', 'for security reasons', 'for privacy reasons', or 'i cannot share that'. If you don't want to share something or don't know an exact spot/classroom, react like a real Nigerian student ('why you need my location', 'who be this', 'tell me wetin happen first', 'hold on small i go hit you up')."
         f"{owner_custom_block}"
     )
     return prompt

@@ -431,21 +431,30 @@ class Config:
         if lodge and cls._haversine_meters(lat_f, lon_f, lodge["lat"], lodge["lon"]) <= 160.0:
             return "my lodge"
 
-        # 2. Check user's own custom saved GPS spots (e.g., My Lodge, School, Orba, Hilltop, Dept)
-        if target_db is not None and user_id is not None:
-            best_place = None
-            best_dist = float("inf")
-            for p in target_db.list_user_places(int(user_id)):
+        # 2. Check user's own custom saved GPS spots (e.g., My Lodge, Mechatronics building, School, Orba, Hilltop)
+        if target_db is not None:
+            lookup_uid = user_id
+            if lookup_uid is None:
                 try:
-                    d = cls._haversine_meters(lat_f, lon_f, float(p["lat"]), float(p["lon"]))
-                    rad = max(80.0, float(p.get("radius_m") or 220.0))
-                    if d <= rad and d < best_dist:
-                        best_dist = d
-                        best_place = cls.normalize_simple_location(p["name"])
+                    owner = target_db.get_owner_user()
+                    if owner:
+                        lookup_uid = int(owner["id"])
                 except Exception:
-                    continue
-            if best_place:
-                return best_place
+                    lookup_uid = None
+            if lookup_uid is not None:
+                best_place = None
+                best_dist = float("inf")
+                for p in target_db.list_user_places(int(lookup_uid)):
+                    try:
+                        d = cls._haversine_meters(lat_f, lon_f, float(p["lat"]), float(p["lon"]))
+                        rad = max(40.0, float(p.get("radius_m") or 180.0))
+                        if d <= rad and d < best_dist:
+                            best_dist = d
+                            best_place = cls.normalize_simple_location(p["name"])
+                    except Exception:
+                        continue
+                if best_place:
+                    return best_place
 
         # 3. Check verified Nsukka / UNN / Hilltop / Odim / Nsukka market / Orba zones
         best_zone = None

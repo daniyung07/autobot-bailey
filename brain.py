@@ -35,7 +35,6 @@ class AIBrain:
             "gemini-4-hydrogen",
             "gemini-3.8-flash",
             "gemini-3.6-flash",
-            "gemini-3-flash-preview",
             "gemini-3.5-flash-lite",
             "gemini-3.1-flash-lite",
         ]
@@ -254,6 +253,106 @@ class AIBrain:
             i += 1
         # Fallback if closing bracket was omitted at the end of generation
         return text[body_start:].strip(), text[start:]
+
+    @staticmethod
+    def _sanitize_model_output(text: str, user_message: str = "") -> str:
+        """
+        Strips stray lite-model BPE artifacts (e.g. broken closing tags like '</ُوا',
+        special control tokens, or random non-Latin script glitches) while preserving
+        emojis, Nigerian Pidgin/Latin diacritics, Naira symbols, and legitimate foreign text.
+        """
+        if not text:
+            return text
+        out = str(text)
+
+        # Strip special LLM control tokens & stray XML/HTML wrapper tags
+        out = re.sub(r"<\|[^|>\n]{1,40}\|>", "", out)
+        out = re.sub(
+            r"</?(?:end_of_turn|start_of_turn|response|reply|output|assistant|user|thought|think|message)\b[^>]*>",
+            "",
+            out,
+            flags=re.IGNORECASE,
+        )
+        # Strip broken closing tags glued to non-ASCII tokens (e.g. "privacy policy na</ُوا")
+        out = re.sub(r"</[^\x00-\x7F\s]+>?", "", out)
+        if "```" not in out:
+            out = re.sub(r"</[A-Za-z0-9_\-]{0,30}>?\s*$", "", out)
+
+        # Strip stray non-Latin foreign-script glitches unless user wrote/asked in that script
+        u_msg = str(user_message or "")
+        u_low = u_msg.lower()
+        allow_foreign = any(
+            kw in u_low
+            for kw in (
+                "translate", "translation", "arabic", "hebrew", "chinese", "mandarin",
+                "japanese", "korean", "russian", "hindi", "thai", "sanskrit", "cyrillic",
+                "in another language", "meaning of",
+            )
+        )
+        if not allow_foreign:
+            foreign_ranges = (
+                r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]+",  # Arabic
+                r"[\u0590-\u05FF]+",  # Hebrew
+                r"[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]+",  # CJK / Kana / Hangul
+                r"[\u0400-\u04FF]+",  # Cyrillic
+                r"[\u0900-\u0E7F]+",  # Indic / Thai
+            )
+            for pat in foreign_ranges:
+                if not re.search(pat, u_msg):
+                    out = re.sub(pat, "", out)
+
+        # Strip invisible bidi/control/replacement garbage (keep \u200D ZWJ for compound emojis)
+        out = re.sub(r"[\u200B\u200E\u200F\u202A-\u202E\uFEFF\uFFFD]", "", out)
+
+        # Normalize whitespace per line without breaking multi-line detailed outputs
+        cleaned_lines = [re.sub(r"[ \t]{2,}", " ", ln).rstrip() for ln in out.splitlines()]
+        return "\n".join(cleaned_lines).strip()
+
+    @staticmethod
+    def _rewrite_robotic_location_refusal(
+        text: str,
+        user_message: str = "",
+        chat_name: str = "",
+        is_talking_to_crush: bool = False,
+        is_elder: bool = False,
+    ) -> str:
+        """Safety net against corporate/AI location refusals like 'privacy policy na' or 'i no dey share location online'."""
+        if not text:
+            return text
+        low = text.lower()
+        u_low = str(user_message or "").lower()
+        if any(w in u_low for w in ("privacy policy", "terms of service", "gdpr", "ndpr", "data policy")):
+            return text
+        robotic_markers = (
+            "privacy policy",
+            "share location online",
+            "share my location online",
+            "for privacy reasons",
+            "for security reasons",
+            "for safety reasons",
+            "against my policy",
+            "not allowed to share",
+            "cannot share my location",
+            "can't share my location",
+            "cannot share location",
+            "can't share location",
+        )
+        if not any(m in low for m in robotic_markers):
+            return text
+
+        from personalities import is_unknown_sender
+        if is_elder:
+            return "I'm around right now ma, I'll call you shortly"
+        if is_talking_to_crush:
+            return "why do you need my location"
+        if is_unknown_sender(chat_name):
+            return random.choice(["who be this first", "why you need my location", "who dey ask"])
+        return random.choice([
+            "why you need my location",
+            "why, you dey come",
+            "wetin happen, you wan come",
+            "drop location for wetin",
+        ])
 
     @staticmethod
     def _detect_detail_request(message: str, quote_text: str = "", has_recent_image: bool = False, is_fresh_image: bool = False):
@@ -1965,9 +2064,36 @@ class AIBrain:
             reply_text = reply_text.replace("MODE.", "").strip()
             if reply_text.startswith("Me:"): reply_text = reply_text[3:].strip()
 
+            # --- SANITIZE LITE-MODEL ARTIFACTS (e.g. '</ُوا' or stray script glitches) ---
+            reply_text = self._sanitize_model_output(reply_text, user_message=message)
+
+            # --- HUMAN LOCATION GUARDRAIL (catch corporate/AI location refusals) ---
+            if (
+                reply_text
+                and not wants_full_detail
+                and not re.search(r"\[(?:CREATE_PDF|GENERATE_IMAGE|SILENT_ALARM|GAME_MANUAL_HOLD)", reply_text, re.IGNORECASE)
+            ):
+                _chat_l = str(chat_name or "").lower()
+                _is_crush = any(v in _chat_l for v in (["royalty", "babe", "my love"] + [x.lower() for x in Config.DM_VIPS]))
+                _is_elder = any(e in _chat_l for e in Config.ELDERS)
+                rewritten = self._rewrite_robotic_location_refusal(
+                    reply_text,
+                    user_message=message,
+                    chat_name=chat_name,
+                    is_talking_to_crush=_is_crush,
+                    is_elder=_is_elder,
+                )
+                if rewritten != reply_text:
+                    print(f"   🛡️ [Location Guardrail] Rewrote robotic refusal '{reply_text[:60]}' -> '{rewritten}'")
+                    reply_text = rewritten
+
+            if not reply_text:
+                return "[IGNORE]"
+
             # --- STRICT NO-FULL-STOP ENFORCEMENT ---
-            while reply_text.endswith('.'):
-                reply_text = reply_text[:-1].strip()
+            if not wants_full_detail:
+                while reply_text.endswith('.'):
+                    reply_text = reply_text[:-1].strip()
 
             # --- ASYNC BACKGROUND MEMORY COMPRESSION (AFTER REPLY) ---
             if random.random() < 0.1:

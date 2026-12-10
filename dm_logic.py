@@ -17,6 +17,7 @@ except ImportError:
 from config import Config
 from alarm_system import trigger_custom_alarm
 from admin_notifier import AdminNotifier
+from personalities import is_exact_location_request, is_unknown_sender
 
 
 def calculate_typing_delay(text):
@@ -753,5 +754,19 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         delay = calculate_typing_delay(reply)
         print(f"   🤖 Generated: \"{reply[:50]}...\" (Length: {word_count} words, Quoting: {bool(target_quote_el)})")
         bot.send_msg(reply, quote_el=target_quote_el, typing_time=delay, reply_to_id=quote_id if should_quote else None, is_group=False, expected_quote_text=message if should_quote else None)
+
+        if is_exact_location_request(message):
+            header = (
+                "⚠️ *Unknown Number Asked For Your Location*"
+                if is_unknown_sender(contact)
+                else "📍 *Exact Location / Pin Request*"
+            )
+            AdminNotifier.queue_notification(
+                f"{header}\n"
+                f"From: *{sender}* ({contact})\n"
+                f"Msg: \"{message[:120]}\"\n"
+                f"Udo replied: \"{reply[:100]}\"\n\n"
+                f"👆 Reply directly on your phone if you actually want to share your exact building/classroom or drop a WhatsApp pin."
+            )
 
     return reply
