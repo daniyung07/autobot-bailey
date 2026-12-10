@@ -88,6 +88,8 @@ class BaileysMediaHandler:
         as_ptt: bool = False,
         reply_to_id: str = None,
         as_document: bool = False,
+        expected_quote_text: str = "",
+        require_quote: bool = False,
     ) -> bool:
         if not file_path or not os.path.exists(file_path):
             print(f"   ⚠️ Attachment not found: {file_path}")
@@ -109,6 +111,8 @@ class BaileysMediaHandler:
             "as_ptt": bool(as_ptt),
             "as_document": bool(as_document),
             "reply_to_id": reply_to_id or "",
+            "expected_quote_text": str(expected_quote_text or ""),
+            "require_quote": bool(require_quote and reply_to_id),
             "read_msg_ids": list(self.bot.pending_read_ids),
             "read_jid": self.bot.pending_read_jid or jid,
             "extra_jids": list(self.bot.current_extra_jids),
@@ -122,6 +126,9 @@ class BaileysMediaHandler:
         if res and res.get("aborted") == "owner_replied":
             print("   ✋ [Baileys] Aborted attachment — owner replied manually.")
             self.bot.pending_read_ids = []
+            return False
+        if res and str(res.get("aborted") or "").startswith("quote_"):
+            print(f"   🛑 [Quote Guard] Aborted attachment ({res.get('aborted')}) to prevent wrong message tag!")
             return False
         if res and res.get("ok"):
             self.bot.pending_read_ids = []
@@ -492,6 +499,8 @@ class BaileysBot:
                 "jid": self.current_jid,
                 "text": clean_text,
                 "reply_to_id": target_reply_id,
+                "expected_quote_text": str(expected_quote_text or ""),
+                "require_quote": bool(is_group and target_reply_id),
                 "typing_ms": total_typing_ms,
                 "typing_segments": typing_segments,
                 "read_msg_ids": list(self.pending_read_ids),
@@ -504,6 +513,9 @@ class BaileysBot:
         if res and res.get("aborted") == "owner_replied":
             print("   ✋ [Baileys] Stopped typing & aborted send — you already replied manually.")
             self.pending_read_ids = []
+            return False
+        if res and str(res.get("aborted") or "").startswith("quote_"):
+            print(f"   🛑 [Quote Guard] Aborted send ({res.get('aborted')}) to prevent wrong message tag!")
             return False
         if res and res.get("ok"):
             self.pending_read_ids = []

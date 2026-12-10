@@ -206,7 +206,7 @@ function sanitizeFilename(name, fallback = "file") {
 }
 
 // --- BOUNDED CACHES + PERSISTENT JID DIRECTORY ---
-const MAX_RAW_MSGS = 1200;
+const MAX_RAW_MSGS = 3000;
 const rawMessageById = new Map();       // msgId -> full WAMessage
 const lastMessageByChat = new Map();    // chatJid -> latest incoming WAMessage
 const sentMessageIds = new Set();       // our own outgoing IDs
@@ -453,6 +453,57 @@ function extractTextFromContent(content) {
     return content.listResponseMessage.title.trim();
   }
   return "";
+}
+
+function normalizeQuoteCompare(str) {
+  return String(str || "")
+    .replace(/\[(?:Image|Photo|Video|Sticker|Voice Note|Document|View Once)[^\]]*\]/gi, " ")
+    .replace(/@\S+/g, " ")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+}
+
+function verifyQuotedMessage(replyToId, jid, extraChatJids, expectedQuoteText, requireQuote) {
+  if (!replyToId) {
+    return requireQuote ? { ok: false, reason: "quote_missing_id" } : { ok: true, quoted: null };
+  }
+  const quoted = rawMessageById.get(replyToId);
+  if (!quoted) {
+    return requireQuote ? { ok: false, reason: "quote_not_in_cache" } : { ok: true, quoted: null };
+  }
+  const qRawJid = quoted?.key?.remoteJid || "";
+  const qNormJid = qRawJid ? (jidNormalizedUser(qRawJid) || qRawJid) : "";
+  const allowedKeys = chatLookupKeys([jid, ...(Array.isArray(extraChatJids) ? extraChatJids : [])]);
+  const qKeys = chatLookupKeys([qRawJid, qNormJid]);
+  let sameChat = false;
+  for (const k of qKeys) {
+    if (allowedKeys.has(k)) {
+      sameChat = true;
+      break;
+    }
+  }
+  if (!sameChat) {
+    return { ok: false, reason: "quote_chat_mismatch" };
+  }
+  if (expectedQuoteText) {
+    const actualRaw = extractTextFromContent(unwrapNormalMessage(quoted.message));
+    const actClean = normalizeQuoteCompare(actualRaw);
+    const expClean = normalizeQuoteCompare(expectedQuoteText);
+    if (actClean.length >= 4 && expClean.length >= 4) {
+      const aHead = actClean.slice(0, 24);
+      const eHead = expClean.slice(0, 24);
+      const linesMatch = String(expectedQuoteText)
+        .split("\n")
+        .some((ln) => {
+          const lc = normalizeQuoteCompare(ln);
+          return lc.length >= 4 && (actClean.includes(lc.slice(0, 24)) || lc.includes(aHead));
+        });
+      if (!actClean.includes(eHead) && !expClean.includes(aHead) && !linesMatch) {
+        return { ok: false, reason: "quote_text_mismatch" };
+      }
+    }
+  }
+  return { ok: true, quoted };
 }
 
 function extractLocationFromContent(content) {
@@ -1025,8 +1076,15 @@ function startControlServer() {
         }
 
         const sendOpts = {};
-        if (replyToId && rawMessageById.has(replyToId)) {
-          sendOpts.quoted = rawMessageById.get(replyToId);
+        const expectedQuoteText = String(body.expected_quote_text || "").trim();
+        const requireQuote = Boolean(body.require_quote);
+        if (replyToId || requireQuote) {
+          const qCheck = verifyQuotedMessage(replyToId, jid, [readJid, ...extraJids], expectedQuoteText, requireQuote);
+          if (!qCheck.ok) {
+            log(`Quote guard blocked /send-text (${qCheck.reason}) for ${jid} replyToId=${replyToId}`);
+            return sendJson(res, 200, { ok: false, aborted: qCheck.reason });
+          }
+          if (qCheck.quoted) sendOpts.quoted = qCheck.quoted;
         }
 
         trackPendingBotSend([jid, readJid, ...extraJids], text);
@@ -1046,6 +1104,8 @@ function startControlServer() {
         const caption = String(body.caption || "").trim();
         const asPtt = Boolean(body.as_ptt);
         const replyToId = String(body.reply_to_id || "").trim();
+        const expectedQuoteText = String(body.expected_quote_text || "").trim();
+        const requireQuote = Boolean(body.require_quote);
         const readMsgIds = Array.isArray(body.read_msg_ids) ? body.read_msg_ids : [];
         const readJid = body.read_jid ? (jidNormalizedUser(body.read_jid) || body.read_jid) : jid;
         const extraJids = Array.isArray(body.extra_jids) ? body.extra_jids : [];
@@ -1069,8 +1129,13 @@ function startControlServer() {
         const fileName = path.basename(filePath);
         const mimetype = guessMimeFromPath(filePath);
         const sendOpts = {};
-        if (replyToId && rawMessageById.has(replyToId)) {
-          sendOpts.quoted = rawMessageById.get(replyToId);
+        if (replyToId || requireQuote) {
+          const qCheck = verifyQuotedMessage(replyToId, jid, [readJid, ...extraJids], expectedQuoteText, requireQuote);
+          if (!qCheck.ok) {
+            log(`Quote guard blocked /send-file (${qCheck.reason}) for ${jid} replyToId=${replyToId}`);
+            return sendJson(res, 200, { ok: false, aborted: qCheck.reason });
+          }
+          if (qCheck.quoted) sendOpts.quoted = qCheck.quoted;
         }
 
         let payload;

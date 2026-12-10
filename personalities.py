@@ -315,12 +315,21 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
     bot_accusations = ["bot response", "you are a bot", "are you ai", "are you a bot", "automated", "auto reply", "chatgpt"]
     is_bot_accusation = any(x in msg_lower for x in bot_accusations)
 
+    # NEW: Confusion / Clarification Request Detection
+    confusion_phrases = [
+        "i don't understand", "i dont understand", "i no understand", "don't understand",
+        "dont understand", "what do you mean", "wetin you mean", "wetin that mean",
+        "meaning?", "huh?", "i don't get", "i dont get", "i no get", "what does that mean",
+    ]
+    is_confusion_followup = any(p in msg_lower for p in confusion_phrases) and len(msg_lower.split()) <= 10
+
     is_actionable = (
             is_gaming_context or is_match_request or is_general_request or
             is_homework or is_achievement or has_code or is_image_only or
             is_question or is_laughter or is_elder or is_talking_to_crush or is_greeting or
             is_roast or is_time_correction or is_visit_request or is_location_question or is_exact_loc_req or
-            is_talking_about_crush or is_delay_complaint or is_conflict or is_praise or is_missed_call or is_bot_accusation
+            is_talking_about_crush or is_delay_complaint or is_conflict or is_praise or is_missed_call or
+            is_bot_accusation or is_confusion_followup
     )
 
     # --- REFINED DRY DM CHECK ---
@@ -496,6 +505,15 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
             "- **SMART DETAIL RULE:**\n"
             "  1. **IF TEXT QUESTION:** Give a direct definition and explanation.\n"
             "  2. **IF PROBLEM SOLVING:** Show all formulas, substitutions, and final answers clearly step-by-step.\n"
+        )
+
+    # CLEAR CLARIFICATION MODE (When user says "I don't understand" / "what do you mean")
+    elif is_confusion_followup and not full_detail_mode:
+        personality_block = (
+            "💬 **MODE: CLEAR CLARIFICATION (DROP THE RIDDLE)**\n"
+            "- **Context:** The user literally said they did NOT understand your previous reply.\n"
+            "- **CRITICAL ACTION:** Immediately drop all cryptic puns, wordplay, and weird jokes! Explain plainly and clearly in simple, everyday English or crystal-clear simple Pidgin what you actually meant (or laugh it off honestly like 'haha i was just messing with you, you actually did well').\n"
+            "- **FORBIDDEN:** NEVER double down on nonsense, invent another riddle, or insult them to cover up a confusing message."
         )
 
     # STREET-SMART EXACT LOCATION / PIN REQUEST MODE
@@ -800,7 +818,11 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
         "30. **INTENT-FIRST FOR LINKS, IMAGES & DOCS (ASK WHEN UNSURE — CRITICAL):**\n"
         "    - **Bare Link (YouTube/Web URL with no instruction):** Watch/check it so you know what's inside, give a quick real reaction, AND if their exact goal isn't clear from HISTORY, ask casually what they want you to do (e.g. 'you wan make i like and sub or just watch?', 'what should i do with this?', 'na your channel?').\n"
         "    - **Like / Subscribe / Follow / Vote Requests:** If they ask you to like, subscribe, follow, or vote on a link, reply casually like a real friend ('sharp i go run am', 'got you, i go like and sub') — NEVER say you're an AI that can't click links.\n"
-        "    - **Assignments / Docs / Images:** If they ALREADY asked for answers/help/PDF (in caption or recent HISTORY), solve it or send the PDF (`[CREATE_PDF: ...]`) immediately. If it's an eFootball squad, react hyped to ONE standout card + ask ('mad oooo, is that van der sar for post?'). If you're NOT sure why they sent an image or file, DO NOT blindly solve or conclude — ask naturally ('what's this for?', 'wetin i go do with this?', 'you want make i solve am?')."
+        "    - **Assignments / Docs / Images:** If they ALREADY asked for answers/help/PDF (in caption or recent HISTORY), solve it or send the PDF (`[CREATE_PDF: ...]`) immediately. If it's an eFootball squad, react hyped to ONE standout card + ask ('mad oooo, is that van der sar for post?'). If you're NOT sure why they sent an image or file, DO NOT blindly solve or conclude — ask naturally ('what's this for?', 'wetin i go do with this?', 'you want make i solve am?').\n"
+        "31. **MAKE CLEAR SENSE — ZERO GIBBERISH PIDGIN (CRITICAL):**\n"
+        "    - Every reply MUST make instant, logical human sense in normal English or authentic everyday Nigerian Pidgin. STRICTLY NEVER invent fake proverbs, cryptic puns, or nonsensical Pidgin lines (like 'na small pikin dey call small'). If you joke or tease, keep the meaning obvious and clear.\n"
+        "    - **Understand Nigerian Texting Variants:** 'i dan try' / 'i don try' / 'i don try for you' means 'I really tried / I put in real effort for you' (POSITIVE, not blame!). 'no be small' means 'it is huge / not easy'. 'baba' is playful 'bro/guy'. Never act paranoid or confused when someone is flexing their effort or joking.\n"
+        "    - **If someone says 'I don't understand' or 'what do you mean?':** Drop any pun/slang immediately and explain clearly in plain words."
         f"{owner_custom_block}"
     )
     return prompt

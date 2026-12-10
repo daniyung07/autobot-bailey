@@ -233,11 +233,65 @@ class UdoBaileysProcessor:
         self._typing_waits = {}
         self._last_owner_reply_at = {}       # lookup key -> epoch seconds
         self._manual_takeover_until = {}     # lookup key -> epoch seconds
+        self._recent_group_msgs = {}         # group jid -> list of recent {id, sender, text, raw_text, ts}
         self.dm_burst_window = float(getattr(Config, "BAILEYS_DM_BURST_WAIT", 2.2))
         self.group_burst_window = float(getattr(Config, "BAILEYS_GROUP_BURST_WAIT", 1.2))
         self.owner_takeover_sec = float(getattr(Config, "OWNER_TAKEOVER_COOLDOWN_SEC", 35))
         self.max_typing_wait = 8.0
         self.bot.set_owner_abort_hook(self.owner_replied_since)
+
+    def _record_recent_group_msg(self, group_jid: str, msg_id: str, sender: str, text: str, raw_text: str = "", ts: float = 0.0):
+        gid = str(group_jid or "").strip()
+        mid = str(msg_id or "").strip()
+        txt = str(text or "").strip()
+        if not gid or not mid or not txt:
+            return
+        entry = {
+            "id": mid,
+            "sender": str(sender or "Someone").strip(),
+            "text": txt,
+            "raw_text": str(raw_text or txt).strip(),
+            "ts": float(ts or time.time()),
+        }
+        with self._lock:
+            buf = self._recent_group_msgs.setdefault(gid, [])
+            buf = [x for x in buf if x.get("id") != mid]
+            buf.append(entry)
+            self._recent_group_msgs[gid] = buf[-8:]
+
+    def _get_recent_group_candidates(self, group_jid: str, max_age_sec: float = 120.0) -> list:
+        gid = str(group_jid or "").strip()
+        if not gid:
+            return []
+        cutoff = time.time() - float(max_age_sec)
+        with self._lock:
+            buf = list(self._recent_group_msgs.get(gid) or [])
+        return [dict(x) for x in reversed(buf) if float(x.get("ts") or 0.0) >= cutoff]
+
+    @staticmethod
+    def _has_nickname_mention(text: str) -> bool:
+        low = str(text or "").lower()
+        return any(
+            re.search(rf"(?:@\s*|\b){re.escape(n.lower())}\b", low)
+            for n in getattr(Config, "MY_NICKNAMES", [])
+            if n
+        )
+
+    @staticmethod
+    def _is_substantive_group_msg(item: dict) -> bool:
+        if item.get("image_data") or item.get("document_path") or item.get("audio_path"):
+            return True
+        txt = str(item.get("text") or "").strip()
+        low = txt.lower()
+        if not txt or "[sticker]" in low:
+            return False
+        alnum = re.sub(r"[^a-z0-9\s]", "", low).strip()
+        if not alnum:
+            return False
+        filler = {"ok", "okay", "k", "kk", "lol", "lmao", "lmaoo", "haha", "hahaha", "seen", "yes", "yeah", "no", "hmm", "ehn", "true", "omo"}
+        if alnum in filler:
+            return False
+        return len(alnum) >= 3
 
     @staticmethod
     def _chat_keys(chat_jid: str, resolved_chat_jid: str = "") -> list:
@@ -589,7 +643,8 @@ class UdoBaileysProcessor:
                 else contact
             )
             msg_id = str(ev.get("msg_id") or "")
-            text = str(ev.get("text") or "").strip()
+            raw_orig_text = str(ev.get("text") or "").strip()
+            text = raw_orig_text
             ts_epoch = ev.get("timestamp_epoch") or time.time()
             ts_str = datetime.fromtimestamp(ts_epoch).strftime("[%d/%m/%y %H:%M]")
             quote_text = ev.get("quote_text") or None
@@ -598,7 +653,7 @@ class UdoBaileysProcessor:
 
             if is_group and mentioned_bot and Config.MY_NICKNAMES:
                 primary_nick = Config.MY_NICKNAMES[0]
-                if primary_nick.lower() not in text.lower():
+                if not self._has_nickname_mention(text):
                     text = f"@{primary_nick} {text}".strip()
 
             msg_hash = (msg_id, sender_name, text[:50]) if msg_id else (sender_name, ts_str, text[:50])
@@ -621,6 +676,7 @@ class UdoBaileysProcessor:
                 "sender": sender_name,
                 "timestamp": ts_str,
                 "text": text,
+                "raw_text": raw_orig_text,
                 "quote": quote_text,
                 "location": ev.get("location"),
                 "is_reply_to_me": is_reply_to_me or mentioned_bot,
@@ -631,6 +687,15 @@ class UdoBaileysProcessor:
                 "element": msg_id,
             }
             msgs_to_process.append(item)
+            if is_group and msg_id:
+                self._record_recent_group_msg(
+                    resolved_chat_jid or chat_jid,
+                    msg_id,
+                    sender_name,
+                    text,
+                    raw_text=raw_orig_text,
+                    ts=ts_epoch,
+                )
             if msg_id:
                 msg_ids.append(msg_id)
             history_entries.append({
@@ -713,12 +778,21 @@ class UdoBaileysProcessor:
             msgs_to_process = [first_msg]
             print(f"   📦 Collapsed {first_msg['burst_count']} DM messages into 1 unified prompt.")
         elif is_group and len(msgs_to_process) > 1:
+            # Prefer latest direct @mention/quote-reply (word-boundary safe), else latest substantive msg
             target_m = None
-            for m in msgs_to_process:
-                if m.get("is_reply_to_me") or any(n.lower() in m.get("text", "").lower() for n in Config.MY_NICKNAMES):
+            for m in reversed(msgs_to_process):
+                if m.get("is_reply_to_me") or self._has_nickname_mention(m.get("text", "")):
                     target_m = m
                     break
-            msgs_to_process = [target_m or msgs_to_process[-1]]
+            if target_m is None:
+                for m in reversed(msgs_to_process):
+                    if self._is_substantive_group_msg(m):
+                        target_m = m
+                        break
+            chosen_m = target_m or msgs_to_process[-1]
+            if chosen_m.get("id"):
+                self.bot.current_msg_id = chosen_m["id"]
+            msgs_to_process = [chosen_m]
 
         # --- DEFERRED BLUE TICKS: STAY UNREAD WHILE THINKING, BLUE-TICK + TYPE RIGHT BEFORE SENDING ---
         if not is_vip_hold and pause_mode != "admin":
@@ -866,6 +940,7 @@ class UdoBaileysProcessor:
 
             reply = None
             if is_group:
+                recent_candidates = self._get_recent_group_candidates(resolved_chat_jid or chat_jid, max_age_sec=120.0)
                 reply = group_logic.handle_group(
                     self.bot,
                     self.brain,
@@ -882,11 +957,13 @@ class UdoBaileysProcessor:
                     quote_id=m["id"],
                     engagement_profile=group_profile,
                     bot_settings=live_settings,
+                    recent_group_candidates=recent_candidates,
+                    raw_quote_text=m.get("raw_text", m["text"]),
                 )
                 if reply is None:
                     print("        (Silent - No Trigger)")
                     is_admin_sender = any(admin.lower() in m["sender"].lower() for admin in Config.ADMINS)
-                    is_name_mentioned = any(nick.lower() in m.get("text", "").lower() for nick in Config.MY_NICKNAMES)
+                    is_name_mentioned = self._has_nickname_mention(m.get("text", ""))
                     if not is_admin_sender and (m.get("is_reply_to_me") or is_name_mentioned):
                         AdminNotifier.queue_notification(
                             f"📢 *Mentioned in '{contact}' by {m['sender']}*:\n\"{m['text'][:140]}\""
