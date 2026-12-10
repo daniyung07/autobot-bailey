@@ -30,7 +30,11 @@ android {
         release {
             minifyEnabled false
             def ksPath = System.getenv('ANDROID_KEYSTORE_FILE')
-            signingConfig (ksPath && file(ksPath).exists()) ? signingConfigs.release : signingConfigs.debug
+            if (ksPath && file(ksPath).exists()) {
+                signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.debug
+            }
         }
         debug {
             minifyEnabled false
