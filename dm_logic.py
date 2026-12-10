@@ -34,13 +34,37 @@ def calculate_typing_delay(text):
     return max(1.2, min(typing_seconds * variance, 8.0))
 
 
+def _extract_balanced_tag(text: str, tag_name: str):
+    """Safely extracts [TAG: ...] even when content contains brackets like [09:51:10] or [Sticker]."""
+    if not text:
+        return None, None
+    m = re.search(rf"\[{re.escape(tag_name)}\s*:", text, re.IGNORECASE)
+    if not m:
+        return None, None
+    start = m.start()
+    body_start = m.end()
+    depth = 1
+    i = body_start
+    n = len(text)
+    while i < n and depth > 0:
+        ch = text[i]
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return text[body_start:i].strip(), text[start:i + 1]
+        i += 1
+    return text[body_start:].strip(), text[start:]
+
+
 def deliver_generated_media(bot, brain, sender, reply, quote_id=None, is_admin=False):
     """
     Executes [GENERATE_IMAGE: <prompt>] and [CREATE_PDF: <title> | <content>] tags
     from AI output and uploads the generated media natively via bot.media_handler.
     Returns (handled: bool, summary_or_clean_reply: str).
     """
-    if not reply or ("[GENERATE_IMAGE:" not in reply and "[CREATE_PDF:" not in reply):
+    if not reply or (not re.search(r"\[(?:GENERATE_IMAGE|CREATE_PDF)\s*:", reply, re.IGNORECASE)):
         return False, reply
 
     handled_any = False
@@ -48,15 +72,10 @@ def deliver_generated_media(bot, brain, sender, reply, quote_id=None, is_admin=F
     remaining = reply
 
     # 1. Handle [GENERATE_IMAGE: <prompt>]
-    img_match = re.search(
-        r"\[GENERATE_IMAGE:\s*((?:[^\[\]]|\[[^\[\]]*\])*)\]",
-        remaining,
-        re.DOTALL | re.IGNORECASE,
-    )
-    if img_match:
-        img_prompt = img_match.group(1).strip()
-        remaining = (remaining[:img_match.start()] + remaining[img_match.end():]).strip()
-        caption = remaining.strip(" .") if (remaining and "[CREATE_PDF:" not in remaining) else ""
+    img_prompt, img_span = _extract_balanced_tag(remaining, "GENERATE_IMAGE")
+    if img_span:
+        remaining = remaining.replace(img_span, "", 1).strip()
+        caption = remaining.strip(" .") if (remaining and not re.search(r"\[CREATE_PDF\s*:", remaining, re.IGNORECASE)) else ""
         if img_prompt:
             if not is_admin and hasattr(bot, "should_abort_reply") and bot.should_abort_reply():
                 return True, "[OWNER_MANUAL_REPLY]"
@@ -88,20 +107,17 @@ def deliver_generated_media(bot, brain, sender, reply, quote_id=None, is_admin=F
                     remaining = "image generation no gree work right now, i fit send pdf instead if you want"
 
     # 2. Handle [CREATE_PDF: <title> | <content>]
-    pdf_match = re.search(
-        r"\[CREATE_PDF:\s*((?:[^\[\]]|\[[^\[\]]*\])*)\]",
-        remaining,
-        re.DOTALL | re.IGNORECASE,
-    )
-    if pdf_match:
-        raw_spec = pdf_match.group(1).strip()
-        remaining = (remaining[:pdf_match.start()] + remaining[pdf_match.end():]).strip()
+    raw_spec, pdf_span = _extract_balanced_tag(remaining, "CREATE_PDF")
+    if pdf_span:
+        remaining = remaining.replace(pdf_span, "", 1).strip()
         caption = remaining.strip(" .")
         if "|" in raw_spec:
             pdf_title, pdf_body = [p.strip() for p in raw_spec.split("|", 1)]
         else:
             pdf_title = f"Document for {sender}"
             pdf_body = raw_spec
+
+        pdf_body = pdf_body.replace("\\n", "\n").strip()
 
         if pdf_body:
             if not is_admin and hasattr(bot, "should_abort_reply") and bot.should_abort_reply():
@@ -131,12 +147,11 @@ def deliver_generated_media(bot, brain, sender, reply, quote_id=None, is_admin=F
                     remaining = "pdf generation hit small issue, try again"
 
     # Strip any stray unclosed tags defensively
-    remaining = re.sub(
-        r"\[(?:GENERATE_IMAGE|CREATE_PDF):(?:[^\[\]]|\[[^\[\]]*\])*\]",
-        "",
-        remaining,
-        flags=re.DOTALL | re.IGNORECASE,
-    ).strip()
+    for stray_tag in ("GENERATE_IMAGE", "CREATE_PDF"):
+        _, span = _extract_balanced_tag(remaining, stray_tag)
+        while span:
+            remaining = remaining.replace(span, "", 1).strip()
+            _, span = _extract_balanced_tag(remaining, stray_tag)
 
     if handled_any and not remaining:
         return True, " ".join(summaries)
@@ -574,13 +589,42 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
     # elif any(k in message.lower() for k in ("image", "photo", "picture", "pic", "look at this")):
     #     img_to_analyze = bot.get_last_image()
 
-    # --- UPDATED: Single-Run Visual Scan (Zero-Cost Memory Retention) ---
-    # 1. Fresh image upload: load image into img_to_analyze for single comprehensive scan
+    # 1. Fresh image upload: load image into img_to_analyze
     if vip_image:
         img_to_analyze = vip_image
-    # 2. Fallback to get_last_image if current message has an image attachment or asks to analyze/look at the image
-    elif any(k in message.lower() for k in ("[image attached]", "[photo attached]", "analyse the image", "analyze the image", "check the image", "what is in the image", "look at the image", "describe the image", "see the image")):
-        img_to_analyze = bot.get_last_image()
+    # 2. Disk fallback if brain's per-chat RAM cache is empty (e.g. after restart) and user refers to a recent image
+    elif not (hasattr(brain, "get_last_image_cached") and brain.get_last_image_cached(contact)):
+        msg_l = message.lower()
+        if any(
+            k in msg_l
+            for k in (
+                "[image attached]",
+                "[photo attached]",
+                "in the image",
+                "in this image",
+                "in the photo",
+                "in the pic",
+                "in the picture",
+                "in the scene",
+                "analyse the image",
+                "analyze the image",
+                "check the image",
+                "look at the image",
+                "describe the image",
+                "describe the scene",
+                "describe this",
+                "see the image",
+                "what do you see",
+                "what you see",
+                "don't summarize",
+                "dont summarize",
+                "all what you see",
+                "every detail",
+            )
+        ):
+            img_to_analyze = bot.get_last_image()
+        else:
+            img_to_analyze = None
     else:
         img_to_analyze = None
 
@@ -662,7 +706,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
 
     word_count = len(reply.split())
 
-    if word_count > 150:
+    if word_count > 650:
         try:
             from pdf_generator import PDFGenerator
             pdf_gen = PDFGenerator()

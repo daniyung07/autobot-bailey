@@ -48,7 +48,8 @@ class PDFGenerator:
 
     def create_pdf(self, title, content):
         clean_title = self._clean_text(title) or "Document"
-        clean_content = self._clean_text(content) or "(Empty document)"
+        normalized_raw = str(content or "").replace("\\n", "\n")
+        clean_content = self._clean_text(normalized_raw) or "(Empty document)"
 
         pdf = FPDF()
         pdf.set_auto_page_break(auto=True, margin=16)
@@ -64,26 +65,32 @@ class PDFGenerator:
         pdf.set_text_color(20, 20, 20)
         pdf.ln(4)
 
-        # Render paragraphs / simple markdown headings cleanly
+        # Render paragraphs, headings, and bullet lists cleanly
         for raw_line in clean_content.splitlines():
             line = raw_line.strip()
             if not line:
                 pdf.ln(3)
                 continue
             if line.startswith("### "):
-                pdf.set_font("Helvetica", "B", 12)
-                pdf.multi_cell(0, 7, line[4:].strip())
-                pdf.set_font("Helvetica", "", 11)
+                pdf.ln(1.5)
+                pdf.set_font("Helvetica", "B", 11.5)
+                pdf.multi_cell(0, 6.8, line[4:].strip())
+                pdf.set_font("Helvetica", "", 10.5)
             elif line.startswith("## ") or line.startswith("# "):
+                pdf.ln(2)
                 pdf.set_font("Helvetica", "B", 13)
-                pdf.multi_cell(0, 8, line.lstrip("# ").strip())
-                pdf.set_font("Helvetica", "", 11)
+                pdf.multi_cell(0, 7.5, line.lstrip("# ").strip())
+                pdf.set_font("Helvetica", "", 10.5)
+            elif line.startswith(("- ", "* ")):
+                clean_line = re.sub(r"\*\*(.*?)\*\*", r"\1", line[2:].strip())
+                clean_line = re.sub(r"__(.*?)__", r"\1", clean_line)
+                pdf.set_font("Helvetica", "", 10.5)
+                pdf.multi_cell(0, 6.2, f"  - {clean_line}")
             else:
-                # Strip markdown bold/italic markers so raw ** doesn't clutter the PDF
                 clean_line = re.sub(r"\*\*(.*?)\*\*", r"\1", line)
                 clean_line = re.sub(r"__(.*?)__", r"\1", clean_line)
-                pdf.set_font("Helvetica", "", 11)
-                pdf.multi_cell(0, 6.5, clean_line)
+                pdf.set_font("Helvetica", "", 10.5)
+                pdf.multi_cell(0, 6.2, clean_line)
 
         filepath = os.path.abspath(os.path.join(self.output_dir, self._safe_filename(clean_title)))
         pdf.output(filepath)

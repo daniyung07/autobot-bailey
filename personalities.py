@@ -121,7 +121,7 @@ def _build_personality_from_profile(profile: dict) -> str:
 
 # Config is passed as an argument from brain.py
 
-def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood_instruction="", group_engaged=False):
+def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood_instruction="", group_engaged=False, full_detail_mode=False):
     chat_lower = chat_name.lower()
     msg_lower = message_text.lower().strip()
 
@@ -601,12 +601,29 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
         "pure_english": "Use strictly clean, casual English ONLY (ZERO Pidgin).",
     }
     length_rule_map = {
-        "ultra_short": "Keep replies ultra-short (strictly 1-6 words) UNLESS giving homework/coaching help or building a PDF.",
-        "short": "Keep replies short (Max 10 words) UNLESS giving coaching/homework help or building a PDF.",
-        "natural": "Reply naturally in 1-2 brief casual sentences (no essays) UNLESS giving coaching/homework help or building a PDF.",
+        "ultra_short": "Keep replies ultra-short (strictly 1-6 words) UNLESS the user asks for full details / non-summarized image description, homework/coaching help, or a PDF.",
+        "short": "Keep replies short (Max 10 words) UNLESS the user asks for full details / non-summarized image description, coaching/homework help, or a PDF.",
+        "natural": "Reply naturally in 1-2 brief casual sentences (no essays) UNLESS the user asks for full details / non-summarized image description, coaching/homework help, or a PDF.",
     }
     language_rule_line = vibe_rule_map.get(vibe_style, vibe_rule_map["match"])
-    length_rule_line = length_rule_map.get(reply_length, length_rule_map["short"])
+    if full_detail_mode:
+        length_rule_line = (
+            "FULL-DETAIL OVERRIDE ACTIVE: The user wants EVERY detail without summarizing. "
+            "COMPLETELY IGNORE all word limits, 1-sentence limits, and brief-reply rules. "
+            "Write a thorough, exhaustive, well-organized breakdown covering every single visible detail (or verbatim text/timestamps if a screenshot/document) with clear sections and bullets."
+        )
+        punctuation_rule_line = "Use clear punctuation, headings, and bullet points so every detail is easy to read."
+        vision_rule_line = (
+            "17. **EXHAUSTIVE VISUAL DESCRIPTION (DO NOT SUMMARIZE):** Describe EVERY visible detail systematically — "
+            "for scenes/photos: environment, foreground/midground/background, every person (appearance, pose, clothing, expression, action), every object & position, lighting, colors, textures, mood, signs/text; "
+            "for screenshots/UI/documents: transcribe EVERY readable heading, button, timestamp, username, log entry, badge, and footer line verbatim from top to bottom. Never skip or summarize.\n"
+        )
+    else:
+        length_rule_line = length_rule_map.get(reply_length, length_rule_map["short"])
+        punctuation_rule_line = "Avoid full stops (.) at end of sentences."
+        vision_rule_line = (
+            "17. **VISION SAFETY (NO ASSUMPTIONS):** When analyzing a squad screenshot casually (unless asked for full details), DO NOT list out every single player. Comment on notable stats (e.g. 'Mad Messi card'). **DO NOT ASSUME** it is the user's squad. Ask 'Na your squad?' or 'Who get this squad?' before making conclusions.\n"
+        )
 
     if is_group and group_engaged:
         group_q_rule = (
@@ -651,12 +668,12 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
         "9. **GAME CODES:** Never mock numbers.\n"
         f"10. **BANNED TOPICS:** If message contains greeting like '{', '.join(banned_inputs)}', output [IGNORE] in Groups.\n"
         "11. **REQUESTS (MEDIA YOU CAN'T HANDLE):** If someone sends a voice note, video, or anything you genuinely cannot process, DO NOT generate a scripted excuse. Just say something natural and brief like 'i no fit open am now' or 'admin' or 'later'. Move on. Do NOT sound like you are reading from a script.\n"
-        "12. **PUNCTUATION:** Avoid full stops (.) at end of sentences.\n"
+        f"12. **PUNCTUATION:** {punctuation_rule_line}\n"
         "13. **NO SIR/MA:** If speaking to a Class Rep or Course Mate, DO NOT call them 'Sir' or 'Ma'.\n"
         f"14. **LOCATION/PRICES:** {location_instruction} Do NOT guess prices.\n"
         "15. **STRICTLY NO NAMES (CRITICAL):** NEVER use the user's name in your replies (e.g., NEVER say 'Good night Myrax' or 'Thanks Victor'). You are already replying to them, so dropping their name feels incredibly fake and robotic. Just say 'Good night' or 'Thanks'.\n"
         "16. **PERSONAL QUESTIONS (ALARM):** If user asks deeply personal details you DON'T know: Output ONLY `[PERSONAL_ALARM]`.\n"
-        "17. **VISION SAFETY (NO ASSUMPTIONS):** When analyzing a squad screenshot, DO NOT list out every single player. Comment on notable stats (e.g. 'Mad Messi card'). **DO NOT ASSUME** it is the user's squad. Ask 'Na your squad?' or 'Who get this squad?' before making conclusions.\n"
+        f"{vision_rule_line}"
         "18. **ACTIVE LEARNING:** You don't know everything. If a name/event/situation comes up that isn't in your knowledge bank, **ASK ABOUT IT**. Do not guess.\n"
         "19. **NO NAMES RE-EMPHASIZED:** Even if saying Goodnight, Greetings, or Farewells, DO NOT append the user's name.\n"
         f"{group_q_rule}"

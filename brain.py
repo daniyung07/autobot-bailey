@@ -58,6 +58,7 @@ class AIBrain:
         self.using_paid_key = True
         self.backup_key_index = 0
         self.image_analysis_cache = {}
+        self.last_image_cache = {}
         self.configure_initial_key()
 
         # --- RESTORE LAST WORKING MODEL ---
@@ -68,6 +69,118 @@ class AIBrain:
 
     def set_image_analysis(self, chat_name, analysis):
         self.image_analysis_cache[chat_name] = analysis
+
+    def set_last_image(self, chat_name, image_data):
+        """Caches the actual PIL image(s) per chat for 45m so follow-ups can re-inspect every pixel."""
+        if not chat_name or not image_data:
+            return
+        try:
+            self.last_image_cache[chat_name] = {
+                "image": image_data,
+                "saved_at": time.time(),
+            }
+        except Exception:
+            pass
+
+    def get_last_image_cached(self, chat_name, max_age_sec=2700):
+        entry = self.last_image_cache.get(chat_name)
+        if not entry:
+            return None
+        if (time.time() - float(entry.get("saved_at", 0))) > max_age_sec:
+            return None
+        return entry.get("image")
+
+    @staticmethod
+    def extract_bracket_tag(text: str, tag_name: str):
+        """
+        Extracts [TAG_NAME: ...] safely even when the body contains nested square brackets
+        like [09:51:10], [Sticker], or [Image Attached].
+        Returns (inner_content, full_span_text) or (None, None).
+        """
+        if not text:
+            return None, None
+        m = re.search(rf"\[{re.escape(tag_name)}\s*:", text, re.IGNORECASE)
+        if not m:
+            return None, None
+        start = m.start()
+        body_start = m.end()
+        depth = 1
+        i = body_start
+        n = len(text)
+        while i < n and depth > 0:
+            ch = text[i]
+            if ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+                if depth == 0:
+                    return text[body_start:i].strip(), text[start:i + 1]
+            i += 1
+        # Fallback if closing bracket was omitted at the end of generation
+        return text[body_start:].strip(), text[start:]
+
+    @staticmethod
+    def _detect_detail_request(message: str, quote_text: str = "", has_recent_image: bool = False, is_fresh_image: bool = False):
+        """
+        Detects when the user wants a thorough, non-summarized description (e.g. every detail of a
+        scene/photo/screenshot, verbatim text, or putting everything into a PDF) and whether a recent
+        cached image should be re-attached so Gemini inspects the real pixels instead of a short summary.
+        Returns (wants_full_detail, wants_image_rescan).
+        """
+        low = str(message or "").lower().strip()
+        clean_low = re.sub(r"\[(?:image|photo)\s+attached\]", "", low).strip()
+
+        no_summary_patterns = (
+            r"\bdon['’]?t\s+summar",
+            r"\bdo\s+not\s+summar",
+            r"\bno\s+summar",
+            r"\bdon['’]?t\s+(?:shorten|skip|condense|leave\s+anything|omit)",
+            r"\bevery\s+(?:single\s+)?detail",
+            r"\ball\s+(?:what|that)?\s*(?:you|u)\s+(?:see|saw|can\s+see)",
+            r"\bgive\s+me\s+(?:all|everything)",
+            r"\btell\s+me\s+(?:all|everything)",
+            r"\blist\s+(?:all|everything)",
+            r"\bread\s+(?:all|everything|every)",
+            r"\bdescribe\s+(?:everything|all|every|the\s+scene|this\s+scene|the\s+image|this\s+image|the\s+photo|this\s+photo|the\s+pic|this\s+pic|the\s+picture|this\s+picture|the\s+screenshot|it|this|what\s+you\s+see)",
+            r"\bwhat['’]?s?\s+(?:is\s+)?in\s+(?:the|this)\s+(?:image|photo|pic|picture|screenshot|scene)",
+            r"\bwhat\s+(?:do\s+)?(?:you|u)\s+see\b",
+            r"\bwetin\s+(?:dey\s+inside|you\s+see|u\s+see)",
+            r"\bfull\s+(?:detail|details|breakdown|description|text|transcript)",
+            r"\bin\s+(?:full\s+)?detail\b",
+            r"\bdetailed\s+(?:breakdown|description|analysis)",
+            r"\bbreak\s+(?:it|this)\s+down",
+            r"\b(?:word\s+for\s+word|verbatim|transcribe)\b",
+            r"\bi\s+said\s+(?:don['’]?t\s+summar|everything|all)",
+            r"^\s*(?:everything|all\s+of\s+it|more\s+details?|full\s+details?)\s*[.!?]*$",
+        )
+        explicit_detail = any(re.search(pat, clean_low) for pat in no_summary_patterns)
+        wants_pdf = bool(re.search(r"\bpdf\b", clean_low))
+
+        # Visual follow-up indicators when a recent image exists in this chat
+        visual_followup_words = (
+            "image", "photo", "picture", "pic", "screenshot", "scene", "background",
+            "foreground", "wearing", "holding", "corner", "top", "bottom", "left", "right",
+            "what you see", "what's in", "whats in", "what is in", "wetin dey", "read it",
+            "read the", "text in", "describe", "summarize", "summary", "everything", "all what",
+            "detail", "pdf", "zoom", "look closer", "look at", "see in", "else is", "what else",
+        )
+        refers_to_recent_img = has_recent_image and (
+            explicit_detail
+            or wants_pdf
+            or any(w in clean_low for w in visual_followup_words)
+            or (bool(quote_text) and any(w in str(quote_text).lower() for w in ("dashboard", "image", "photo", "scene", "picture", "top bar", "feed")))
+        )
+
+        # Fresh image + any real question/caption asking what's in it or to explain/analyze/read it
+        fresh_img_detail = is_fresh_image and (
+            explicit_detail
+            or wants_pdf
+            or any(w in clean_low for w in ("describe", "what is this", "what's this", "whats this", "explain", "analyze", "analyse", "read", "scene", "detail", "everything", "all"))
+        )
+
+        wants_full_detail = bool(explicit_detail or wants_pdf or fresh_img_detail)
+        wants_image_rescan = bool((not is_fresh_image) and refers_to_recent_img)
+        return wants_full_detail, wants_image_rescan
 
     def configure_initial_key(self):
         """Initializes the genai.Client with the first key in the combined pool."""
@@ -989,11 +1102,29 @@ class AIBrain:
 
         final_context_msg = message
 
-        # --- IMAGE ANALYSIS CONFIG CHECK ---
+        # --- IMAGE ANALYSIS CONFIG & FULL-DETAIL VISUAL MEMORY ---
         if image_data:
             if isinstance(image_data, list):
                 valid_imgs = [x for x in image_data if x is not None]
                 image_data = valid_imgs if valid_imgs else None
+
+        is_fresh_image = bool(image_data)
+        if is_fresh_image:
+            self.set_last_image(chat_name, image_data)
+
+        cached_raw_img = self.get_last_image_cached(chat_name)
+        has_recent_img = bool(cached_raw_img or self.get_image_analysis(chat_name))
+        wants_full_detail, wants_image_rescan = self._detect_detail_request(
+            message,
+            quote_text=quote_text or "",
+            has_recent_image=has_recent_img,
+            is_fresh_image=is_fresh_image,
+        )
+
+        # Re-attach the real saved image pixels on follow-ups so Gemini inspects every detail directly
+        if not image_data and wants_image_rescan and cached_raw_img is not None:
+            image_data = cached_raw_img
+            print("   🔍 [Full-Detail Visual Re-Scan] Re-attaching original image so Udo sees every single detail.")
 
         should_analyze_image = False
         if image_data:
@@ -1012,22 +1143,10 @@ class AIBrain:
                 should_analyze_image = True
             else:
                 image_data = None
-        # --- ORIGINAL (COMMENTED OUT) ---
-        # elif "[Image Attached]" in final_context_msg and not image_data:
-        #     if is_dm:
-        #         return random.choice([
-        #             "I can't load this image right now.",
-        #             "Send as file? I can't view this photo.",
-        #             "My network no gree download this picture."
-        #         ])
-        #     else:
-        #         return "[IGNORE]"
-
-        # --- UPDATED: Cached Visual Memory Check (Zero-Cost Follow-ups) ---
         elif "[Image Attached]" in final_context_msg and not image_data:
             cached_vis = self.get_image_analysis(chat_name)
             if cached_vis:
-                final_context_msg += f"\n[RECENT IMAGE VISUAL BREAKDOWN (0 API TOKENS - FROM MEMORY)]:\n{cached_vis}\n"
+                final_context_msg += f"\n[RECENT IMAGE VISUAL BREAKDOWN (FROM MEMORY)]:\n{cached_vis}\n"
             elif is_dm:
                 return random.choice([
                     "I can't load this image right now.",
@@ -1038,17 +1157,17 @@ class AIBrain:
                 return "[IGNORE]"
 
         if should_analyze_image and image_data:
-            # 1. Zero-Cost Local Windows OCR First (0 API tokens!)
+            # 1. Zero-Cost Local OCR (never drops visual pixels when full-detail visual inspection is requested)
             local_ocr_text = None
             try:
                 import media_extractor
                 local_ocr_text = media_extractor.extract_image_ocr(image_data)
-            except Exception as e:
+            except Exception:
                 pass
 
             if local_ocr_text and len(local_ocr_text) > 25:
-                print(f"   👁️ Local Windows OCR detected {len(local_ocr_text)} chars (0 API tokens used).")
-                final_context_msg += f" [EXTRACTED IMAGE TEXT (0 TOKENS)]:\n{local_ocr_text}\n"
+                print(f"   👁️ Local Windows OCR detected {len(local_ocr_text)} chars.")
+                final_context_msg += f" [EXTRACTED IMAGE TEXT]:\n{local_ocr_text}\n"
                 self.history.save_chat(chat_name, "System", f"[Local OCR]: {local_ocr_text[:200]}")
                 if any(h in local_ocr_text.upper() for h in ["ASSIGNMENT", "HOMEWORK", "QUESTION", "CALCULATE", "SOLVE", "DERIVE"]):
                     dynamic_homework_override = (
@@ -1057,33 +1176,42 @@ class AIBrain:
                         "You MUST solve the homework problem shown in the image step-by-step.\n"
                         "Do NOT give excuses, do NOT complain, do NOT act lazy. SOLVE IT brilliantly and completely!"
                     )
-                # Text extracted locally for free: don't burn tokens sending heavy image payload to Gemini!
-                image_data = None
-            else:
-                # --- ORIGINAL (COMMENTED OUT) ---
-                # # 2. Gameplay screens, photos, or memes: Feed directly into ONE unified multimodal reply!
-                # # Skips redundant describe_image() to eliminate double API burn!
-                # print("   👀 Visual photo detected. Feeding directly into unified multimodal reply (1 call, 0 double-burn).")
-                # final_context_msg += " [Photo Attached - Analyze the image and respond directly in your reply]"
+                if not wants_full_detail:
+                    image_data = None
 
-                # --- UPDATED: Single-Run Multimodal Scan with Cached Visual Memory Extraction ---
-                print("   👀 Visual photo detected. Feeding directly into unified multimodal reply (1 call, 0 double-burn).")
-                final_context_msg += (
-                    " [Photo Attached - Analyze the image and respond directly in your reply as Udo. "
-                    "CRITICAL: At the VERY END of your reply, ALWAYS include a hidden visual analysis tag: "
-                    "[VISUAL_ANALYSIS: Thorough detailed breakdown of all visual content in this image: all readable text, UI elements, objects, banner text, layout, people, colors, and context]. "
-                    "This visual breakdown will be cached in local memory so you can answer future questions about this image with 0 token waste without re-scanning!]"
-                )
+            if image_data is not None:
+                if wants_full_detail:
+                    print("   🔎 [Exhaustive Vision Mode] Sending full image to Gemini with DO-NOT-SUMMARIZE directive.")
+                    final_context_msg += (
+                        " [Photo Attached — EXHAUSTIVE INSPECTION REQUIRED: Look closely at EVERY corner of this image. "
+                        "DO NOT summarize, skip, condense, or gloss over anything. "
+                        "If it is a real-world scene/photo/art/people/environment: describe the overall setting, foreground, midground, background, every person (appearance, pose, expression, clothing, accessories, actions), every visible object and its placement, lighting/time/weather, colors, textures, mood, and any small signs/text/details. "
+                        "If it is a screenshot/UI/chat/logs/document/table: transcribe EVERY readable heading, button, badge, timestamp, username, message, status indicator, command, and footer line verbatim from top to bottom. "
+                        "If the user asked for a PDF, put this ENTIRE exhaustive breakdown inside `[CREATE_PDF: <Title> | <Full Exhaustive Content>]`.]"
+                    )
+                else:
+                    print("   👀 Visual photo detected. Feeding directly into unified multimodal reply (exhaustive hidden visual memory).")
+                    final_context_msg += (
+                        " [Photo Attached - Analyze the image and respond naturally in your reply as Udo. "
+                        "CRITICAL: At the VERY END of your reply, ALWAYS include a hidden exhaustive visual memory tag: "
+                        "[VISUAL_ANALYSIS: Complete, unsummarized breakdown of EVERY visible detail in this image — "
+                        "if a scene/photo: setting, foreground/midground/background, every person/clothing/pose/expression, every object & location, colors, lighting, signs/text, atmosphere; "
+                        "if a screenshot/document/UI: every readable heading, button, timestamp, log line, username, badge, and text verbatim from top to bottom].]"
+                    )
 
-        # --- ZERO-TOKEN CACHED VISUAL MEMORY LOOKUP FOR FOLLOW-UP QUESTIONS ---
+        # --- FALLBACK VISUAL MEMORY LOOKUP IF RAW IMAGE IS NO LONGER IN RAM ---
         if not image_data:
             cached_vis = self.get_image_analysis(chat_name)
-            if cached_vis and any(k in message.lower() for k in ("image", "photo", "picture", "pic", "describe", "look at", "what's in", "wetin dey there", "show", "screen", "laptop", "banner", "front", "details")):
-                print("   🖼️ [Visual Memory Activated] Answering from cached visual breakdown (0 image tokens).")
+            if cached_vis and (
+                wants_full_detail
+                or wants_image_rescan
+                or any(k in message.lower() for k in ("image", "photo", "picture", "pic", "describe", "look at", "what's in", "wetin dey there", "show", "screen", "laptop", "banner", "front", "details", "scene", "summarize", "everything"))
+            ):
+                print("   🖼️ [Visual Memory Activated] Answering from cached visual breakdown.")
                 final_context_msg += (
-                    f"\n\n[RECENT IMAGE VISUAL BREAKDOWN (0 API TOKENS - FROM MEMORY)]:\n"
+                    f"\n\n[RECENT IMAGE VISUAL BREAKDOWN (FROM MEMORY)]:\n"
                     f"{cached_vis}\n"
-                    f"(Use this remembered visual breakdown to answer the user's questions about the image completely and accurately. DO NOT claim you cannot see it or ask them to re-send)."
+                    f"(Use EVERY detail from this remembered visual breakdown without summarizing or omitting anything. DO NOT claim you cannot see it or ask them to re-send.)"
                 )
 
         # --- RETROSPECTIVE & VAGUE REFERENCE CONTEXT AWARENESS ---
@@ -1150,8 +1278,15 @@ class AIBrain:
 
         mood_instruction = self.mood_manager.get_mood_instruction(message, sender, is_admin)
 
-        system_base = get_personality_prompt(chat_name, message, Config, is_group=is_group,
-                                             mood_instruction=mood_instruction, group_engaged=group_engaged)
+        system_base = get_personality_prompt(
+            chat_name,
+            message,
+            Config,
+            is_group=is_group,
+            mood_instruction=mood_instruction,
+            group_engaged=group_engaged,
+            full_detail_mode=wants_full_detail,
+        )
                                              
         # Append dynamic homework override if it was set
         if 'dynamic_homework_override' in locals():
@@ -1337,25 +1472,35 @@ class AIBrain:
             "4. Your reply must address the **CURRENT MSG** but respect the **timeline** of the chat."
         )
 
-        clarity_instr = (
-            "**HUMAN BEHAVIOR & CONVERSATION RULES:**\n"
-            "1. **BE NATURAL, NOT DUMB:** NEVER ask obvious, rhetorical, or foolish questions. If someone shows you an image (like a lucky game pull), **USE the details in the image** to make a specific, hype comment (e.g., 'Epic Kuyt don land for your hand mad'). Deduce the obvious!\n"
-            "2. **CURIOSITY (WHEN NEEDED):** ONLY ask questions if vital context is genuinely missing.\n"
-            "3. **MESSAGE LENGTH (CRITICAL):** Keep ALL your replies extremely short. Respond with strictly ONE sentence or a brief phrase. Never write paragraphs or long explanations. Make your point and STOP talking.\n"
-            "4. **STRICTLY NO NAMES:** NEVER use the user's name or title (like 'Class Rep', 'Bro', 'Admin') in your replies. Just talk directly to them. It sounds robotic if you use their contact name.\n"
-            "5. **NEVER SAY 'I AM AI':** If asked why you think a certain way, say 'Na so I reason am'. STRICTLY FORBIDDEN to admit being a bot.\n"
-            "6. **NO FULL STOPS:** Never end your sentences with a full stop (.). Text exactly like a casual WhatsApp user.\n"
-            "7. **VIBE CHECK:** Don't be cringe or overly enthusiastic. Keep it chill, use pidgin slang naturally (UNLESS specifically instructed to speak proper English). If you have nothing cool to add, just output `[IGNORE]`.\n"
-            "8. **NO REPETITION (CRITICAL):** Rotate naturally between short closed phrases like 'I dey', 'I just dey', 'I\'m alive', 'Active'. Never invent cheesy variations or forced questions like 'wetin dey happen'."
-        )
+        if wants_full_detail:
+            clarity_instr = (
+                "**🚨 FULL EXHAUSTIVE DETAIL MODE (DO NOT SUMMARIZE — HIGHEST PRIORITY) 🚨**\n"
+                "1. **NEVER SUMMARIZE OR CONDENSE:** The user explicitly asked for EVERY detail. COMPLETELY IGNORE all short-message, 1-sentence, 5-word, 10-word, and no-full-stop limits.\n"
+                "2. **SCENES / REAL-WORLD PHOTOS / ART / PLACES:** Describe EVERY visible element systematically — overall setting/location, foreground, midground, background, every person (appearance, pose, expression, clothing, accessories, actions), every object & its placement, lighting/shadows/time of day/weather, colors, textures, mood/atmosphere, camera framing, and any small background details, logos, or readable signs.\n"
+                "3. **SCREENSHOTS / UI / LOGS / CHATS / DOCUMENTS:** Transcribe EVERY readable heading, tab, button, badge, timestamp, username, message, status label, command, and footer line verbatim in order from top to bottom. Never skip entries or summarize with 'etc.'.\n"
+                "4. **CLEAN STRUCTURE:** Organize clearly with headings/sections and bullet points using clear English so every detail is crisp and nothing is lost.\n"
+                "5. **STRICTLY NO NAMES & NEVER SAY 'I AM AI':** Speak naturally without calling the user by their contact name or admitting you are a bot."
+            )
+        else:
+            clarity_instr = (
+                "**HUMAN BEHAVIOR & CONVERSATION RULES:**\n"
+                "1. **BE NATURAL, NOT DUMB:** NEVER ask obvious, rhetorical, or foolish questions. If someone shows you an image (like a lucky game pull), **USE the details in the image** to make a specific, hype comment (e.g., 'Epic Kuyt don land for your hand mad'). Deduce the obvious!\n"
+                "2. **CURIOSITY (WHEN NEEDED):** ONLY ask questions if vital context is genuinely missing.\n"
+                "3. **MESSAGE LENGTH (CRITICAL):** Keep ALL your replies extremely short. Respond with strictly ONE sentence or a brief phrase. Never write paragraphs or long explanations. Make your point and STOP talking.\n"
+                "4. **STRICTLY NO NAMES:** NEVER use the user's name or title (like 'Class Rep', 'Bro', 'Admin') in your replies. Just talk directly to them. It sounds robotic if you use their contact name.\n"
+                "5. **NEVER SAY 'I AM AI':** If asked why you think a certain way, say 'Na so I reason am'. STRICTLY FORBIDDEN to admit being a bot.\n"
+                "6. **NO FULL STOPS:** Never end your sentences with a full stop (.). Text exactly like a casual WhatsApp user.\n"
+                "7. **VIBE CHECK:** Don't be cringe or overly enthusiastic. Keep it chill, use pidgin slang naturally (UNLESS specifically instructed to speak proper English). If you have nothing cool to add, just output `[IGNORE]`.\n"
+                "8. **NO REPETITION (CRITICAL):** Rotate naturally between short closed phrases like 'I dey', 'I just dey', 'I\'m alive', 'Active'. Never invent cheesy variations or forced questions like 'wetin dey happen'."
+            )
 
         media_gen_instr = (
             "**NATIVE IMAGE & PDF UPLOAD (YOU CAN ACTUALLY DO BOTH!):**\n"
             "- NEVER say you cannot upload/generate images or PDFs. You CAN directly create and upload both images and PDFs to WhatsApp!\n"
             "- **TO GENERATE & SEND AN IMAGE:** Output `[GENERATE_IMAGE: <detailed English visual prompt describing the exact image to draw>]` plus an optional super-short casual caption (e.g. `[GENERATE_IMAGE: A cinematic futuristic cyber-lion glowing in emerald neon light at night] see am here`).\n"
             "  - If the user asks you to 'generate an image', 'send one image', 'draw ...', or says 'try' / 'anything' after asking if you can upload/generate an image, IMMEDIATELY output `[GENERATE_IMAGE: ...]` with a cool, fun visual prompt instead of joking around or stalling!\n"
-            "- **TO CREATE & SEND A PDF DOCUMENT:** Output `[CREATE_PDF: <Short Title> | <Complete well-structured document text>]` plus an optional short note (e.g. `[CREATE_PDF: Quick Solana Guide | Solana (SOL) is a high-speed blockchain... ] check the pdf`).\n"
-            "  - When writing content INSIDE `[CREATE_PDF: ...]`, IGNORE the 1-sentence length limit so the PDF has real, helpful, well-formatted content.\n"
+            "- **TO CREATE & SEND A PDF DOCUMENT:** Output `[CREATE_PDF: <Short Title> | <Complete exhaustive well-structured document text>]` plus an optional short note (e.g. `[CREATE_PDF: Full Scene Breakdown | ## Setting\\n... ] check the pdf`).\n"
+            "  - Inside `[CREATE_PDF: ...]`, NEVER summarize! Include EVERY single visible detail, section (`## Heading`), bullet (`- item`), timestamp, and verbatim text line completely. Use real line breaks.\n"
         )
 
         if is_dm:
@@ -1368,8 +1513,8 @@ class AIBrain:
                 f"{media_gen_instr}\n"
                 f"{clarity_instr}\n"
                 "1. **SCHEDULE:** Check Schedule Block. If missing, ask time.\n"
-                "2. **IMAGES:** Analyze content first (Homework->Solve, Game->Stats, Graph->Analyze).\n"
-                "3. **DOCUMENTS/AUDIO:** If a document or audio is attached, READ/LISTEN and summarize or answer based on it. **Trust the Filename** for context.\n"
+                "2. **IMAGES:** Analyze content thoroughly (Scene->Every visual detail, Screenshot/Doc->Verbatim text & UI, Homework->Solve step-by-step, Game->Stats).\n"
+                "3. **DOCUMENTS/AUDIO:** If a document or audio is attached, READ/LISTEN and answer thoroughly based on it. **Trust the Filename** for context.\n"
                 f"4. {file_ack_instr}\n"
                 "5. **EXCUSES:** Use `[GAME_EXCUSE]` for game challenges, `[GENERAL_EXCUSE]` for favors. Never excuse analyzed images/docs.\n"
                 f"{unknown_number_instruction}\n"
@@ -1377,6 +1522,11 @@ class AIBrain:
             )
         else:
             if is_must_reply:
+                group_tone_line = (
+                    "4. **Tone:** Clear, thorough, and exhaustive because the user asked for full details — do NOT truncate to 5 words.\n"
+                    if wants_full_detail
+                    else "4. **Tone:** Casual, extremely short (max 5 words). Do not act like a customer service bot.\n"
+                )
                 instr = (
                     f"**MODE: GROUP (ACTIVE/ENGAGED).**\n"
                     f"{priority_instr}\n"
@@ -1385,9 +1535,9 @@ class AIBrain:
                     f"{media_gen_instr}\n"
                     f"{clarity_instr}\n"
                     "1. **Context:** You have been triggered (Dice Rolled or Mentioned).\n"
-                    "2. **Action:** Ideally, reply with a short comment or banter. Be witty and nonchalant.\n"
+                    "2. **Action:** Reply naturally (or give a complete detailed breakdown if asked for full details).\n"
                     "3. **Exception:** If the message is truly boring, dry, or unintelligible, you MUST output `[IGNORE]`. Do not force a weird reply.\n"
-                    "4. **Tone:** Casual, extremely short (max 5 words). Do not act like a customer service bot.\n"
+                    f"{group_tone_line}"
                     f"{audio_instr}"
                 )
             else:
@@ -1435,18 +1585,20 @@ class AIBrain:
             self.mood_manager.drain_battery(5)
 
         # --- POST PROCESSING ---
-        # 1. Visual Analysis Memory Extraction & Caching (Single-Run Zero Token Waste)
-        if reply_text and "[VISUAL_ANALYSIS:" in reply_text:
+        # 1. Visual Analysis Memory Extraction & Caching (Balanced Bracket Safe)
+        if reply_text and re.search(r"\[VISUAL_ANALYSIS\s*:", reply_text, re.IGNORECASE):
             try:
-                vis_match = re.search(r'\[VISUAL_ANALYSIS:\s*(.*?)\]', reply_text, re.DOTALL)
-                if vis_match:
-                    visual_breakdown = vis_match.group(1).strip()
+                visual_breakdown, full_span = self.extract_bracket_tag(reply_text, "VISUAL_ANALYSIS")
+                if visual_breakdown and full_span:
                     self.set_image_analysis(chat_name, visual_breakdown)
                     self.history.save_chat(chat_name, "System", f"[Visual Memory]: {visual_breakdown}")
-                    print(f"   🖼️ [Visual Memory Saved]: {visual_breakdown[:80]}...")
-                    reply_text = reply_text.replace(vis_match.group(0), "").strip()
+                    print(f"   🖼️ [Visual Memory Saved]: {visual_breakdown[:100]}...")
+                    reply_text = reply_text.replace(full_span, "").strip()
             except Exception as e:
                 print(f"   ⚠️ Visual analysis extraction note: {e}")
+        elif reply_text and image_data is not None and wants_full_detail and "[CREATE_PDF:" not in reply_text.upper() and "[GENERATE_IMAGE:" not in reply_text.upper():
+            # Cache rich full-detail direct visual replies too so later turns remember every single detail
+            self.set_image_analysis(chat_name, reply_text.strip())
 
         # 2. Audio/Document Transcript Extraction
         if reply_text and "[TRANSCRIPT:" in reply_text:
