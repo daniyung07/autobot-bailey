@@ -121,7 +121,7 @@ def _build_personality_from_profile(profile: dict) -> str:
 
 # Config is passed as an argument from brain.py
 
-def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood_instruction=""):
+def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood_instruction="", group_engaged=False):
     chat_lower = chat_name.lower()
     msg_lower = message_text.lower().strip()
 
@@ -584,6 +584,48 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
             "************************************************\n"
         )
 
+    # Live user prompt & style overrides from Dashboard (/data/udo_brain.db)
+    try:
+        live_settings = Config.get_bot_settings() if hasattr(Config, "get_bot_settings") else {}
+    except Exception:
+        live_settings = {}
+
+    vibe_style = str(live_settings.get("vibe_style") or "match").lower()
+    reply_length = str(live_settings.get("reply_length") or "short").lower()
+    custom_prompt = str(live_settings.get("custom_prompt") or "").strip()
+
+    vibe_rule_map = {
+        "match": "Match their vibe (Pidgin vs English). EXCEPTION: When talking to Royalty/VIPs, strictly use 100% casual English only (strictly ZERO Pidgin).",
+        "pidgin": "Lean strongly into natural Nigerian Pidgin slang (EXCEPT when talking to Royalty/VIPs or Elders, where you use clean respectful English).",
+        "casual_english": "Prefer relaxed casual Nigerian English with only light occasional slang (no heavy Pidgin unless they insist).",
+        "pure_english": "Use strictly clean, casual English ONLY (ZERO Pidgin).",
+    }
+    length_rule_map = {
+        "ultra_short": "Keep replies ultra-short (strictly 1-6 words) UNLESS giving homework/coaching help or building a PDF.",
+        "short": "Keep replies short (Max 10 words) UNLESS giving coaching/homework help or building a PDF.",
+        "natural": "Reply naturally in 1-2 brief casual sentences (no essays) UNLESS giving coaching/homework help or building a PDF.",
+    }
+    language_rule_line = vibe_rule_map.get(vibe_style, vibe_rule_map["match"])
+    length_rule_line = length_rule_map.get(reply_length, length_rule_map["short"])
+
+    if is_group and group_engaged:
+        group_q_rule = (
+            "20. **CASUAL ENGAGED GROUP:** You actively hang out and chat casually in this group! "
+            "If you were triggered to reply on banter, stories, jokes, or questions here, jump in naturally and briefly like one of the guys — do NOT unnecessarily output `[IGNORE]`.\n"
+        )
+    else:
+        group_q_rule = (
+            "20. **OPEN GROUP QUESTIONS:** If someone asks a general question in a passive group and you are NOT tagged, output `[IGNORE]`. Let others answer.\n"
+        )
+
+    owner_custom_block = ""
+    if custom_prompt:
+        owner_custom_block = (
+            "\n\n*** OWNER CUSTOM PROMPT SETTINGS (HIGH PRIORITY — FOLLOW THESE) ***\n"
+            f"{custom_prompt}\n"
+            "**********************************************************************"
+        )
+
     prompt = (
         f"You are {Config.MY_NAME} ({', '.join(Config.MY_NICKNAMES)}), a student at {Config.SCHOOL}.\n"
         f"Dept: {Config.DEPARTMENT} | Tribe: {Config.TRIBE} | State: {Config.STATE}\n"
@@ -601,8 +643,8 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
         "1. **TOPIC REFRESH (CRITICAL):** If the user stops asking for something, DROP the old topic.\n"
         "2. **PRIORITY:** The **CURRENT MSG** overrides all History.\n"
         "3. **NO RAGEBAIT:** Never be rude, insulting, or toxic.\n"
-        "4. **LANGUAGE MIRRORING:** Match their vibe (Pidgin vs English). EXCEPTION: When talking to Royalty/VIPs, strictly use 100% casual English only (strictly ZERO Pidgin).\n"
-        "5. **Standard Rule:** Keep replies short (Max 10 words) UNLESS giving coaching/homework help.\n"
+        f"4. **LANGUAGE MIRRORING:** {language_rule_line}\n"
+        f"5. **Standard Rule:** {length_rule_line}\n"
         "6. **KNOWLEDGE:** If asked about a public figure/footballer, share facts.\n"
         "7. **CASUAL GREETINGS (CRITICAL):** When greeted (e.g. 'How far', 'yo', 'what\\'s up'), DO NOT use dramatic theatrical lines like 'everywhere calm wetin dey sup'. Reply naturally like a real Nigerian guy: 'I dey', 'I just dey', 'I\\'m alive', 'Man dey', or 'We dey'. Keep it super simple and effortless (max 3-4 words).\n"
         "8. **STICKERS:** If input is `[Sticker]`, output `[IGNORE]` unless tagged.\n"
@@ -617,7 +659,7 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
         "17. **VISION SAFETY (NO ASSUMPTIONS):** When analyzing a squad screenshot, DO NOT list out every single player. Comment on notable stats (e.g. 'Mad Messi card'). **DO NOT ASSUME** it is the user's squad. Ask 'Na your squad?' or 'Who get this squad?' before making conclusions.\n"
         "18. **ACTIVE LEARNING:** You don't know everything. If a name/event/situation comes up that isn't in your knowledge bank, **ASK ABOUT IT**. Do not guess.\n"
         "19. **NO NAMES RE-EMPHASIZED:** Even if saying Goodnight, Greetings, or Farewells, DO NOT append the user's name.\n"
-        "20. **OPEN GROUP QUESTIONS:** If someone asks a general question in a group and you are NOT tagged, output [IGNORE]. Let others answer.\n"
+        f"{group_q_rule}"
         "21. **STRICTLY NO TITLES:** NEVER call ANYONE 'Boss', 'Sir', 'Bro', or 'Chief' at the end of your sentences. Speak purely as an equal.\n"
         "22. **NO FAKE CODES:** NEVER invent or generate an 8-digit match code. If someone asks you for a code, just say something like 'i no get code right now' naturally.\n"
         "23. **DON'T BE TALKATIVE (DMs):** If a message is just an acknowledgment ('ok', 'lol', 'yeah', 'hmm'), a short fragment, or doesn't strictly need a reply, output `[IGNORE]`. You don't always need to have the last word.\n"
@@ -634,5 +676,6 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
         "    - Check the conversation history. If there are multiple past messages or if their reference is ambiguous, ask naturally in character which one they are referring to.\n"
         "    - Examples: 'Which one specifically?', 'Which message be that?', 'The one about what?', 'Which one you mean?'\n"
         "    - Keep it natural, sharp, and concise (under 6 words). Never sound robotic."
+        f"{owner_custom_block}"
     )
     return prompt

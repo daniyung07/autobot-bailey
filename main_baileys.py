@@ -235,7 +235,7 @@ class UdoBaileysProcessor:
         self._manual_takeover_until = {}     # lookup key -> epoch seconds
         self.dm_burst_window = float(getattr(Config, "BAILEYS_DM_BURST_WAIT", 2.2))
         self.group_burst_window = float(getattr(Config, "BAILEYS_GROUP_BURST_WAIT", 1.2))
-        self.owner_takeover_sec = float(getattr(Config, "OWNER_TAKEOVER_COOLDOWN_SEC", 180))
+        self.owner_takeover_sec = float(getattr(Config, "OWNER_TAKEOVER_COOLDOWN_SEC", 35))
         self.max_typing_wait = 8.0
         self.bot.set_owner_abort_hook(self.owner_replied_since)
 
@@ -301,11 +301,19 @@ class UdoBaileysProcessor:
         now = time.time()
         keys = self._chat_keys(chat_jid, resolved_chat_jid)
 
+        live_settings = Config.get_bot_settings(db=db)
+        cooldown_sec = float(
+            live_settings.get("group_cooldown_sec", getattr(Config, "GROUP_OWNER_COOLDOWN_SEC", 15))
+            if is_group
+            else live_settings.get("dm_cooldown_sec", getattr(Config, "OWNER_TAKEOVER_COOLDOWN_SEC", 35))
+        )
+        cooldown_sec = max(0.0, min(180.0, cooldown_sec))
+
         with self._lock:
             for k in keys:
                 self._last_owner_reply_at[k] = now
-                self._manual_takeover_until[k] = now + self.owner_takeover_sec
-            # Cancel any buffered inbound messages & pending timer for this chat immediately
+                self._manual_takeover_until[k] = (now + cooldown_sec) if cooldown_sec > 0 else 0.0
+            # Always cancel any in-flight buffered inbound messages & pending timer so Udo never replies twice
             for buf_key in list(self._buffers.keys()):
                 buf_evs = self._buffers.get(buf_key) or []
                 buf_all_keys = set(self._chat_keys(buf_key))
@@ -314,12 +322,15 @@ class UdoBaileysProcessor:
                 if any(k in buf_all_keys for k in keys):
                     for bk in buf_all_keys:
                         self._last_owner_reply_at[bk] = now
-                        self._manual_takeover_until[bk] = now + self.owner_takeover_sec
+                        self._manual_takeover_until[bk] = (now + cooldown_sec) if cooldown_sec > 0 else 0.0
                     self._buffers.pop(buf_key, None)
                     t = self._timers.pop(buf_key, None)
                     if t:
                         t.cancel()
                     self._typing_waits.pop(buf_key, None)
+
+        if is_group:
+            db.record_group_activity(resolved_chat_jid or chat_jid, contact, is_owner=True, ts=ts_epoch)
 
         if contact and text:
             try:
@@ -331,13 +342,21 @@ class UdoBaileysProcessor:
             except Exception:
                 pass
 
-        mins = max(1, int(round(self.owner_takeover_sec / 60.0)))
-        print(f"   ✋ [Manual Takeover] You replied in '{contact}' — bot stepped back for {mins}m so it won't reply twice.")
-        record_activity(
-            "sys",
-            contact,
-            f"You replied manually — bot paused {mins}m for this chat (no double-reply)",
-        )
+        cd_int = int(round(cooldown_sec))
+        if is_group:
+            note = (
+                f"You chatted manually — learned casual group & guarded {cd_int}s (no double-reply)"
+                if cd_int > 0
+                else "You chatted manually — learned casual group (instant replies ready)"
+            )
+        else:
+            note = (
+                f"You replied manually — bot stepped back {cd_int}s (no double-reply)"
+                if cd_int > 0
+                else "You replied manually — cancelled duplicate reply"
+            )
+        print(f"   ✋ [Manual Reply] '{contact}': {note}")
+        record_activity("sys", contact, note)
 
     def handle_owner_location(self, ev: dict):
         """Updates real location from a WhatsApp Location / Live Location pin shared by the owner."""
@@ -394,19 +413,29 @@ class UdoBaileysProcessor:
                 self.bot.close_chat()
 
     def handle_history_sync(self, items: list):
-        """Silently backfills recent pre-boot messages without triggering any replies."""
+        """Silently backfills recent pre-boot messages and learns which groups the owner engages in."""
         if not items:
             return
         by_chat = {}
+        learned_groups = set()
         for it in items:
-            contact = _resolve_friendly_identity(
-                self.brain, it.get("contact") or "", it.get("sender_phone") or ""
-            ) if not str(it.get("chat_jid", "")).endswith("@g.us") else (it.get("contact") or it.get("chat_jid"))
+            raw_jid = str(it.get("chat_jid") or "")
+            is_grp = raw_jid.endswith("@g.us")
+            contact = (
+                (it.get("contact") or raw_jid)
+                if is_grp
+                else _resolve_friendly_identity(self.brain, it.get("contact") or "", it.get("sender_phone") or "")
+            )
             sender = "Me" if it.get("sender") == "Me" else _resolve_friendly_identity(
                 self.brain, it.get("sender") or "", it.get("sender_phone") or ""
             )
-            ts_str = datetime.fromtimestamp(it.get("timestamp_epoch") or time.time()).strftime("[%d/%m/%y %H:%M]")
+            ev_ts = float(it.get("timestamp_epoch") or time.time())
+            ts_str = datetime.fromtimestamp(ev_ts).strftime("[%d/%m/%y %H:%M]")
             text = str(it.get("text") or "").strip()
+            if is_grp and raw_jid:
+                db.record_group_activity(raw_jid, contact, is_owner=(sender == "Me"), ts=ev_ts)
+                if sender == "Me":
+                    learned_groups.add(contact)
             if not contact or not text:
                 continue
             by_chat.setdefault(contact, []).append({"sender": sender, "text": text, "timestamp": ts_str})
@@ -418,8 +447,9 @@ class UdoBaileysProcessor:
                 self.brain.history.backfill_history(contact, entries)
             except Exception:
                 pass
-        print(f"   📚 [History Sync] Silently backfilled {len(items)} recent messages across {len(by_chat)} chats.")
-        record_activity("sys", "History Sync", f"Backfilled {len(items)} recent msgs ({len(by_chat)} chats)")
+        extra = f" · learned {len(learned_groups)} active group(s)" if learned_groups else ""
+        print(f"   📚 [History Sync] Silently backfilled {len(items)} recent messages across {len(by_chat)} chats{extra}.")
+        record_activity("sys", "History Sync", f"Backfilled {len(items)} recent msgs ({len(by_chat)} chats{extra})")
 
     def enqueue_inbound(self, ev: dict):
         chat_jid = ev.get("chat_jid") or ""
@@ -428,34 +458,52 @@ class UdoBaileysProcessor:
         resolved_chat_jid = ev.get("resolved_chat_jid") or chat_jid
         ev["_received_at"] = time.time()
         is_group = bool(ev.get("is_group"))
+        raw_text = str(ev.get("text") or "").strip()
 
-        # If owner is actively replying manually in this chat, log for context but do NOT auto-reply or mark read
+        if is_group:
+            db.record_group_activity(
+                resolved_chat_jid or chat_jid,
+                str(ev.get("contact") or chat_jid).strip(),
+                is_owner=False,
+                ts=float(ev.get("timestamp_epoch") or time.time()),
+            )
+
+        # Short manual-reply cooldown — NEVER blocks direct @mentions or quote-replies to you!
         rem_takeover = self.is_owner_takeover_active(chat_jid, resolved_chat_jid)
         if rem_takeover > 0:
-            contact = ev.get("contact") or chat_jid
-            if not is_group:
-                contact = _resolve_friendly_identity(
-                    self.brain, ev.get("contact") or ev.get("push_name") or "", ev.get("sender_phone") or ""
-                )
-            sender_name = (
-                _resolve_friendly_identity(self.brain, ev.get("sender") or ev.get("push_name") or "", ev.get("sender_phone") or "")
-                if is_group
-                else contact
+            live_settings = Config.get_bot_settings(db=db)
+            allow_mention_bypass = bool(live_settings.get("always_reply_mentions", True))
+            low_txt = raw_text.lower()
+            is_direct_ping = bool(ev.get("mentioned_bot")) or bool(ev.get("is_reply_to_me")) or any(
+                re.search(rf"(?:@\s*|\b){re.escape(nick.lower())}\b", low_txt)
+                for nick in getattr(Config, "MY_NICKNAMES", [])
             )
-            text = str(ev.get("text") or "").strip()
-            ts_str = datetime.fromtimestamp(ev.get("timestamp_epoch") or time.time()).strftime("[%d/%m/%y %H:%M]")
-            if text:
-                db.mark_message_processed(sender_name, ts_str, text)
-                try:
-                    self.brain.history.backfill_history(
-                        contact,
-                        [{"sender": sender_name, "text": text, "timestamp": ts_str}],
+            if not (is_group and allow_mention_bypass and is_direct_ping):
+                contact = ev.get("contact") or chat_jid
+                if not is_group:
+                    contact = _resolve_friendly_identity(
+                        self.brain, ev.get("contact") or ev.get("push_name") or "", ev.get("sender_phone") or ""
                     )
-                except Exception:
-                    pass
-                record_activity("in", f"{contact}" + (f" / {sender_name}" if is_group else ""), text)
-            print(f"   ✋ [Manual Takeover] Skipping auto-reply in '{contact}' ({int(rem_takeover)}s left).")
-            return
+                sender_name = (
+                    _resolve_friendly_identity(self.brain, ev.get("sender") or ev.get("push_name") or "", ev.get("sender_phone") or "")
+                    if is_group
+                    else contact
+                )
+                ts_str = datetime.fromtimestamp(ev.get("timestamp_epoch") or time.time()).strftime("[%d/%m/%y %H:%M]")
+                if raw_text:
+                    db.mark_message_processed(sender_name, ts_str, raw_text)
+                    try:
+                        self.brain.history.backfill_history(
+                            contact,
+                            [{"sender": sender_name, "text": raw_text, "timestamp": ts_str}],
+                        )
+                    except Exception:
+                        pass
+                    record_activity("in", f"{contact}" + (f" / {sender_name}" if is_group else ""), raw_text)
+                print(f"   ✋ [Manual Cooldown] Stepping back in '{contact}' ({int(rem_takeover)}s left).")
+                return
+            ev["_bypass_cooldown"] = True
+            print(f"   🎯 [Cooldown Bypass] Direct @mention/reply in '{ev.get('contact') or chat_jid}' — letting Udo reply!")
 
         wait_sec = self.group_burst_window if is_group else self.dm_burst_window
 
@@ -598,8 +646,12 @@ class UdoBaileysProcessor:
 
         self.brain.history.backfill_history(contact, history_entries)
 
-        # If owner manually replied in this chat while messages were buffered, stop right here!
-        if self.owner_replied_since(chat_jid, resolved_chat_jid, batch_received_at) or self.is_owner_takeover_active(chat_jid, resolved_chat_jid) > 0:
+        # If owner manually replied AFTER this message arrived, always stop (no double-reply!).
+        # If only a prior cooldown timer is still ticking, allow direct group @mentions/replies through.
+        bypass_cooldown = any(bool(e.get("_bypass_cooldown")) for e in events)
+        if self.owner_replied_since(chat_jid, resolved_chat_jid, batch_received_at) or (
+            not bypass_cooldown and self.is_owner_takeover_active(chat_jid, resolved_chat_jid) > 0
+        ):
             print(f"   ✋ [Manual Takeover] Owner already replied in '{contact}'. Skipping bot reply.")
             return
 
@@ -799,6 +851,8 @@ class UdoBaileysProcessor:
 
         # --- PROCESS VIA dm_logic / group_logic ---
         is_target_grp = _is_target_group(contact) if is_group else False
+        live_settings = Config.get_bot_settings(db=db)
+        group_profile = db.get_group_engagement(resolved_chat_jid or chat_jid, contact) if is_group else None
         for m in msgs_to_process:
             scheduled_event = extract_schedule_events(self.brain, m)
             if scheduled_event:
@@ -826,6 +880,8 @@ class UdoBaileysProcessor:
                     document_path=m.get("document_path"),
                     audio_path=m.get("audio_path"),
                     quote_id=m["id"],
+                    engagement_profile=group_profile,
+                    bot_settings=live_settings,
                 )
                 if reply is None:
                     print("        (Silent - No Trigger)")
@@ -1258,6 +1314,92 @@ def _start_callback_and_monitor_server(
                 places = db.list_user_places(int(user["id"]))
                 return self._send_json(200, {"ok": True, "places": places})
 
+            if path_only == "/api/settings":
+                user = self._require_auth()
+                if not user:
+                    return
+                settings = Config.get_bot_settings(db=db, user_id=int(user["id"]))
+                return self._send_json(200, {
+                    "ok": True,
+                    "settings": settings,
+                    "defaults": dict(db.DEFAULT_BOT_SETTINGS),
+                })
+
+            if path_only == "/api/groups":
+                user = self._require_auth()
+                if not user:
+                    return
+                settings = Config.get_bot_settings(db=db, user_id=int(user["id"]))
+                auto_learn_on = bool(settings.get("auto_learn_groups", True))
+                by_jid = {}
+                for row in db.list_group_engagements():
+                    by_jid[row["group_jid"]] = dict(row)
+                # Merge live WhatsApp directory groups so every group is visible & controllable
+                try:
+                    dir_res = bot._get("/directory", timeout=3.0) or {}
+                    for g in (dir_res.get("groups") or []):
+                        gjid = str(g.get("jid") or "").strip()
+                        gname = str(g.get("subject") or gjid).strip()
+                        if not gjid:
+                            continue
+                        if gjid not in by_jid:
+                            by_jid[gjid] = {
+                                "group_jid": gjid,
+                                "group_name": gname,
+                                "owner_msgs": 0,
+                                "total_msgs": 0,
+                                "last_owner_msg_at": 0.0,
+                                "last_msg_at": 0.0,
+                                "manual_mode": "auto",
+                                "learned_score": 0.0,
+                                "warm_recent": False,
+                            }
+                        elif gname and (not by_jid[gjid].get("group_name") or by_jid[gjid]["group_name"] == gjid):
+                            by_jid[gjid]["group_name"] = gname
+                except Exception:
+                    pass
+
+                groups_out = []
+                for g in by_jid.values():
+                    gname = str(g.get("group_name") or g.get("group_jid") or "")
+                    seeded = _is_target_group(gname)
+                    mm = str(g.get("manual_mode") or "auto").lower()
+                    score = float(g.get("learned_score") or 0.0)
+                    warm = bool(g.get("warm_recent", False))
+                    if mm == "muted":
+                        eff = "muted"
+                        badge = "Muted"
+                    elif mm == "mentions_only":
+                        eff = "mentions_only"
+                        badge = "Mentions Only"
+                    elif mm == "active":
+                        eff = "active"
+                        badge = "Always Active"
+                    elif auto_learn_on and (score >= 0.30 or warm):
+                        eff = "active"
+                        badge = "Learned Active"
+                    elif seeded:
+                        eff = "active"
+                        badge = "Default Active"
+                    else:
+                        eff = "mentions_only"
+                        badge = "Passive (Mentions Only)"
+                    g["is_seeded"] = seeded
+                    g["effective_mode"] = eff
+                    g["status_badge"] = badge
+                    groups_out.append(g)
+
+                groups_out.sort(
+                    key=lambda x: (
+                        0 if x["effective_mode"] == "active" else (1 if x["effective_mode"] == "mentions_only" else 2),
+                        -int(x.get("owner_msgs") or 0),
+                        -float(x.get("learned_score") or 0.0),
+                        -float(x.get("last_msg_at") or 0.0),
+                        str(x.get("group_name") or "").lower(),
+                    )
+                )
+                return self._send_json(200, {"ok": True, "groups": groups_out})
+
             if path_only == "/api/monitor":
                 user = self._require_auth()
                 if not user:
@@ -1283,6 +1425,7 @@ def _start_callback_and_monitor_server(
                     worker_st["pairing_pending"] = False
                 key_st = processor.brain.get_key_status()
                 user_keys = Config.get_api_key_entries(db=db, user_id=user["id"])
+                live_settings = Config.get_bot_settings(db=db, user_id=user["id"])
                 return self._send_json(200, {
                     "ok": True,
                     "app": "autobot-bailey",
@@ -1294,7 +1437,9 @@ def _start_callback_and_monitor_server(
                     "active_model": key_st.get("active_model") or "",
                     "pause_mode": pause_mode,
                     "location": Config.get_live_location(db=db, user_id=user["id"]),
-                    "owner_takeover_sec": int(processor.owner_takeover_sec),
+                    "bot_settings": live_settings,
+                    "owner_takeover_sec": int(live_settings.get("dm_cooldown_sec", 35)),
+                    "group_cooldown_sec": int(live_settings.get("group_cooldown_sec", 15)),
                     "worker": worker_st,
                     "pacer": pacer.get_stats(),
                     "activity": activity,
@@ -1541,6 +1686,64 @@ def _start_callback_and_monitor_server(
                 if not deleted:
                     return self._send_json(404, {"ok": False, "error": "Saved place not found."})
                 return self._send_json(200, {"ok": True, "places": db.list_user_places(int(user["id"]))})
+            if path_only == "/api/settings":
+                user = self._require_auth()
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                uid = int(user["id"])
+                if payload.get("reset"):
+                    updates = dict(db.DEFAULT_BOT_SETTINGS)
+                else:
+                    updates = payload
+                saved = Config.save_bot_settings(updates, db=db, user_id=uid)
+                if user.get("role") == "owner":
+                    processor.owner_takeover_sec = int(saved.get("dm_cooldown_sec", 35))
+                record_activity(
+                    "sys",
+                    "Settings",
+                    f"@{user['username']} updated prompt/behavior (group pause {saved['group_cooldown_sec']}s, DM pause {saved['dm_cooldown_sec']}s, engagement: {saved['group_engagement']}, vibe: {saved['vibe_style']})",
+                )
+                return self._send_json(200, {
+                    "ok": True,
+                    "settings": saved,
+                    "defaults": dict(db.DEFAULT_BOT_SETTINGS),
+                    "message": "Bot prompt & behavior settings saved and applied live.",
+                })
+            if path_only == "/api/groups/mode":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                gjid = str(payload.get("group_jid") or payload.get("jid") or "").strip()
+                gname = str(payload.get("group_name") or payload.get("name") or "").strip()
+                mode = str(payload.get("mode") or payload.get("manual_mode") or "auto").strip().lower()
+                if not gjid and not gname:
+                    return self._send_json(400, {"ok": False, "error": "Provide a group_jid or group_name."})
+                if mode not in ("auto", "active", "mentions_only", "muted"):
+                    return self._send_json(400, {"ok": False, "error": "Invalid mode. Use auto, active, mentions_only, or muted."})
+                updated = db.set_group_mode(gjid, mode, group_name=gname)
+                label_map = {
+                    "auto": "Auto-Learn",
+                    "active": "Always Active",
+                    "mentions_only": "Mentions Only",
+                    "muted": "Muted",
+                }
+                disp_name = updated.get("group_name") or gname or gjid
+                record_activity(
+                    "sys",
+                    disp_name,
+                    f"@{user['username']} set group mode to {label_map.get(mode, mode)}",
+                )
+                return self._send_json(200, {
+                    "ok": True,
+                    "group": updated,
+                    "message": f"'{disp_name}' set to {label_map.get(mode, mode)}.",
+                })
             if path_only == "/api/keys":
                 user = self._require_auth()
                 if not user:

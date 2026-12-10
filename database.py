@@ -192,6 +192,26 @@ class UdoDB:
                             UNIQUE(user_id, name)
                         )''')
 
+            # 13. Self-Learned Group Engagement (Auto-learns casual vs passive groups)
+            c.execute('''CREATE TABLE IF NOT EXISTS group_engagement (
+                            group_jid TEXT PRIMARY KEY,
+                            group_name TEXT DEFAULT '',
+                            owner_msgs INTEGER DEFAULT 0,
+                            total_msgs INTEGER DEFAULT 0,
+                            last_owner_msg_at REAL DEFAULT 0,
+                            last_msg_at REAL DEFAULT 0,
+                            manual_mode TEXT DEFAULT 'auto',
+                            learned_score REAL DEFAULT 0.0,
+                            updated_at REAL
+                        )''')
+
+            # 14. Per-User Live Bot Prompt & Behavior Settings
+            c.execute('''CREATE TABLE IF NOT EXISTS user_bot_settings (
+                            user_id INTEGER PRIMARY KEY,
+                            settings_json TEXT NOT NULL,
+                            updated_at REAL
+                        )''')
+
             conn.commit()
         finally:
             conn.close()
@@ -1186,4 +1206,363 @@ class UdoDB:
             return self._execute_with_retry(op)
         except Exception:
             return False
+
+    # --- SELF-LEARNED GROUP ENGAGEMENT ---
+    @staticmethod
+    def _compute_group_score(owner_msgs: int, total_msgs: int, last_owner_msg_at: float, now: float = None) -> float:
+        """
+        Computes a 0.0..1.0 casual engagement score for a group based purely on
+        whether and how recently the owner actually participates in it.
+        """
+        if owner_msgs <= 0:
+            return 0.0
+        now_ts = float(now if now is not None else time.time())
+        ratio = owner_msgs / max(float(total_msgs or owner_msgs), 1.0)
+        ratio_score = min(1.0, ratio * 5.0)       # >= 20% participation -> 1.0
+        volume_score = min(1.0, owner_msgs / 3.0) # 1 msg -> 0.33, 3+ msgs -> 1.0
+        base = (0.55 * volume_score) + (0.45 * ratio_score)
+
+        age_sec = max(0.0, now_ts - float(last_owner_msg_at or 0.0))
+        if last_owner_msg_at and age_sec <= 1800:         # Chatted in last 30m (warm!)
+            recency = 0.40
+        elif last_owner_msg_at and age_sec <= 86400:      # Chatted in last 24h
+            recency = 0.25
+        elif last_owner_msg_at and age_sec <= 14 * 86400: # Chatted in last 14d
+            recency = 0.12
+        else:
+            recency = 0.0
+        return round(min(1.0, max(0.0, base + recency)), 3)
+
+    def record_group_activity(self, group_jid: str, group_name: str = "", is_owner: bool = False, ts: float = None) -> dict:
+        gjid = str(group_jid or "").strip()
+        gname = str(group_name or "").strip()
+        if not gjid and not gname:
+            return {}
+        key = gjid or f"name:{gname.lower()}"
+        now = time.time()
+        event_ts = float(ts if ts is not None else now)
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    SELECT group_name, owner_msgs, total_msgs, last_owner_msg_at, last_msg_at, manual_mode
+                    FROM group_engagement WHERE group_jid = ?
+                    """,
+                    (key,),
+                )
+                row = c.fetchone()
+                if row:
+                    cur_name = gname or row[0] or key
+                    owner_msgs = int(row[1] or 0) + (1 if is_owner else 0)
+                    total_msgs = int(row[2] or 0) + 1
+                    last_owner = max(float(row[3] or 0.0), event_ts) if is_owner else float(row[3] or 0.0)
+                    last_msg = max(float(row[4] or 0.0), event_ts)
+                    manual_mode = row[5] or "auto"
+                else:
+                    cur_name = gname or key
+                    owner_msgs = 1 if is_owner else 0
+                    total_msgs = 1
+                    last_owner = event_ts if is_owner else 0.0
+                    last_msg = event_ts
+                    manual_mode = "auto"
+
+                score = self._compute_group_score(owner_msgs, total_msgs, last_owner, now=now)
+                c.execute(
+                    """
+                    INSERT INTO group_engagement
+                        (group_jid, group_name, owner_msgs, total_msgs, last_owner_msg_at, last_msg_at, manual_mode, learned_score, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(group_jid) DO UPDATE SET
+                        group_name = excluded.group_name,
+                        owner_msgs = excluded.owner_msgs,
+                        total_msgs = excluded.total_msgs,
+                        last_owner_msg_at = excluded.last_owner_msg_at,
+                        last_msg_at = excluded.last_msg_at,
+                        learned_score = excluded.learned_score,
+                        updated_at = excluded.updated_at
+                    """,
+                    (key, cur_name, owner_msgs, total_msgs, last_owner, last_msg, manual_mode, score, now),
+                )
+                conn.commit()
+                return {
+                    "group_jid": key,
+                    "group_name": cur_name,
+                    "owner_msgs": owner_msgs,
+                    "total_msgs": total_msgs,
+                    "last_owner_msg_at": last_owner,
+                    "last_msg_at": last_msg,
+                    "manual_mode": manual_mode,
+                    "learned_score": score,
+                    "warm_recent": bool(last_owner and (now - last_owner) <= 1800),
+                }
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return {}
+
+    def set_group_mode(self, group_jid: str, manual_mode: str, group_name: str = "") -> dict:
+        gjid = str(group_jid or "").strip()
+        gname = str(group_name or "").strip()
+        mode = str(manual_mode or "auto").strip().lower()
+        if mode not in ("auto", "active", "mentions_only", "muted"):
+            mode = "auto"
+        key = gjid or (f"name:{gname.lower()}" if gname else "")
+        if not key:
+            return {}
+        now = time.time()
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    SELECT group_name, owner_msgs, total_msgs, last_owner_msg_at, last_msg_at, learned_score
+                    FROM group_engagement WHERE group_jid = ?
+                    """,
+                    (key,),
+                )
+                row = c.fetchone()
+                if row:
+                    cur_name = gname or row[0] or key
+                    c.execute(
+                        "UPDATE group_engagement SET manual_mode = ?, group_name = ?, updated_at = ? WHERE group_jid = ?",
+                        (mode, cur_name, now, key),
+                    )
+                else:
+                    cur_name = gname or key
+                    c.execute(
+                        """
+                        INSERT INTO group_engagement
+                            (group_jid, group_name, owner_msgs, total_msgs, last_owner_msg_at, last_msg_at, manual_mode, learned_score, updated_at)
+                        VALUES (?, ?, 0, 0, 0, 0, ?, 0.0, ?)
+                        """,
+                        (key, cur_name, mode, now),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+
+        self._execute_with_retry(op)
+        return self.get_group_engagement(key, group_name=gname)
+
+    def get_group_engagement(self, group_jid: str = "", group_name: str = "") -> dict:
+        gjid = str(group_jid or "").strip()
+        gname = str(group_name or "").strip()
+        now = time.time()
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                row = None
+                if gjid:
+                    c.execute(
+                        """
+                        SELECT group_jid, group_name, owner_msgs, total_msgs, last_owner_msg_at, last_msg_at, manual_mode
+                        FROM group_engagement WHERE group_jid = ?
+                        """,
+                        (gjid,),
+                    )
+                    row = c.fetchone()
+                if not row and gname:
+                    c.execute(
+                        """
+                        SELECT group_jid, group_name, owner_msgs, total_msgs, last_owner_msg_at, last_msg_at, manual_mode
+                        FROM group_engagement WHERE lower(group_name) = lower(?)
+                        ORDER BY owner_msgs DESC, last_msg_at DESC LIMIT 1
+                        """,
+                        (gname,),
+                    )
+                    row = c.fetchone()
+                if not row:
+                    return {
+                        "group_jid": gjid,
+                        "group_name": gname,
+                        "owner_msgs": 0,
+                        "total_msgs": 0,
+                        "last_owner_msg_at": 0.0,
+                        "last_msg_at": 0.0,
+                        "manual_mode": "auto",
+                        "learned_score": 0.0,
+                        "warm_recent": False,
+                    }
+                owner_msgs = int(row[2] or 0)
+                total_msgs = int(row[3] or 0)
+                last_owner = float(row[4] or 0.0)
+                score = self._compute_group_score(owner_msgs, total_msgs, last_owner, now=now)
+                return {
+                    "group_jid": row[0],
+                    "group_name": row[1] or gname or row[0],
+                    "owner_msgs": owner_msgs,
+                    "total_msgs": total_msgs,
+                    "last_owner_msg_at": last_owner,
+                    "last_msg_at": float(row[5] or 0.0),
+                    "manual_mode": row[6] or "auto",
+                    "learned_score": score,
+                    "warm_recent": bool(last_owner and (now - last_owner) <= 1800),
+                }
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return {
+                "group_jid": gjid,
+                "group_name": gname,
+                "owner_msgs": 0,
+                "total_msgs": 0,
+                "last_owner_msg_at": 0.0,
+                "last_msg_at": 0.0,
+                "manual_mode": "auto",
+                "learned_score": 0.0,
+                "warm_recent": False,
+            }
+
+    def list_group_engagements(self) -> list:
+        now = time.time()
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    SELECT group_jid, group_name, owner_msgs, total_msgs, last_owner_msg_at, last_msg_at, manual_mode
+                    FROM group_engagement
+                    ORDER BY
+                        CASE manual_mode WHEN 'active' THEN 0 WHEN 'auto' THEN 1 WHEN 'mentions_only' THEN 2 ELSE 3 END,
+                        owner_msgs DESC,
+                        last_msg_at DESC
+                    """
+                )
+                rows = []
+                for r in c.fetchall():
+                    owner_msgs = int(r[2] or 0)
+                    total_msgs = int(r[3] or 0)
+                    last_owner = float(r[4] or 0.0)
+                    score = self._compute_group_score(owner_msgs, total_msgs, last_owner, now=now)
+                    rows.append({
+                        "group_jid": r[0],
+                        "group_name": r[1] or r[0],
+                        "owner_msgs": owner_msgs,
+                        "total_msgs": total_msgs,
+                        "last_owner_msg_at": last_owner,
+                        "last_msg_at": float(r[5] or 0.0),
+                        "manual_mode": r[6] or "auto",
+                        "learned_score": score,
+                        "warm_recent": bool(last_owner and (now - last_owner) <= 1800),
+                    })
+                return rows
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return []
+
+    # --- LIVE PROMPT & BOT BEHAVIOR SETTINGS ---
+    DEFAULT_BOT_SETTINGS = {
+        "custom_prompt": "",
+        "vibe_style": "match",          # match | pidgin | casual_english | pure_english
+        "reply_length": "short",        # ultra_short | short | natural
+        "group_engagement": "balanced", # chill | balanced | active
+        "auto_learn_groups": True,
+        "group_cooldown_sec": 15,
+        "dm_cooldown_sec": 35,
+        "always_reply_mentions": True,
+    }
+
+    @classmethod
+    def sanitize_bot_settings(cls, raw: dict) -> dict:
+        out = dict(cls.DEFAULT_BOT_SETTINGS)
+        if not isinstance(raw, dict):
+            return out
+        if "custom_prompt" in raw:
+            out["custom_prompt"] = str(raw.get("custom_prompt") or "").strip()[:2000]
+        if str(raw.get("vibe_style") or "").strip().lower() in ("match", "pidgin", "casual_english", "pure_english"):
+            out["vibe_style"] = str(raw["vibe_style"]).strip().lower()
+        if str(raw.get("reply_length") or "").strip().lower() in ("ultra_short", "short", "natural"):
+            out["reply_length"] = str(raw["reply_length"]).strip().lower()
+        if str(raw.get("group_engagement") or "").strip().lower() in ("chill", "balanced", "active"):
+            out["group_engagement"] = str(raw["group_engagement"]).strip().lower()
+        if "auto_learn_groups" in raw:
+            out["auto_learn_groups"] = bool(raw.get("auto_learn_groups"))
+        if "always_reply_mentions" in raw:
+            out["always_reply_mentions"] = bool(raw.get("always_reply_mentions"))
+        for key, lo, hi in (("group_cooldown_sec", 0, 180), ("dm_cooldown_sec", 0, 180)):
+            if key in raw and raw.get(key) is not None and str(raw.get(key)).strip() != "":
+                try:
+                    val = int(float(raw.get(key)))
+                    out[key] = max(lo, min(hi, val))
+                except Exception:
+                    pass
+        return out
+
+    def get_bot_settings(self, user_id: int = None) -> dict:
+        import json as _json
+        uid = int(user_id) if user_id is not None else 0
+        if uid <= 0:
+            owner = self.get_owner_user()
+            uid = int(owner["id"]) if owner else 0
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("SELECT settings_json FROM user_bot_settings WHERE user_id = ?", (uid,))
+                row = c.fetchone()
+                if not row and uid != 0:
+                    c.execute("SELECT settings_json FROM user_bot_settings ORDER BY updated_at DESC LIMIT 1")
+                    row = c.fetchone()
+                if row and row[0]:
+                    return self.sanitize_bot_settings(_json.loads(row[0]))
+                return dict(self.DEFAULT_BOT_SETTINGS)
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return dict(self.DEFAULT_BOT_SETTINGS)
+
+    def save_bot_settings(self, user_id: int, updates: dict) -> dict:
+        import json as _json
+        uid = int(user_id)
+        current = self.get_bot_settings(uid)
+        merged = dict(current)
+        if isinstance(updates, dict):
+            merged.update(updates)
+        clean = self.sanitize_bot_settings(merged)
+        now = time.time()
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    INSERT INTO user_bot_settings (user_id, settings_json, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(user_id) DO UPDATE SET
+                        settings_json = excluded.settings_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (uid, _json.dumps(clean), now),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        self._execute_with_retry(op)
+        return clean
+
 

@@ -103,24 +103,34 @@ def _passes_security_and_bans(bot, group_name, sender, message, is_mentioned):
     return True
 
 
-def _decide_reply_from_intent(intent):
-    """Determines if the bot should reply based on the calculated AI intent probability."""
+def _decide_reply_from_intent(intent, engagement_score=0.5, level="balanced", warm_recent=False):
+    """Determines if the bot should reply based on intent, learned group engagement, and live settings."""
     probabilities = {
-        "ACADEMIC": 0.5,
-        "CHALLENGE": 0.9,
-        "ROAST_BOT": 0.9,
-        "REQUEST": 0.6,
-        "QUESTION": 0.4,
-        "ROAST_OTHER": 0.2,
-        "STORY": 0.1,
-        "NOISE": 0.0
+        "ACADEMIC": 0.55,
+        "CHALLENGE": 0.90,
+        "ROAST_BOT": 0.95,
+        "REQUEST": 0.65,
+        "QUESTION": 0.50,
+        "ROAST_OTHER": 0.35,
+        "STORY": 0.30,
+        "NOISE": 0.0,
     }
-    chance = probabilities.get(intent, 0.0)
+    base = probabilities.get(intent, 0.0)
+    if base <= 0.0:
+        return False
+
+    level_mult = {"chill": 0.65, "balanced": 1.0, "active": 1.45}.get(str(level or "balanced").lower(), 1.0)
+    # Scale gently with learned engagement (0.30 -> ~0.75x, 1.0 -> 1.15x)
+    score_mult = 0.65 + (0.50 * min(1.0, max(0.0, float(engagement_score or 0.0))))
+    warm_bonus = 0.28 if warm_recent else 0.0
+
+    chance = min(0.95, max(0.05, (base * level_mult * score_mult) + warm_bonus))
     return random.random() < chance
 
 
 def handle_group(bot, brain, group_name, sender, message, vip_image, quote_element=None, quote_text=None,
-                 is_quote_reply_to_me=False, is_target_group=False, document_path=None, audio_path=None, quote_id=None):
+                 is_quote_reply_to_me=False, is_target_group=False, document_path=None, audio_path=None,
+                 quote_id=None, engagement_profile=None, bot_settings=None):
     msg_lower = message.lower()
 
     # --- 0. IGNORE BOTS & MEDIA ARTIFACTS & @ALL PINGS ---
@@ -132,11 +142,37 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
             print("   📢 General @all ping detected. Ignoring.")
             return None
 
+    profile = engagement_profile if isinstance(engagement_profile, dict) else {}
+    settings = bot_settings if isinstance(bot_settings, dict) else (
+        Config.get_bot_settings() if hasattr(Config, "get_bot_settings") else {}
+    )
+    manual_mode = str(profile.get("manual_mode") or "auto").lower()
+    learned_score = float(profile.get("learned_score") or 0.0)
+    warm_recent = bool(profile.get("warm_recent", False))
+    auto_learn_on = bool(settings.get("auto_learn_groups", True))
+    engagement_level = str(settings.get("group_engagement") or "balanced").lower()
+
+    # Respect explicit Mute override completely
+    if manual_mode == "muted":
+        return None
+
     # --- 1. MENTION CHECK ---
     is_mentioned, trigger_reason = _is_bot_mentioned(message, is_quote_reply_to_me)
 
-    # --- 2. TARGET GROUP FILTER ---
-    if not is_mentioned and not is_target_group:
+    # --- 2. LEARNED / CONFIGURED GROUP ENGAGEMENT FILTER ---
+    if manual_mode == "active":
+        is_engaged_group = True
+        effective_score = max(0.85, learned_score)
+    elif manual_mode == "mentions_only":
+        is_engaged_group = False
+        effective_score = 0.0
+    else:
+        # Auto mode: engage if Udo learned you casually chat here (score >= 0.30) OR it's a seeded target group
+        learned_active = auto_learn_on and (learned_score >= 0.30 or warm_recent)
+        is_engaged_group = bool(learned_active or is_target_group)
+        effective_score = max(learned_score, 0.55 if is_target_group else 0.0)
+
+    if not is_mentioned and not is_engaged_group:
         return None
 
     # --- 3. SECURITY & BANS ---
@@ -151,11 +187,17 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
         should_reply = True
         print(f"   🎯 Triggered: Direct Mention ({trigger_reason})")
     else:
-        print(f"   🧠 Analyzing Intent for: '{message[:30]}...'")
-        # Now passing group_name so the AI can fetch the recent context!
+        if "[sticker]" in msg_lower:
+            return None
+        print(f"   🧠 Analyzing Intent for '{group_name}' (score={effective_score:.2f}, warm={warm_recent}, level={engagement_level}): '{message[:30]}...'")
         intent = get_ai_intent(brain, group_name, message, sender, quote_text)
         print(f"   📊 AI Verdict: {intent}")
-        should_reply = _decide_reply_from_intent(intent)
+        should_reply = _decide_reply_from_intent(
+            intent,
+            engagement_score=effective_score,
+            level=engagement_level,
+            warm_recent=warm_recent,
+        )
 
     # --- 5. EXECUTE REPLY ---
     if should_reply:
@@ -165,21 +207,26 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
         # Build Context
         full_context = message
         if not is_mentioned and intent:
-            full_context += f" [System Note: You decided to reply because you detected this as a {intent}.]"
+            full_context += f" [System Note: You decided to reply in this casual group because you detected this as a {intent}.]"
 
-        # --- ORIGINAL (COMMENTED OUT) ---
-        # img_to_analyze = vip_image if vip_image else (bot.get_last_image() if "Image" in message else None)
-
-        # --- UPDATED: Single-Run Visual Scan (Zero-Cost Memory Retention) ---
         img_to_analyze = vip_image if vip_image else (bot.get_last_image() if ("[Image Attached]" in message and not brain.get_image_analysis(group_name)) else None)
         if vip_image:
             full_context += " [Image Attached]"
 
         print("   🧠 Udo is thinking (Group Mode)...")
 
-        reply = brain.generate_reply(group_name, sender, full_context, True, quote_text=quote_text,
-                                     image_data=img_to_analyze, document_path=document_path, audio_path=audio_path,
-                                     is_group=True)
+        reply = brain.generate_reply(
+            group_name,
+            sender,
+            full_context,
+            True,
+            quote_text=quote_text,
+            image_data=img_to_analyze,
+            document_path=document_path,
+            audio_path=audio_path,
+            is_group=True,
+            group_engaged=(is_engaged_group or is_mentioned),
+        )
 
         if reply and "[IGNORE]" not in reply:
             if "[PERSONAL_ALARM]" in reply or "[SILENT_ALARM]" in reply:

@@ -975,7 +975,7 @@ class AIBrain:
             pass
 
     def generate_reply(self, chat_name, sender, message, is_must_reply, quote_text=None, image_data=None,
-                       document_path=None, audio_path=None, is_group=False):
+                       document_path=None, audio_path=None, is_group=False, group_engaged=False):
         is_dm = not is_group
 
         # --- BANNED INPUTS ---
@@ -1151,7 +1151,7 @@ class AIBrain:
         mood_instruction = self.mood_manager.get_mood_instruction(message, sender, is_admin)
 
         system_base = get_personality_prompt(chat_name, message, Config, is_group=is_group,
-                                             mood_instruction=mood_instruction)
+                                             mood_instruction=mood_instruction, group_engaged=group_engaged)
                                              
         # Append dynamic homework override if it was set
         if 'dynamic_homework_override' in locals():

@@ -823,11 +823,42 @@ class Config:
     # --- HUMAN PACER & MANUAL-TAKEOVER SETTINGS ---
     PACER_MAX_REPLIES_10M = 0         # 0 = Unlimited replies (multi-key API pool handles rotation)
     PACER_MIN_CROSS_CHAT_GAP = 1.8    # Gentle spacing (seconds) between replies to different chats
-    OWNER_TAKEOVER_COOLDOWN_SEC = 180 # Seconds to pause bot in a chat after you reply manually
+    OWNER_TAKEOVER_COOLDOWN_SEC = 35  # Default DM step-back (seconds) after you reply manually
+    GROUP_OWNER_COOLDOWN_SEC = 15     # Default Group step-back (seconds) after you reply manually
     PACER_QUIET_HOURS_ENABLED = False # Set True to slow replies late at night
     PACER_QUIET_START_HOUR = 1        # 1:00 AM
     PACER_QUIET_END_HOUR = 6          # 6:00 AM
     PACER_QUIET_MULTIPLIER = 2.2      # Delay multiplier during quiet hours
+
+    @classmethod
+    def get_bot_settings(cls, db=None, user_id=None) -> dict:
+        try:
+            if db is None:
+                from database import UdoDB
+                db = UdoDB()
+            return db.get_bot_settings(user_id=user_id)
+        except Exception:
+            return {
+                "custom_prompt": "",
+                "vibe_style": "match",
+                "reply_length": "short",
+                "group_engagement": "balanced",
+                "auto_learn_groups": True,
+                "group_cooldown_sec": int(cls.GROUP_OWNER_COOLDOWN_SEC),
+                "dm_cooldown_sec": int(cls.OWNER_TAKEOVER_COOLDOWN_SEC),
+                "always_reply_mentions": True,
+            }
+
+    @classmethod
+    def save_bot_settings(cls, updates: dict, db=None, user_id=None) -> dict:
+        if db is None:
+            from database import UdoDB
+            db = UdoDB()
+        uid = int(user_id) if user_id is not None else 0
+        if uid <= 0:
+            owner = db.get_owner_user()
+            uid = int(owner["id"]) if owner else 0
+        return db.save_bot_settings(uid, updates or {})
 
     # --- ORIGINAL (COMMENTED OUT) ---
     # DEBUG_STICK_TO_CHAT = "Nexus-prime"
