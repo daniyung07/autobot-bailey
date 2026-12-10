@@ -1126,18 +1126,78 @@ setInterval(refresh, 2500);
 """
 
 
+_DYNAMIC_PROJECT_PATH_RE = re.compile(r"^/project-([a-z0-9][a-z0-9\-]{0,48})/?$", re.IGNORECASE)
+
+
 def _project_name_for_user(user) -> str:
     """Computes the dynamic app title ('Project <DisplayName>') for the logged-in user (default: Project Udo)."""
     if isinstance(user, dict):
         raw = str(user.get("display_name") or user.get("username") or "").strip()
+    elif isinstance(user, str):
+        raw = user.strip()
     else:
         raw = ""
     if not raw:
         return "Project Udo"
-    if raw.lower().startswith("project "):
-        tail = raw[8:].strip()
-        return f"Project {tail}" if tail else "Project Udo"
-    return f"Project {raw}"
+    stripped = re.sub(r"^project[\s\-_]+", "", raw, flags=re.IGNORECASE).strip()
+    if not stripped:
+        return "Project Udo"
+    return f"Project {stripped}"
+
+
+def _project_slug_for_user(user) -> str:
+    """Computes the dynamic URL slug ('project-<slug>') for the logged-in user (default: project-udo)."""
+    app_name = _project_name_for_user(user)
+    tail = re.sub(r"^project[\s\-_]+", "", app_name, flags=re.IGNORECASE).strip().lower()
+    tail_slug = re.sub(r"[^a-z0-9]+", "-", tail).strip("-")
+    if len(tail_slug) > 40:
+        tail_slug = tail_slug[:40].rstrip("-")
+    return f"project-{tail_slug}" if tail_slug else "project-udo"
+
+
+def _project_path_for_user(user) -> str:
+    """Returns the dynamic URL path ('/project-<slug>') for the user (default: /project-udo)."""
+    return "/" + _project_slug_for_user(user)
+
+
+def _project_name_from_path(path_only: str) -> str:
+    """Parses a dynamic '/project-<slug>' path into a title like 'Project Daniel', or '' if not a project path."""
+    m = _DYNAMIC_PROJECT_PATH_RE.fullmatch(str(path_only or "").strip())
+    if not m:
+        return ""
+    words = [w for w in m.group(1).split("-") if w]
+    if not words:
+        return ""
+    pretty = " ".join(w[0].upper() + w[1:].lower() for w in words)
+    return f"Project {pretty}"
+
+
+def _is_dynamic_project_path(path_only: str) -> bool:
+    return bool(_DYNAMIC_PROJECT_PATH_RE.fullmatch(str(path_only or "").strip()))
+
+
+def _render_branded_index_html(raw_html: str, app_name: str) -> bytes:
+    """Injects the resolved dynamic app name into <title> and OpenGraph meta tags safely."""
+    safe_name = html.escape(str(app_name or "Project Udo"), quote=True)
+    rendered = re.sub(
+        r"<title>[^<]*</title>",
+        lambda _m: f"<title>{safe_name} — Live Monitor</title>",
+        raw_html,
+        count=1,
+    )
+    rendered = re.sub(
+        r'(<meta\s+property="og:title"\s+content=")[^"]*(")',
+        lambda m: f"{m.group(1)}{safe_name} — Live Monitor{m.group(2)}",
+        rendered,
+        count=1,
+    )
+    rendered = re.sub(
+        r'(<meta\s+property="og:description"\s+content=")[^"]*(")',
+        lambda m: f"{m.group(1)}{safe_name} live dashboard &amp; autonomous WhatsApp assistant.{m.group(2)}",
+        rendered,
+        count=1,
+    )
+    return rendered.encode("utf-8")
 
 
 def _start_callback_and_monitor_server(
@@ -1347,11 +1407,17 @@ def _start_callback_and_monitor_server(
         def do_GET(self):
             parsed = urllib.parse.urlparse(self.path or "/")
             path_only = parsed.path
-            if path_only in ("/", "/index.html"):
+            if path_only in ("/", "/index.html", "/monitor") or _is_dynamic_project_path(path_only):
                 if os.path.exists(index_path):
-                    body = open(index_path, "rb").read()
+                    raw_html = open(index_path, "r", encoding="utf-8").read()
                 else:
-                    body = MONITOR_HTML.encode("utf-8")
+                    raw_html = MONITOR_HTML
+                session_user = self._get_current_user()
+                if session_user:
+                    page_app_name = _project_name_for_user(session_user)
+                else:
+                    page_app_name = _project_name_from_path(path_only) or "Project Udo"
+                body = _render_branded_index_html(raw_html, page_app_name)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-cache")
@@ -1383,6 +1449,7 @@ def _start_callback_and_monitor_server(
                     "has_users": db.count_users() > 0,
                     "user": user,
                     "app_name": _project_name_for_user(user),
+                    "app_path": _project_path_for_user(user),
                 })
 
             if path_only == "/api/keys":
@@ -1397,7 +1464,13 @@ def _start_callback_and_monitor_server(
                 if not user:
                     return
                 loc_info = Config.get_live_location(db=db, user_id=user["id"])
-                return self._send_json(200, {"ok": True, **loc_info, "user": user, "app_name": _project_name_for_user(user)})
+                return self._send_json(200, {
+                    "ok": True,
+                    **loc_info,
+                    "user": user,
+                    "app_name": _project_name_for_user(user),
+                    "app_path": _project_path_for_user(user),
+                })
 
             if path_only == "/api/location/places":
                 user = self._require_auth()
@@ -1521,6 +1594,8 @@ def _start_callback_and_monitor_server(
                 return self._send_json(200, {
                     "ok": True,
                     "app": "autobot-bailey",
+                    "app_name": _project_name_for_user(user),
+                    "app_path": _project_path_for_user(user),
                     "engine": "baileys",
                     "login_required": True,
                     "user": user,
@@ -1621,6 +1696,7 @@ def _start_callback_and_monitor_server(
                         "token": token,
                         "user": user,
                         "app_name": _project_name_for_user(user),
+                        "app_path": _project_path_for_user(user),
                         "message": f"Welcome to {_project_name_for_user(user)}, {user['display_name']}!",
                     },
                     extra_headers=[self._session_cookie_header(token)],
@@ -1646,6 +1722,7 @@ def _start_callback_and_monitor_server(
                         "token": token,
                         "user": user,
                         "app_name": _project_name_for_user(user),
+                        "app_path": _project_path_for_user(user),
                         "message": f"Signed in to {_project_name_for_user(user)} as @{user['username']}.",
                     },
                     extra_headers=[self._session_cookie_header(token)],
@@ -1663,14 +1740,16 @@ def _start_callback_and_monitor_server(
                 if upd_err or not updated_user:
                     return self._send_json(400, {"ok": False, "error": upd_err or "Could not update name."})
                 app_name = _project_name_for_user(updated_user)
-                record_activity("sys", "Account", f"@{updated_user['username']} updated app name to {app_name}")
+                app_path = _project_path_for_user(updated_user)
+                record_activity("sys", "Account", f"@{updated_user['username']} updated app name to {app_name} ({app_path})")
                 return self._send_json(
                     200,
                     {
                         "ok": True,
                         "user": updated_user,
                         "app_name": app_name,
-                        "message": f"App renamed to {app_name}!",
+                        "app_path": app_path,
+                        "message": f"App renamed to {app_name} ({app_path})!",
                     },
                 )
 

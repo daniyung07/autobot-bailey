@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Project Udo — Live Monitor</title>
+  <meta property="og:title" content="Project Udo — Live Monitor" />
+  <meta property="og:description" content="Project Udo live dashboard &amp; autonomous WhatsApp assistant." />
   <style>
     :root {
       --bg: #f8fafc;
@@ -787,7 +789,10 @@
       <div class="hero-top">
         <div>
           <h1 id="hero-title">Project Udo Live Monitor</h1>
-          <p class="sub">Direct Baileys WebSocket engine &middot; Unlimited replies &middot; Unique user accounts &middot; Dynamic per-user naming.</p>
+          <p class="sub">Direct Baileys WebSocket engine &middot; Unlimited replies &middot; Unique user accounts &middot; Dynamic per-user naming &amp; link.</p>
+          <div style="margin-top:0.45rem;display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+            <button type="button" id="app-link-pill" class="badge ok" style="cursor:pointer;" title="Click to copy your dynamic app link" onclick="copyDynamicLink()">/project-udo &middot; Copy Link</button>
+          </div>
         </div>
         <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
           <a class="btn btn-blue" style="text-decoration:none;" href="https://github.com/daniyung07/autobot-bailey/releases/latest/download/ProjectUdo.apk">Android APK</a>
@@ -1146,15 +1151,50 @@
     function getProjectAppName(user) {
       const raw = user ? String(user.display_name || user.username || '').trim() : '';
       if (!raw) return 'Project Udo';
-      if (raw.toLowerCase().startsWith('project ')) {
-        const tail = raw.slice(8).trim();
-        return tail ? ('Project ' + tail) : 'Project Udo';
+      const stripped = raw.replace(/^project[\s\-_]+/i, '').trim();
+      return stripped ? ('Project ' + stripped) : 'Project Udo';
+    }
+
+    function getProjectSlug(user) {
+      const appName = getProjectAppName(user);
+      const tail = appName.replace(/^project[\s\-_]+/i, '').trim().toLowerCase();
+      let tailSlug = tail.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+      if (tailSlug.length > 40) {
+        tailSlug = tailSlug.slice(0, 40).replace(/-+$/g, '');
       }
-      return 'Project ' + raw;
+      return tailSlug ? ('project-' + tailSlug) : 'project-udo';
+    }
+
+    function getProjectPath(user) {
+      return '/' + getProjectSlug(user);
+    }
+
+    function getProjectNameFromUrl() {
+      if (location.protocol === 'file:') return '';
+      const m = String(location.pathname || '').match(/^\/project-([a-z0-9][a-z0-9\-]{0,48})\/?$/i);
+      if (!m) return '';
+      const words = m[1].split('-').filter(Boolean);
+      if (!words.length) return '';
+      return 'Project ' + words.map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+    }
+
+    function getDynamicAppUrl(user) {
+      const appPath = getProjectPath(user);
+      if (location.protocol === 'file:') return appPath;
+      return location.origin + appPath;
+    }
+
+    function copyDynamicLink() {
+      copyText(getDynamicAppUrl(currentUser));
     }
 
     function applyDynamicAppBranding(user) {
-      const appName = getProjectAppName(user);
+      const urlBrand = !user ? getProjectNameFromUrl() : '';
+      const appName = user ? getProjectAppName(user) : (urlBrand || 'Project Udo');
+      const appPath = user
+        ? getProjectPath(user)
+        : (urlBrand ? ('/' + getProjectSlug({ display_name: urlBrand })) : '/project-udo');
+
       document.title = appName + ' — Live Monitor';
       const brandEl = document.getElementById('brand-title');
       if (brandEl) brandEl.textContent = appName;
@@ -1162,10 +1202,23 @@
       if (heroEl) heroEl.textContent = appName + ' Live Monitor';
       const footerEl = document.getElementById('footer-brand');
       if (footerEl) footerEl.textContent = appName;
+      const linkPill = document.getElementById('app-link-pill');
+      if (linkPill) {
+        linkPill.textContent = appPath + ' · Copy Link';
+        linkPill.title = 'Click to copy ' + (location.protocol === 'file:' ? appPath : (location.origin + appPath));
+      }
       const uBadge = document.getElementById('user-badge');
       if (uBadge && user) {
         const label = String(user.display_name || user.username || 'user').trim();
         uBadge.textContent = label + ' ✎';
+      }
+      if (user && location.protocol !== 'file:') {
+        try {
+          const targetUrl = appPath + (location.hash || '');
+          if (location.pathname !== appPath) {
+            window.history.replaceState(null, '', targetUrl);
+          }
+        } catch (e) {}
       }
     }
 
@@ -1173,7 +1226,7 @@
       if (!currentUser) return;
       const currentName = String(currentUser.display_name || currentUser.username || '').trim();
       const next = window.prompt(
-        'Enter your name (the app will dynamically become "Project <Name>", e.g. Udo → Project Udo, Daniel → Project Daniel):',
+        'Enter your name (updates app name & link, e.g. Udo → Project Udo /project-udo, Daniel → Project Daniel /project-daniel):',
         currentName
       );
       if (next === null) return;
@@ -1200,7 +1253,7 @@
             window.BaileyNative.onProfileUpdated(currentUser.display_name || clean);
           }
         } catch (e) {}
-        showToast(d.message || ('Renamed to ' + getProjectAppName(currentUser)));
+        showToast(d.message || ('Renamed to ' + getProjectAppName(currentUser) + ' (' + getProjectPath(currentUser) + ')'));
       } catch (e) {
         showToast('Could not reach backend to save name.');
       }
@@ -1242,10 +1295,13 @@
     function setAuthMode(mode) {
       authMode = mode === 'register' ? 'register' : 'login';
       const isReg = authMode === 'register';
+      const authAppName = getProjectNameFromUrl() || 'Project Udo';
       document.getElementById('auth-tab-login').classList.toggle('active', !isReg);
       document.getElementById('auth-tab-register').classList.toggle('active', isReg);
       document.getElementById('auth-display-wrap').style.display = isReg ? 'flex' : 'none';
-      document.getElementById('auth-title').textContent = isReg ? 'Create Project Udo Account' : 'Sign In to Project Udo';
+      document.getElementById('auth-title').textContent = isReg
+        ? ('Create ' + authAppName + ' Account')
+        : ('Sign In to ' + authAppName);
       document.getElementById('btn-auth-submit').textContent = isReg ? 'Create Account' : 'Sign In';
       document.getElementById('auth-password').setAttribute('autocomplete', isReg ? 'new-password' : 'current-password');
       const errEl = document.getElementById('auth-error');
@@ -1350,6 +1406,11 @@
         navigator.geolocation.clearWatch(gpsWatchId);
         gpsWatchId = null;
       }
+      if (location.protocol !== 'file:') {
+        try {
+          window.history.replaceState(null, '', '/');
+        } catch (e) {}
+      }
       showToast('Signed out');
       showAuthScreen(true);
     }
@@ -1392,10 +1453,26 @@
     }
 
     function copyText(text) {
+      const val = String(text || '');
+      const fallbackCopy = () => {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = val;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+        } catch (e) {}
+      };
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).catch(() => {});
+        navigator.clipboard.writeText(val).catch(fallbackCopy);
+      } else {
+        fallbackCopy();
       }
-      showToast('Copied: ' + text);
+      showToast('Copied: ' + val);
     }
 
     function esc(s) {
@@ -1432,7 +1509,8 @@
         }
       }
       try {
-        history.replaceState(null, '', '#' + activeTab);
+        const basePath = (currentUser && location.protocol !== 'file:') ? getProjectPath(currentUser) : '';
+        history.replaceState(null, '', basePath + '#' + activeTab);
       } catch (e) {}
       if (activeTab === 'keys') {
         loadKeys();
@@ -2474,6 +2552,14 @@
         const r = await apiFetch('/api/monitor', { cache: 'no-store' });
         if (!r.ok) return;
         const d = await r.json();
+        if (d.user && currentUser) {
+          const prevName = String(currentUser.display_name || '');
+          const nextName = String(d.user.display_name || '');
+          if (prevName !== nextName) {
+            currentUser = d.user;
+            applyDynamicAppBranding(currentUser);
+          }
+        }
         const w = d.worker || {};
         const st = w.status || 'OFFLINE';
         const badge = document.getElementById('status-badge');
