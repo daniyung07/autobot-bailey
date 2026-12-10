@@ -7,18 +7,30 @@ android {
     compileSdk 35
 
     defaultConfig {
-        applicationId 'com.daniyung.projectbailey'
+        applicationId 'com.daniyung.projectudo'
         minSdk 26
         targetSdk 35
-        versionCode 2
-        versionName '1.1.0'
+        versionCode 3
+        versionName '1.1.1'
+    }
+
+    signingConfigs {
+        release {
+            def ksPath = System.getenv('ANDROID_KEYSTORE_FILE')
+            if (ksPath && file(ksPath).exists()) {
+                storeFile file(ksPath)
+                storePassword System.getenv('ANDROID_KEYSTORE_PASS')
+                keyAlias System.getenv('ANDROID_KEY_ALIAS')
+                keyPassword System.getenv('ANDROID_KEY_PASS')
+            }
+        }
     }
 
     buildTypes {
         release {
             minifyEnabled false
-            // Sign with debug key by default if no release keystore env is provided, so sideloading works immediately
-            signingConfig signingConfigs.debug
+            def ksPath = System.getenv('ANDROID_KEYSTORE_FILE')
+            signingConfig (ksPath && file(ksPath).exists()) ? signingConfigs.release : signingConfigs.debug
         }
         debug {
             minifyEnabled false
