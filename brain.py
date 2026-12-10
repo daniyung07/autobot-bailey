@@ -28,18 +28,15 @@ class AIBrain:
         self.user_manager = UserManager()
         self.mood_manager = MoodManager()
 
-        # Available active Gemini models (ordered from highest capability to fastest/lightest).
+        # Available active full-tier Gemini models (ZERO lite models — highest accuracy for Pidgin, audio & reasoning).
         # Step-down failover: exhaust each model's quota on the current key first,
         # then rotate to the next API key and reset back to the primary model.
         self.available_models = [
             "gemini-4-hydrogen",
             "gemini-3.8-flash",
             "gemini-3.6-flash",
-            "gemini-3.5-flash-lite",
-            "gemini-3.1-flash-lite",
         ]
         self.image_models = [
-            "gemini-3.1-flash-lite-image",
             "gemini-nano-banana-2.1",
             "gemini-3.1-flash-image",
             "gemini-2.5-flash-image",
@@ -1496,7 +1493,7 @@ class AIBrain:
             if not client:
                 return
 
-            print(f"   🗜️ Compressing Memory for {chat_name} (via Flash-Lite)...")
+            print(f"   🗜️ Compressing Memory for {chat_name} (via Flash)...")
 
             prompt = (
                 f"**SYSTEM TASK: MEMORY COMPRESSION**\n"
@@ -1506,10 +1503,10 @@ class AIBrain:
                 f"*** RAW LOG ***\n{raw_log[-5000:]}"  # Limit to last 5000 chars to save tokens
             )
 
-            # Dedicated fast Flash-Lite call without touching main model rotation
+            # Dedicated full-tier Flash call without touching main model rotation
             summary_text = None
             used_model = None
-            for fast_model in ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"):
+            for fast_model in ("gemini-3.6-flash", "gemini-3.8-flash", "gemini-4-hydrogen"):
                 try:
                     response = client.models.generate_content(
                         model=fast_model, contents=prompt
@@ -2045,21 +2042,21 @@ class AIBrain:
         audio_instr = ""
         if audio_path:
             audio_fin_rule = (
-                "5. **FINANCIAL SAFETY IN VOICE NOTES (CRITICAL):** If the speaker asks for money, a loan, contribution amount, transfer, or bank/account details, output ONLY `[TRANSCRIPT: <what they said>] [SILENT_ALARM]` so the real owner handles money personally — NEVER ask for account details, NEVER invent amounts/fees, NEVER promise transfers.\n"
+                "5. **FINANCIAL SAFETY IN VOICE NOTES (CRITICAL):** If the speaker asks for money, a loan, contribution amount, transfer, or bank/account details, output ONLY `[TRANSCRIPT: <exact verbatim transcript of what they said>] [SILENT_ALARM]` so the real owner handles money personally — NEVER ask for account details, NEVER invent amounts/fees, NEVER promise transfers.\n"
                 if (is_dm and not is_admin)
                 else "5. **FINANCIAL SAFETY:** NEVER ask for bank/account details, NEVER promise transfers, and NEVER invent prices/fees.\n"
             )
             audio_detail_rule = (
-                "3. **TRANSCRIPTION / FULL DETAIL REQUESTED:** Provide an accurate, complete transcription or thorough breakdown of everything said in the audio without skipping anything.\n"
+                "3. **TRANSCRIPTION / FULL DETAIL REQUESTED:** Output the COMPLETE, word-for-word verbatim transcript of everything spoken in the audio — preserving their exact Nigerian Pidgin, Igbo, slang, names, numbers, and tone without summarizing, skipping, or rewriting Pidgin into stiff textbook English.\n"
                 if wants_full_detail
-                else "3. **NATURAL HUMAN REPLY:** Reply directly and naturally in character as Udo to what they actually said in the audio. NEVER say 'I listened to your audio' or 'In your voice note you said...' unless they specifically asked you to transcribe it.\n"
+                else "3. **NATURAL HUMAN REPLY:** After the hidden `[TRANSCRIPT: ...]` tag, reply directly and naturally in character as Udo to what they actually said (match their Pidgin if they spoke Pidgin, or English if they spoke English/Royalty/Elder). NEVER say 'I listened to your audio' or 'In your voice note you said...' unless they specifically asked you to transcribe it.\n"
             )
             audio_instr = (
-                "**AUDIO / VOICE NOTE ANALYSIS (CRITICAL — LISTEN DIRECTLY):** An audio/voice note file is attached.\n"
-                "1. Listen carefully to the ENTIRE audio (including Nigerian English, Pidgin, Igbo, accents, slang, numbers, and tone).\n"
-                "2. ALWAYS begin your output with a hidden memory tag `[TRANSCRIPT: <accurate concise transcript/summary of what was spoken>]` (this tag is stripped before sending and saved only to memory).\n"
+                "**AUDIO / VOICE NOTE ANALYSIS (CRITICAL — HIGH-ACCURACY PIDGIN & ACCENT LISTENING):** An audio/voice note file is attached.\n"
+                "1. Listen carefully to EVERY second of the audio — specifically tuned for **Nigerian Pidgin, Nigerian English accents, Igbo/Yoruba/Hausa code-switching, UNN student slang, fast speech, names, and numbers** (accurately recognizing Pidgin words like 'wetin', 'abeg', 'omo', 'dey', 'na', 'sha', 'sef', 'oya', 'make we', 'wan', 'fit', 'no gree', 'e don tey', 'wahala', 'abi', 'sharp', 'biko', 'nwanne').\n"
+                "2. ALWAYS begin your output with a hidden verbatim memory tag `[TRANSCRIPT: <exact word-for-word transcript of what was spoken>]` — preserve their authentic Pidgin/English wording verbatim (DO NOT summarize, condense, or force Pidgin into formal English; this tag is stripped before sending and saved only to memory).\n"
                 f"{audio_detail_rule}"
-                "4. **SILENT / CORRUPT / UNINTELLIGIBLE AUDIO:** ONLY if the audio is pure silence, static, or genuinely unintelligible, output ONLY: 'that vn no clear, wetin you talk?' or 'i no hear wetin you talk for that vn'. NEVER fabricate what was said.\n"
+                "4. **SILENT / CORRUPT / UNINTELLIGIBLE AUDIO:** ONLY if the audio is pure silence, static, or genuinely unintelligible, output ONLY: 'that vn no clear, wetin you talk?' or 'i no hear wetin you talk for that vn'. NEVER fabricate words you did not hear.\n"
                 f"{audio_fin_rule}"
             )
         elif (
