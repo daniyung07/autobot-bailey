@@ -1,3 +1,4 @@
+import os
 import random
 import re
 from config import Config
@@ -187,21 +188,38 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                     bot.mark_as_unread()
                 return reply
                 
+            from dm_logic import deliver_generated_media
+            media_handled, media_result = deliver_generated_media(
+                bot=bot,
+                brain=brain,
+                sender=sender,
+                reply=reply,
+                quote_id=quote_id,
+                is_admin=False,
+            )
+            if media_handled:
+                return media_result
+            reply = media_result
+            if not reply or "[IGNORE]" in reply:
+                return None
+
             word_count = len(reply.split())
             if word_count > 150:
                 try:
                     from pdf_generator import PDFGenerator
-                    import time
                     pdf_gen = PDFGenerator()
                     pdf_path = pdf_gen.create_pdf(f"Response for {sender}", reply)
                     print(f"   📄 Reply is long ({word_count} words). Converted to PDF: {pdf_path}")
-                    
+
                     # Send PDF
-                    sent_pdf = bot.media_handler.send_attachment(pdf_path)
+                    sent_pdf = bot.media_handler.send_attachment(
+                        pdf_path,
+                        caption="Check the PDF attachment.",
+                        reply_to_id=quote_id,
+                        as_document=True,
+                    )
                     if sent_pdf:
-                        # Replace reply with a short summary
-                        reply = "I've compiled the detailed response into a PDF for you. Check the attachment."
-                        time.sleep(2)
+                        return f"[PDF Sent: {os.path.basename(pdf_path)}]"
                     else:
                         print("   ⚠️ PDF delivery failed. Falling back to sending original text response.")
                 except Exception as e:

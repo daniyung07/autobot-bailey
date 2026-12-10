@@ -39,6 +39,13 @@ class AIBrain:
             "gemini-3.5-flash-lite",
             "gemini-3.1-flash-lite",
         ]
+        self.image_models = [
+            "gemini-3.1-flash-lite-image",
+            "gemini-nano-banana-2.1",
+            "gemini-3.1-flash-image",
+            "gemini-2.5-flash-image",
+            "gemini-nano-banana-3",
+        ]
         self.current_model_idx = 0
         self.model_name = self.available_models[0]
 
@@ -256,6 +263,91 @@ class AIBrain:
         except Exception as e:
             print(f"   ❌ File upload failed: {e}")
             return None
+
+    def generate_image(self, prompt_text, output_dir=None):
+        """
+        Generates an image via Gemini native image models (Nano Banana family)
+        with automatic model failover and API key rotation.
+        Returns (file_path, error_message_or_None).
+        """
+        import base64
+
+        clean_prompt = str(prompt_text or "").strip()
+        if not clean_prompt:
+            return None, "Empty image prompt."
+
+        if not self.client and Config.ALL_KEYS:
+            self.reload_keys()
+        if not Config.ALL_KEYS or genai is None or types is None:
+            return None, "No Gemini API keys configured."
+
+        out_dir = output_dir or getattr(Config, "IMAGES_DIR", os.path.join("downloads", "images"))
+        os.makedirs(out_dir, exist_ok=True)
+
+        keys_snapshot = list(Config.ALL_KEYS)
+        start_key_idx = self.backup_key_index % len(keys_snapshot)
+        last_err = "Image generation unavailable right now."
+
+        for key_offset in range(len(keys_snapshot)):
+            k_idx = (start_key_idx + key_offset) % len(keys_snapshot)
+            api_key = keys_snapshot[k_idx]
+            try:
+                img_client = genai.Client(api_key=api_key)
+            except Exception as e:
+                last_err = str(e)[:180]
+                continue
+
+            for img_model in self.image_models:
+                try:
+                    print(f"   🎨 Generating image via {img_model} (Key #{k_idx + 1}): {clean_prompt[:80]}...")
+                    response = img_client.models.generate_content(
+                        model=img_model,
+                        contents=clean_prompt,
+                        config=types.GenerateContentConfig(response_modalities=["TEXT", "IMAGE"]),
+                    )
+                    parts = []
+                    if getattr(response, "parts", None):
+                        parts = list(response.parts)
+                    elif getattr(response, "candidates", None):
+                        for cand in response.candidates:
+                            content = getattr(cand, "content", None)
+                            if content and getattr(content, "parts", None):
+                                parts.extend(content.parts)
+
+                    for part in parts:
+                        inline = getattr(part, "inline_data", None)
+                        if inline is None:
+                            continue
+                        raw_data = getattr(inline, "data", None)
+                        if not raw_data:
+                            continue
+                        if isinstance(raw_data, str):
+                            img_bytes = base64.b64decode(raw_data)
+                        else:
+                            img_bytes = bytes(raw_data)
+                        if not img_bytes:
+                            continue
+
+                        mime = str(getattr(inline, "mime_type", "") or "image/png").lower()
+                        ext = ".jpg" if ("jpeg" in mime or "jpg" in mime) else (".webp" if "webp" in mime else ".png")
+                        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+                        filepath = os.path.abspath(os.path.join(out_dir, f"udo_image_{ts}{ext}"))
+                        with open(filepath, "wb") as f:
+                            f.write(img_bytes)
+                        print(f"   ✅ Image generated ({len(img_bytes)} bytes) via {img_model}: {filepath}")
+                        return filepath, None
+
+                    last_err = f"{img_model} returned no image bytes."
+                except Exception as e:
+                    e_str = str(e)
+                    last_err = e_str[:220]
+                    low = e_str.lower()
+                    print(f"   ⚠️ Image model {img_model} failed on Key #{k_idx + 1}: {last_err}")
+                    if any(tok in low for tok in ("api_key_invalid", "api key not valid", "401", "unauthenticated")):
+                        break  # Try next API key immediately
+                    continue
+
+        return None, last_err
 
     def _safe_generate(self, prompt_text, image_data=None, document_path=None, audio_path=None):
         """
@@ -1043,6 +1135,15 @@ class AIBrain:
             "8. **NO REPETITION (CRITICAL):** Rotate naturally between short closed phrases like 'I dey', 'I just dey', 'I\'m alive', 'Active'. Never invent cheesy variations or forced questions like 'wetin dey happen'."
         )
 
+        media_gen_instr = (
+            "**NATIVE IMAGE & PDF UPLOAD (YOU CAN ACTUALLY DO BOTH!):**\n"
+            "- NEVER say you cannot upload/generate images or PDFs. You CAN directly create and upload both images and PDFs to WhatsApp!\n"
+            "- **TO GENERATE & SEND AN IMAGE:** Output `[GENERATE_IMAGE: <detailed English visual prompt describing the exact image to draw>]` plus an optional super-short casual caption (e.g. `[GENERATE_IMAGE: A cinematic futuristic cyber-lion glowing in emerald neon light at night] see am here`).\n"
+            "  - If the user asks you to 'generate an image', 'send one image', 'draw ...', or says 'try' / 'anything' after asking if you can upload/generate an image, IMMEDIATELY output `[GENERATE_IMAGE: ...]` with a cool, fun visual prompt instead of joking around or stalling!\n"
+            "- **TO CREATE & SEND A PDF DOCUMENT:** Output `[CREATE_PDF: <Short Title> | <Complete well-structured document text>]` plus an optional short note (e.g. `[CREATE_PDF: Quick Solana Guide | Solana (SOL) is a high-speed blockchain... ] check the pdf`).\n"
+            "  - When writing content INSIDE `[CREATE_PDF: ...]`, IGNORE the 1-sentence length limit so the PDF has real, helpful, well-formatted content.\n"
+        )
+
         if is_dm:
             instr = (
                 f"**MODE: DM (Force Reply).**\n"
@@ -1050,6 +1151,7 @@ class AIBrain:
                 f"{stale_context_instruction}\n"
                 f"{boss_instr}\n"
                 f"{know_instr}\n"
+                f"{media_gen_instr}\n"
                 f"{clarity_instr}\n"
                 "1. **SCHEDULE:** Check Schedule Block. If missing, ask time.\n"
                 "2. **IMAGES:** Analyze content first (Homework->Solve, Game->Stats, Graph->Analyze).\n"
@@ -1066,6 +1168,7 @@ class AIBrain:
                     f"{priority_instr}\n"
                     f"{stale_context_instruction}\n"
                     f"{know_instr}\n"
+                    f"{media_gen_instr}\n"
                     f"{clarity_instr}\n"
                     "1. **Context:** You have been triggered (Dice Rolled or Mentioned).\n"
                     "2. **Action:** Ideally, reply with a short comment or banter. Be witty and nonchalant.\n"
@@ -1233,36 +1336,43 @@ class AIBrain:
         now_ts = int(time.time())
 
         prompt = f'''
-You are an advanced command parser for Udo, a WhatsApp bot.
-The admin sent this command: "{command_text}"
+You are a strict command parser for Udo, a WhatsApp bot.
+The admin sent this message: "{command_text}"
 The current date and time is: {now_str} (Unix timestamp: {now_ts})
 
-SYNTAX RULES:
+CRITICAL FIRST CHECK — IS THIS ACTUALLY AN OUTBOUND MESSAGE COMMAND TO ANOTHER PERSON?
+- Output ONLY `NOT_A_COMMAND` if the admin is:
+  * talking TO YOU (the bot) in normal conversation (e.g. "Send it to me", "Send the image to me", "Send a PDF", "Send me something", "Tell me a joke", "Explain how SOL works")
+  * asking you to generate/send an image, photo, picture, PDF, document, or answer to THEM ("me", "myself", "here", "admin", "us")
+  * NOT explicitly naming a DIFFERENT third-party WhatsApp contact or group to message.
+
+ONLY if the admin is unmistakably instructing you to deliver a text message to ANOTHER person or group (e.g. "Send Happy birthday to Dad", "Send to Young Dave I am coming by 5pm", "Tell Bebe I'm at lodge"):
 1. CONTACT RECIPIENT TRIGGER:
-   - The preposition "to " strictly triggers the recipient contact name(s)!
-   - Pattern A: 'Send [Message] to [Contact(s)]' (e.g. 'Send Daddy Good morning sir, please help me send money to buy data to dad' -> Contact is 'Dad', Message is 'Daddy Good morning sir, please help me send money to buy data')
-   - Pattern B: 'Send to [Contact(s)] [Message]' (e.g. 'Send to dad I am going home by 10' -> Contact is 'Dad', Message is 'I am going home', Time is 'by 10')
-   - Multiple contacts can be joined by 'and', commas (','), or '&' after 'to' (e.g. 'to Young Dave and Bebe', 'to Alice, Bob & Charlie').
+   - The preposition "to " strictly triggers the recipient contact name(s).
+   - Pattern A: 'Send [Message] to [Contact(s)]'
+   - Pattern B: 'Send to [Contact(s)] [Message]'
+   - Multiple contacts can be joined by 'and', commas (','), or '&' after 'to'.
    - For 'tell [Contact] [Message]' or 'message [Contact] [Message]', the contact is immediately after 'tell'/'message'.
+   - NEVER output "me", "myself", "admin", "nexus-prime", "you", "here", or "us" as a target. If the target is the admin themselves, output `NOT_A_COMMAND`.
 2. SCHEDULED TIME TRIGGER:
    - Words like 'by [time]', 'at [time]', 'in [duration]', 'tomorrow by [time]' trigger scheduled time.
    - If present, calculate exact future Unix timestamp. If absent, output NONE.
 3. THE MESSAGE:
-   - The message is the actual text to be sent to the contact.
-   - Do NOT include the 'to [Contact]' routing trigger in the message.
-   - Preserve internal greetings (e.g. if the user says 'Send Daddy Good morning sir... to dad', 'Daddy Good morning sir...' IS the message!).
+   - The exact text to deliver to that third-party contact.
 
-Respond ONLY in this exact format (3 lines):
+Respond ONLY with either:
+NOT_A_COMMAND
+OR this exact 3-line format:
 TARGETS|Name1, Name2
 MESSAGE|Exact message text
 TIME|Timestamp or NONE
 '''
         try:
             raw_text = self._safe_generate(prompt)
-            if not raw_text:
+            if not raw_text or "NOT_A_COMMAND" in raw_text.upper():
                 return [], None, None
             lines = raw_text.split('\n')
-            
+
             targets_str = ""
             message = ""
             time_str = "NONE"
@@ -1276,7 +1386,11 @@ TIME|Timestamp or NONE
                 elif line_clean.startswith("TIME|"):
                     time_str = line_clean.split('|', 1)[1].strip()
 
-            # Parse and clean target recipients
+            # Parse and clean target recipients (block self-referential targets!)
+            self_targets = {
+                "me", "myself", "admin", "nexus-prime", "nexus", "owner", "boss",
+                "you", "udo", "bot", "here", "us", "this chat", "none", "self"
+            }
             targets = []
             if targets_str:
                 parts = re.split(r'[,;&]|\band\b', targets_str, flags=re.IGNORECASE)
@@ -1284,9 +1398,13 @@ TIME|Timestamp or NONE
                     clean_p = p.strip()
                     if clean_p.lower().startswith("to "):
                         clean_p = clean_p[3:].strip()
-                    if clean_p and clean_p.lower() not in ["and", "&", "to"]:
+                    if clean_p and clean_p.lower() not in ["and", "&", "to"] and clean_p.lower() not in self_targets:
                         resolved = resolve_contact_name(clean_p)
-                        targets.append(resolved)
+                        if resolved and resolved.lower() not in self_targets:
+                            targets.append(resolved)
+
+            if not targets or not message:
+                return [], None, None
 
             # Deduplicate while preserving order
             unique_targets = []

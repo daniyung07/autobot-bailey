@@ -174,6 +174,51 @@ def _load_pil_image(image_path: str):
         return None
 
 
+def _looks_like_admin_forward_command(raw_text: str) -> bool:
+    """
+    Returns True ONLY when an admin DM looks like an explicit instruction to send
+    a text message to ANOTHER WhatsApp contact/group (e.g. 'send Happy birthday to Dad',
+    'tell Young Dave I am coming'). Never triggers on normal chat, self-directed phrases
+    ('send it to me', 'tell me ...'), or image/PDF generation requests.
+    """
+    text = str(raw_text or "").strip()
+    if not text:
+        return False
+    low = text.lower()
+    first_line = low.splitlines()[0].strip()
+
+    # Only explicit outbound messaging verbs (never 'explain')
+    if not first_line.startswith(("send ", "tell ", "message ")):
+        return False
+
+    # Never hijack requests asking the bot to generate/send an image, PDF, or file
+    media_request_re = re.compile(
+        r"\b(image|photo|picture|pic|pdf|document|doc|file|sticker|meme|drawing|art|logo|flyer|poster)\b",
+        re.IGNORECASE,
+    )
+    if media_request_re.search(first_line):
+        return False
+
+    # Never hijack self-directed chat ('send me ...', 'send it to me', 'tell me ...', 'message me ...')
+    if re.match(r"^(?:send|tell|message)\s+(?:me|myself|us|here)\b", first_line):
+        return False
+    if re.search(r"\bto\s+(?:me|myself|us|here|admin|nexus-?prime|you)\b(?:\s*[.!?]*)?$", first_line):
+        return False
+
+    # For 'send ...', require at least one clear 'to <recipient>' target clause (not just 'to me' / 'to buy')
+    if first_line.startswith("send "):
+        non_targets = {
+            "me", "myself", "us", "here", "admin", "you", "udo", "bot", "buy", "sell", "get",
+            "do", "make", "check", "see", "know", "eat", "sleep", "go", "come", "play", "help",
+            "give", "take", "show", "tell", "send", "ask", "pay", "transfer",
+        }
+        to_targets = re.findall(r"\bto\s+([a-z0-9+@][a-z0-9._+-]*)", first_line)
+        if not any(t not in non_targets for t in to_targets):
+            return False
+
+    return True
+
+
 class UdoBaileysProcessor:
     """Collects per-chat bursts, waits while user types, applies HumanPacer, and runs Udo's pipeline."""
 
@@ -662,33 +707,36 @@ class UdoBaileysProcessor:
                     set_pause("resume", "admin")
                     self.bot.send_msg("I don wake.", reply_to_id=m["id"], is_group=False)
                     return
-                elif msg_text_lower.startswith(("send ", "explain ", "tell ", "message ")):
+                elif _looks_like_admin_forward_command(m["text"]):
                     print(f"   👑 Admin Send Command Detected: {m['text']}")
                     targets, msg_to_send, sch_time = self.brain.parse_admin_command(m["text"])
                     if targets and msg_to_send:
+                        valid_targets = []
                         for tgt in targets:
-                            db.add_scheduled_message(tgt, msg_to_send, sch_time or 0)
-                        target_names_str = ", ".join(targets)
-                        if sch_time:
-                            time_fmt = datetime.fromtimestamp(sch_time).strftime("%I:%M %p")
-                            self.bot.send_msg(
-                                f"✅ Scheduled to send to {target_names_str} at {time_fmt}.",
-                                reply_to_id=m["id"],
-                                is_group=False,
-                            )
-                        else:
-                            self.bot.send_msg(
-                                f"✅ Queued to send immediately to {target_names_str}.",
-                                reply_to_id=m["id"],
-                                is_group=False,
-                            )
-                    else:
-                        self.bot.send_msg(
-                            "❌ Failed to parse send command. Format: send [msg] to [name1, name2] by [time]",
-                            reply_to_id=m["id"],
-                            is_group=False,
-                        )
-                    return
+                            # Never bounce outbound send commands back to admin self-chat
+                            resolved_jid = self.bot._resolve_target_to_jid(tgt)
+                            if resolved_jid and resolved_jid != resolved_chat_jid:
+                                valid_targets.append(tgt)
+                        if valid_targets:
+                            for tgt in valid_targets:
+                                db.add_scheduled_message(tgt, msg_to_send, sch_time or 0)
+                            target_names_str = ", ".join(valid_targets)
+                            if sch_time:
+                                time_fmt = datetime.fromtimestamp(sch_time).strftime("%I:%M %p")
+                                self.bot.send_msg(
+                                    f"✅ Scheduled to send to {target_names_str} at {time_fmt}.",
+                                    reply_to_id=m["id"],
+                                    is_group=False,
+                                )
+                            else:
+                                self.bot.send_msg(
+                                    f"✅ Queued to send immediately to {target_names_str}.",
+                                    reply_to_id=m["id"],
+                                    is_group=False,
+                                )
+                            return
+                    # Not a valid third-party forward command — fall through to normal DM chat!
+                    print("   💬 Not a third-party forward command; handling as normal DM.")
                 elif msg_text_lower.startswith(("save contact ", "add contact ", "update contact ", "save number ")):
                     from bot_utils import resolve_contact_name
                     cmd_text = m["text"]

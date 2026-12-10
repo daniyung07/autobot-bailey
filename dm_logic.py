@@ -34,6 +34,113 @@ def calculate_typing_delay(text):
     return max(1.2, min(typing_seconds * variance, 8.0))
 
 
+def deliver_generated_media(bot, brain, sender, reply, quote_id=None, is_admin=False):
+    """
+    Executes [GENERATE_IMAGE: <prompt>] and [CREATE_PDF: <title> | <content>] tags
+    from AI output and uploads the generated media natively via bot.media_handler.
+    Returns (handled: bool, summary_or_clean_reply: str).
+    """
+    if not reply or ("[GENERATE_IMAGE:" not in reply and "[CREATE_PDF:" not in reply):
+        return False, reply
+
+    handled_any = False
+    summaries = []
+    remaining = reply
+
+    # 1. Handle [GENERATE_IMAGE: <prompt>]
+    img_match = re.search(
+        r"\[GENERATE_IMAGE:\s*((?:[^\[\]]|\[[^\[\]]*\])*)\]",
+        remaining,
+        re.DOTALL | re.IGNORECASE,
+    )
+    if img_match:
+        img_prompt = img_match.group(1).strip()
+        remaining = (remaining[:img_match.start()] + remaining[img_match.end():]).strip()
+        caption = remaining.strip(" .") if (remaining and "[CREATE_PDF:" not in remaining) else ""
+        if img_prompt:
+            if not is_admin and hasattr(bot, "should_abort_reply") and bot.should_abort_reply():
+                return True, "[OWNER_MANUAL_REPLY]"
+            img_path, err = brain.generate_image(img_prompt)
+            if img_path and os.path.exists(img_path):
+                sent_ok = bot.media_handler.send_attachment(
+                    img_path,
+                    caption=caption,
+                    reply_to_id=quote_id,
+                    as_document=False,
+                )
+                if sent_ok:
+                    handled_any = True
+                    summaries.append(f"[Generated Image Sent: {os.path.basename(img_path)}]")
+                    if caption:
+                        remaining = ""
+                else:
+                    print("   ⚠️ [Media] Image generated but WhatsApp attachment upload failed.")
+                    if not remaining:
+                        remaining = "i generate the image finish but whatsapp upload no gree go through, try again"
+            else:
+                print(f"   ❌ [Media] Image generation failed: {err}")
+                err_low = str(err or "").lower()
+                if "quota" in err_low or "429" in err_low or "resource_exhausted" in err_low:
+                    remaining = "image model quota don full on the current api key, try again small time or add another key"
+                else:
+                    remaining = "image generation no gree work right now, i fit send pdf instead if you want"
+
+    # 2. Handle [CREATE_PDF: <title> | <content>]
+    pdf_match = re.search(
+        r"\[CREATE_PDF:\s*((?:[^\[\]]|\[[^\[\]]*\])*)\]",
+        remaining,
+        re.DOTALL | re.IGNORECASE,
+    )
+    if pdf_match:
+        raw_spec = pdf_match.group(1).strip()
+        remaining = (remaining[:pdf_match.start()] + remaining[pdf_match.end():]).strip()
+        caption = remaining.strip(" .")
+        if "|" in raw_spec:
+            pdf_title, pdf_body = [p.strip() for p in raw_spec.split("|", 1)]
+        else:
+            pdf_title = f"Document for {sender}"
+            pdf_body = raw_spec
+
+        if pdf_body:
+            if not is_admin and hasattr(bot, "should_abort_reply") and bot.should_abort_reply():
+                return True, "[OWNER_MANUAL_REPLY]"
+            try:
+                from pdf_generator import PDFGenerator
+                pdf_path = PDFGenerator().create_pdf(pdf_title or f"Document for {sender}", pdf_body)
+                print(f"   📄 [Media] Created on-demand PDF: {pdf_path}")
+                sent_ok = bot.media_handler.send_attachment(
+                    pdf_path,
+                    caption=caption,
+                    reply_to_id=quote_id,
+                    as_document=True,
+                )
+                if sent_ok:
+                    handled_any = True
+                    summaries.append(f"[PDF Sent: {os.path.basename(pdf_path)}]")
+                    if caption:
+                        remaining = ""
+                else:
+                    print("   ⚠️ [Media] PDF created but WhatsApp upload failed.")
+                    if not remaining:
+                        remaining = "i build the pdf finish but whatsapp upload fail, try again"
+            except Exception as e:
+                print(f"   ❌ [Media] On-demand PDF creation failed: {e}")
+                if not remaining:
+                    remaining = "pdf generation hit small issue, try again"
+
+    # Strip any stray unclosed tags defensively
+    remaining = re.sub(
+        r"\[(?:GENERATE_IMAGE|CREATE_PDF):(?:[^\[\]]|\[[^\[\]]*\])*\]",
+        "",
+        remaining,
+        flags=re.DOTALL | re.IGNORECASE,
+    ).strip()
+
+    if handled_any and not remaining:
+        return True, " ".join(summaries)
+    return False, (remaining or (" ".join(summaries) if summaries else "[IGNORE]"))
+
+
 # --- ORIGINAL (COMMENTED OUT) ---
 # def paste_message(bot, text, quote_el=None):
 #     try:
@@ -536,6 +643,21 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         bot.mark_as_unread()
         return "[SILENT_ALARM]"
 
+    # --- 5B. ON-DEMAND AI IMAGE GENERATION & PDF CREATION ---
+    media_handled, media_result = deliver_generated_media(
+        bot=bot,
+        brain=brain,
+        sender=sender,
+        reply=reply,
+        quote_id=quote_id if should_quote else None,
+        is_admin=is_super_admin,
+    )
+    if media_handled:
+        return media_result
+    reply = media_result
+    if not reply or "[IGNORE]" in reply:
+        return None
+
     word_count = len(reply.split())
 
     if word_count > 150:
@@ -544,14 +666,16 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             pdf_gen = PDFGenerator()
             pdf_path = pdf_gen.create_pdf(f"Response for {sender}", reply)
             print(f"   📄 Reply is long ({word_count} words). Converted to PDF: {pdf_path}")
-            
+
             # Send PDF
-            sent_pdf = bot.media_handler.send_attachment(pdf_path)
+            sent_pdf = bot.media_handler.send_attachment(
+                pdf_path,
+                caption="Check the PDF attachment.",
+                reply_to_id=quote_id if should_quote else None,
+                as_document=True,
+            )
             if sent_pdf:
-                # Replace reply with a short summary
-                reply = "I've compiled the detailed response into a PDF for you. Check the attachment."
-                word_count = len(reply.split())
-                time.sleep(2)
+                return f"[PDF Sent: {os.path.basename(pdf_path)}]"
             else:
                 print("   ⚠️ PDF delivery failed. Falling back to sending original text response.")
         except Exception as e:

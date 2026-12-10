@@ -744,18 +744,41 @@ function findMatchingJid(query) {
   }
 
   const targetClean = cleanAlnum(raw);
-  if (!targetClean) return null;
+  if (!targetClean || targetClean.length < 2) return null;
 
+  // 1. Exact alphanumeric match first
   for (const [jid, name] of contactNameByJid.entries()) {
-    const nClean = cleanAlnum(name);
-    if (nClean && (nClean === targetClean || nClean.includes(targetClean) || targetClean.includes(nClean))) {
-      return jid;
-    }
+    if (cleanAlnum(name) === targetClean) return jid;
   }
   for (const [jid, meta] of groupMetaCache.entries()) {
-    const sClean = cleanAlnum(meta.subject);
-    if (sClean && (sClean === targetClean || sClean.includes(targetClean) || targetClean.includes(sClean))) {
-      return jid;
+    if (cleanAlnum(meta.subject) === targetClean) return jid;
+  }
+
+  // 2. Prefix / containment match (only when both strings are >= 3 chars to avoid stray hits)
+  if (targetClean.length >= 3) {
+    for (const [jid, name] of contactNameByJid.entries()) {
+      const nClean = cleanAlnum(name);
+      if (nClean.length >= 3 && (nClean.startsWith(targetClean) || targetClean.startsWith(nClean))) {
+        return jid;
+      }
+    }
+    for (const [jid, meta] of groupMetaCache.entries()) {
+      const sClean = cleanAlnum(meta.subject);
+      if (sClean.length >= 3 && (sClean.startsWith(targetClean) || targetClean.startsWith(sClean))) {
+        return jid;
+      }
+    }
+    for (const [jid, name] of contactNameByJid.entries()) {
+      const nClean = cleanAlnum(name);
+      if (nClean.length >= 4 && nClean.includes(targetClean)) {
+        return jid;
+      }
+    }
+    for (const [jid, meta] of groupMetaCache.entries()) {
+      const sClean = cleanAlnum(meta.subject);
+      if (sClean.length >= 4 && sClean.includes(targetClean)) {
+        return jid;
+      }
     }
   }
   return null;

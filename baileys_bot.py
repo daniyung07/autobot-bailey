@@ -81,7 +81,14 @@ class BaileysMediaHandler:
         for d in (self.save_dir, self.images_dir, self.audio_dir, self.docs_dir):
             os.makedirs(d, exist_ok=True)
 
-    def send_attachment(self, file_path: str, caption: str = "", as_ptt: bool = False, reply_to_id: str = None) -> bool:
+    def send_attachment(
+        self,
+        file_path: str,
+        caption: str = "",
+        as_ptt: bool = False,
+        reply_to_id: str = None,
+        as_document: bool = False,
+    ) -> bool:
         if not file_path or not os.path.exists(file_path):
             print(f"   ⚠️ Attachment not found: {file_path}")
             return False
@@ -89,7 +96,10 @@ class BaileysMediaHandler:
         if not jid:
             print("   ⚠️ No active Baileys chat JID set for attachment.")
             return False
-        if self.bot.should_abort_reply():
+        is_admin_chat = any(
+            a.lower() in (self.bot.current_contact or "").lower() for a in getattr(Config, "ADMINS", [])
+        )
+        if not is_admin_chat and self.bot.should_abort_reply():
             print("   ✋ [Baileys] Aborted attachment — owner already replied manually.")
             return False
         payload = {
@@ -97,11 +107,16 @@ class BaileysMediaHandler:
             "file_path": os.path.abspath(file_path),
             "caption": caption or "",
             "as_ptt": bool(as_ptt),
+            "as_document": bool(as_document),
             "reply_to_id": reply_to_id or "",
             "read_msg_ids": list(self.bot.pending_read_ids),
             "read_jid": self.bot.pending_read_jid or jid,
             "extra_jids": list(self.bot.current_extra_jids),
-            "abort_if_owner_replied_after_ms": int(self.bot.current_batch_received_at * 1000) if self.bot.current_batch_received_at else 0,
+            "abort_if_owner_replied_after_ms": (
+                int(self.bot.current_batch_received_at * 1000)
+                if (not is_admin_chat and self.bot.current_batch_received_at)
+                else 0
+            ),
         }
         res = self.bot._post("/send-file", payload, timeout=45)
         if res and res.get("aborted") == "owner_replied":
@@ -570,12 +585,14 @@ class BaileysBot:
         if direct_jid:
             return direct_jid
 
-        if any(a.lower() == raw.lower() or a.lower() in raw.lower() for a in getattr(Config, "ADMINS", [])):
+        admin_aliases = {"admin", "me", "myself", "owner", "boss", "nexus", "nexus-prime"}
+        if raw.lower() in admin_aliases or any(a.lower() == raw.lower() or a.lower() in raw.lower() for a in getattr(Config, "ADMINS", [])):
             admin_phone = getattr(Config, "ADMIN_PHONE", "")
             if admin_phone:
                 admin_jid = normalize_nigerian_phone_to_jid(admin_phone)
                 if admin_jid:
                     return admin_jid
+            return ""
 
         custom_map = getattr(Config, "CONTACT_JID_MAP", {}) or {}
         for k, v in custom_map.items():
