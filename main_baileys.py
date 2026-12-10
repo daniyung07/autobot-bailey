@@ -1439,6 +1439,10 @@ def _start_callback_and_monitor_server(
                     "api_keys_count": len(Config.ALL_KEYS),
                     "worker_status": st.get("status", "STARTING"),
                     "connected": bool(st.get("connected")),
+                    "offline_sync_done": bool(st.get("offline_sync_done", False)),
+                    "offline_batches_requested": int(st.get("offline_batches_requested", 0) or 0),
+                    "status_stanzas_acked": int(st.get("status_stanzas_acked", 0) or 0),
+                    "last_inbound_at": int(st.get("last_inbound_at", 0) or 0),
                 })
 
             if path_only == "/api/auth/me":

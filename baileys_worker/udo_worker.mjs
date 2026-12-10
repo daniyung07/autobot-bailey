@@ -608,9 +608,13 @@ async function postToPython(endpoint, payload, timeoutMs = 15000) {
       body: JSON.stringify(payload),
       signal: ctrl.signal,
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      logWarn("postToPython(%s) HTTP %d", endpoint, res.status);
+      return null;
+    }
     return await res.json().catch(() => ({ ok: true }));
-  } catch {
+  } catch (err) {
+    logWarn("postToPython(%s) error: %s", endpoint, err?.message || err);
     return null;
   } finally {
     clearTimeout(timer);
@@ -630,6 +634,10 @@ let reconnectAttempts = 0;
 let everOpened = false;
 let forceVersionRefreshNext = false;
 let httpServer = null;
+let offlineSyncDone = false;
+let offlineBatchesRequested = 0;
+let statusStanzasAcked = 0;
+let lastInboundAtMs = 0;
 
 function hasPairedCreds(creds) {
   return Boolean(creds && (creds.registered === true || creds.account));
@@ -977,6 +985,10 @@ function startControlServer() {
           contacts_count: contactNameByJid.size,
           groups_count: groupMetaCache.size,
           reconnect_attempts: reconnectAttempts,
+          offline_sync_done: offlineSyncDone,
+          offline_batches_requested: offlineBatchesRequested,
+          status_stanzas_acked: statusStanzasAcked,
+          last_inbound_at: lastInboundAtMs,
         });
       }
 
@@ -1289,11 +1301,162 @@ async function startSocket() {
     generateHighQualityLinkPreview: false,
     connectTimeoutMs: 30000,
     defaultQueryTimeoutMs: 30000,
+    getMessage: async (key) => {
+      const cached = key?.id ? rawMessageById.get(key.id) : null;
+      return cached?.message || undefined;
+    },
   };
   if (version) sockConfig.version = version;
 
   const sock = makeWASocket(sockConfig);
   activeSock = sock;
+
+  // --- FIX 1 (WhiskeySockets/Baileys#2858 / #2866 / #2883): ACK TOP-LEVEL <status> STANZAS ---
+  // WhatsApp now delivers contacts' Status updates as top-level <status> stanzas.
+  // Baileys 7.0.0-rc14 has no CB:status handler, so unacked <status> stanzas accumulate in the
+  // server's offline queue, trigger Stream Errored (ack) every 50 min, and jam incoming messages.
+  let sockStatusAcked = 0;
+  const sendPlainStatusAck = async (node) => {
+    if (typeof sock.sendMessageAck === "function") {
+      await sock.sendMessageAck(node);
+      return;
+    }
+    const attrs = node?.attrs || {};
+    const ackAttrs = { id: attrs.id, to: attrs.from, class: node?.tag || "status" };
+    if (attrs.participant) ackAttrs.participant = attrs.participant;
+    if (attrs.recipient) ackAttrs.recipient = attrs.recipient;
+    if (attrs.type) ackAttrs.type = attrs.type;
+    await sock.sendNode({ tag: "ack", attrs: ackAttrs });
+  };
+  if (sock.ws && typeof sock.ws.listenerCount === "function" && sock.ws.listenerCount("CB:status") === 0) {
+    sock.ws.on("CB:status", (node) => {
+      if (shuttingDown || activeSock !== sock || !node?.attrs?.id) return;
+      sockStatusAcked += 1;
+      statusStanzasAcked += 1;
+      if (sockStatusAcked === 1 || sockStatusAcked % 50 === 0) {
+        log(
+          "Acking top-level <status> stanza #%d (type=%s, offline=%s)",
+          sockStatusAcked,
+          node.attrs?.type || "?",
+          node.attrs?.offline !== undefined ? String(node.attrs.offline) : "live"
+        );
+      }
+      sendPlainStatusAck(node).catch((err) => {
+        logWarn("Failed acking <status> stanza: %s", err?.message || err);
+      });
+    });
+  }
+
+  // --- FIX 2 (WhiskeySockets/Baileys#2954 / #2926 & WAHA#2349): DRAIN OFFLINE QUEUE > 100 ---
+  // Baileys 7.0.0-rc14 only requests ONE <offline_batch count="100"/> on offline_preview.
+  // If >100 items are queued, WhatsApp never sends <ib><offline> and holds back ALL new live
+  // messages indefinitely while the socket still reports ONLINE! Keep requesting batches until done.
+  let offlineStanzas = 0;
+  let sockOfflineBatches = 0;
+  let sockOfflineDone = false;
+  let offlineDrainTimer = null;
+  offlineSyncDone = false;
+  offlineBatchesRequested = 0;
+  const MAX_OFFLINE_BATCH_REQS = 80;
+
+  const stopOfflineDrain = () => {
+    sockOfflineDone = true;
+    if (offlineDrainTimer) {
+      clearInterval(offlineDrainTimer);
+      offlineDrainTimer = null;
+    }
+  };
+
+  const requestNextOfflineBatch = async (reason) => {
+    if (shuttingDown || activeSock !== sock || sockOfflineDone || !sock?.ws?.isOpen) return;
+    if (sockOfflineBatches >= MAX_OFFLINE_BATCH_REQS) {
+      logWarn("Reached max offline_batch requests (%d); stopping drain loop.", MAX_OFFLINE_BATCH_REQS);
+      stopOfflineDrain();
+      return;
+    }
+    offlineStanzas = 0;
+    sockOfflineBatches += 1;
+    offlineBatchesRequested = sockOfflineBatches;
+    log("Requesting offline_batch #%d (%s)...", sockOfflineBatches, reason);
+    try {
+      await sock.sendNode({
+        tag: "ib",
+        attrs: {},
+        content: [{ tag: "offline_batch", attrs: { count: "100" } }],
+      });
+    } catch (err) {
+      logWarn("Failed requesting offline_batch: %s", err?.message || err);
+    }
+  };
+
+  if (sock.ws) {
+    sock.ws.on("frame", (frame) => {
+      if (sockOfflineDone || shuttingDown || activeSock !== sock) return;
+      if (!frame || frame instanceof Uint8Array || frame.attrs?.offline === undefined) return;
+      offlineStanzas += 1;
+      if (offlineStanzas >= 100) {
+        void requestNextOfflineBatch("100 offline stanzas received");
+      }
+    });
+
+    sock.ws.on("CB:ib,,offline_preview", (node) => {
+      if (shuttingDown || activeSock !== sock) return;
+      const previewChild = Array.isArray(node?.content)
+        ? node.content.find((c) => c?.tag === "offline_preview")
+        : null;
+      const attrs = previewChild?.attrs || {};
+      log(
+        "Offline preview received (total=%s, messages=%s, receipts=%s, notifs=%s, status=%s)",
+        attrs.count ?? "?",
+        attrs.message ?? "0",
+        attrs.receipt ?? "0",
+        attrs.notification ?? "0",
+        attrs.status ?? "0"
+      );
+      sockOfflineDone = false;
+      offlineSyncDone = false;
+      offlineStanzas = 0;
+      sockOfflineBatches = 0;
+      offlineBatchesRequested = 0;
+      if (offlineDrainTimer) clearInterval(offlineDrainTimer);
+      // Baileys already sends the 1st offline_batch(100); poll every 6s if more batches remain
+      offlineDrainTimer = setInterval(() => {
+        if (shuttingDown || activeSock !== sock || sockOfflineDone) {
+          if (offlineDrainTimer) {
+            clearInterval(offlineDrainTimer);
+            offlineDrainTimer = null;
+          }
+          return;
+        }
+        void requestNextOfflineBatch("offline catch-up still pending");
+      }, 6000);
+    });
+
+    sock.ws.on("CB:ib,,offline", (node) => {
+      if (shuttingDown || activeSock !== sock) return;
+      const offChild = Array.isArray(node?.content)
+        ? node.content.find((c) => c?.tag === "offline")
+        : null;
+      offlineSyncDone = true;
+      stopOfflineDrain();
+      log(
+        "Offline catch-up complete (handled=%s, extra_batches=%d, status_acked=%d) — live messages flowing!",
+        offChild?.attrs?.count ?? "?",
+        sockOfflineBatches,
+        sockStatusAcked
+      );
+    });
+
+    sock.ws.on("CB:stream:error", (node) => {
+      if (shuttingDown || activeSock !== sock) return;
+      try {
+        logWarn(
+          "WhatsApp stream:error detail: %s",
+          JSON.stringify({ attrs: node?.attrs || {}, content: node?.content || [] })
+        );
+      } catch {}
+    });
+  }
 
   let pairingRequested = false;
   let sawNewLogin = false;
@@ -1544,6 +1707,7 @@ async function startSocket() {
     }
 
     if (connection === "close") {
+      stopOfflineDrain();
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       const errMsg = lastDisconnect?.error?.message || "Connection closed";
 
@@ -1638,6 +1802,7 @@ async function startSocket() {
     const rawOwnLid = sock.user?.lid || sock.authState?.creds?.me?.lid || "";
     const ownLid = rawOwnLid ? jidNormalizedUser(rawOwnLid) : "";
     const nowSec = Math.floor(Date.now() / 1000);
+    const offlineBackfillItems = [];
 
     for (const msg of messages) {
       try {
@@ -1650,16 +1815,45 @@ async function startSocket() {
 
         const msgTs = Number(msg.messageTimestamp || nowSec);
         const fromMe = Boolean(msg.key.fromMe);
+        const chatJid = jidNormalizedUser(remoteJid) || remoteJid;
+        const isGroup = chatJid.endsWith("@g.us");
 
-        // For "append" events, ONLY process fresh live fromMe echoes from the owner's primary phone
+        // Offline caught-up incoming messages ('append') or stale backlog bursts (>15m old):
+        // cache them & backfill silently into chat history without firing stale auto-replies!
+        const isStaleNotify = type === "notify" && !fromMe && msgTs > 0 && msgTs < nowSec - 900;
+        if ((type === "append" && !fromMe) || isStaleNotify) {
+          cacheRawMessage(msg);
+          if (!isViewOnceWrapper(msg.message) && msgTs >= nowSec - HISTORY_HOURS * 3600) {
+            const content = unwrapNormalMessage(msg.message);
+            const txt = extractTextFromContent(content);
+            if (txt) {
+              const rawSender = isGroup ? (msg.key.participantAlt || msg.key.participant || chatJid) : (msg.key.remoteJidAlt || chatJid);
+              const resolvedSender = await resolveLidToPhoneJid(sock, rawSender);
+              const normSender = jidNormalizedUser(resolvedSender) || resolvedSender;
+              const pushName = String(msg.pushName || "").trim();
+              if (pushName) rememberContact(normSender, pushName, false);
+              const chatTitle = isGroup
+                ? ((await resolveGroupMeta(sock, chatJid)).subject || chatJid)
+                : (contactNameByJid.get(normSender) || contactNameByJid.get(chatJid) || pushName || jidToPhone(normSender) || chatJid);
+              const senderTitle = contactNameByJid.get(normSender) || pushName || jidToPhone(normSender) || "Unknown";
+              offlineBackfillItems.push({
+                chat_jid: chatJid,
+                contact: chatTitle,
+                sender: senderTitle,
+                sender_phone: jidToPhone(normSender),
+                text: txt,
+                timestamp_epoch: msgTs,
+              });
+            }
+          }
+          continue;
+        }
+
+        // For "append" fromMe events, ONLY process fresh live echoes from the owner's primary phone
         if (type === "append") {
-          if (!fromMe) continue;
           if (!socketOnlineSinceMs || Date.now() - socketOnlineSinceMs < 4000) continue;
           if (msgTs < nowSec - 25) continue;
         }
-
-        const chatJid = jidNormalizedUser(remoteJid) || remoteJid;
-        const isGroup = chatJid.endsWith("@g.us");
 
         // --- OWNER MANUAL REPLY / SELF-CHAT LOCATION & COMMAND DETECTION ---
         if (fromMe) {
@@ -1921,6 +2115,7 @@ async function startSocket() {
         if (!text && !imagePath && !documentPath && !audioPath && !locationInfo) continue;
 
         typingStateByChat.set(chatJid, { typing: false, updatedAt: Date.now(), participant: "" });
+        lastInboundAtMs = Date.now();
 
         await postToPython("/inbound", {
           chat_jid: chatJid,
@@ -1946,6 +2141,11 @@ async function startSocket() {
       } catch (err) {
         logWarn("Inbound error: %s", err?.message || err);
       }
+    }
+
+    if (offlineBackfillItems.length > 0) {
+      log("Silently synced %d offline caught-up message(s) to history (no stale auto-replies).", offlineBackfillItems.length);
+      await postToPython("/history-sync", { items: offlineBackfillItems.slice(0, 200) }, 20000);
     }
   });
 }
