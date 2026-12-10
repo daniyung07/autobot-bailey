@@ -613,8 +613,8 @@
           <div class="kpi-val" id="phone">Not linked</div>
         </div>
         <div class="card">
-          <div class="kpi-label">Replies (10m Guard)</div>
-          <div class="kpi-val" id="rate">0 / 18</div>
+          <div class="kpi-label">Replies (10m)</div>
+          <div class="kpi-val" id="rate">0 &middot; Unlimited</div>
         </div>
         <div class="card">
           <div class="kpi-label">Contacts / Groups</div>
@@ -659,16 +659,45 @@
       </section>
 
       <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Live Real Location</h2>
+            <p class="sub">Used automatically when someone asks where you are. Sync phone GPS or share a WhatsApp Location Pin in <strong>Message Yourself</strong>.</p>
+          </div>
+          <span id="loc-source-badge" class="badge">NOT SET</span>
+        </div>
+        <div class="pair-box" style="margin-top:0.85rem;">
+          <div class="card-head" style="align-items:center;">
+            <div>
+              <div class="kpi-label">Current Real Location</div>
+              <div class="kpi-val" id="loc-current-val" style="font-size:1.02rem;font-family:inherit;">Not set yet</div>
+              <div class="sub" id="loc-updated-meta">Tap Use My Live GPS or share a WhatsApp Location Pin.</div>
+            </div>
+            <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+              <button type="button" id="btn-sync-gps" class="btn btn-primary" onclick="syncLiveGps()">Use My Live GPS</button>
+              <button type="button" id="btn-auto-gps" class="btn" onclick="toggleAutoGps()">Auto-Sync GPS: Off</button>
+            </div>
+          </div>
+          <div class="input-row">
+            <input type="text" id="loc-manual-input" placeholder="Or type real place (e.g. Odim Gate, Nsukka)" aria-label="Manual location" />
+            <button type="button" id="btn-save-loc" class="btn btn-blue" onclick="saveManualLocation()">Save Location</button>
+          </div>
+          <div id="loc-status" class="notice ok"></div>
+          <div id="loc-error" class="notice err"></div>
+        </div>
+      </section>
+
+      <section class="card">
         <h2>Live Activity Feed</h2>
-        <p class="sub">Real-time incoming messages, HumanPacer replies, and Baileys socket events.</p>
+        <p class="sub">Real-time incoming messages, typing-animated replies, manual takeovers, and Baileys socket events.</p>
         <div id="feed" class="feed">
           <div class="sub">Waiting for live events from Baileys worker...</div>
         </div>
       </section>
 
       <section class="card">
-        <h2>Quick Admin Commands</h2>
-        <p class="sub">Send from your admin WhatsApp chat anytime once connected.</p>
+        <h2>Quick Admin Commands &amp; Manual Reply Guard</h2>
+        <p class="sub">Send from your admin chat or <strong>Message Yourself</strong> anytime once connected. Whenever you reply manually on your phone, the bot pauses that chat for 3 minutes so it never replies twice.</p>
         <div class="cmd-list">
           <div class="cmd-row">
             <code>udo stop running</code>
@@ -677,12 +706,12 @@
           </div>
           <div class="cmd-row">
             <code>udo wake up</code>
-            <span class="sub" style="flex:1 1 200px;">Resume autonomous replies with HumanPacer delays.</span>
+            <span class="sub" style="flex:1 1 200px;">Resume autonomous replies with natural typing animation.</span>
             <button type="button" class="btn" onclick="copyText('udo wake up')">Copy</button>
           </div>
           <div class="cmd-row">
             <code>udo i dey &lt;location&gt;</code>
-            <span class="sub" style="flex:1 1 200px;">Update your live location context in SQLite memory.</span>
+            <span class="sub" style="flex:1 1 200px;">Set any real location in SQLite memory (or share a WhatsApp Location / Live Location pin to Message Yourself).</span>
             <button type="button" class="btn" onclick="copyText('udo i dey hostel')">Copy</button>
           </div>
         </div>
@@ -1265,6 +1294,236 @@
       }
     }
 
+    let locBusy = false;
+    let gpsWatchId = null;
+    let lastGpsPushAt = 0;
+    let lastGpsLat = null;
+    let lastGpsLon = null;
+
+    function showLocFeedback(okMsg, errMsg) {
+      const stEl = document.getElementById('loc-status');
+      const errEl = document.getElementById('loc-error');
+      if (stEl) {
+        stEl.textContent = okMsg || '';
+        stEl.style.display = okMsg ? 'block' : 'none';
+      }
+      if (errEl) {
+        errEl.textContent = errMsg || '';
+        errEl.style.display = errMsg ? 'block' : 'none';
+      }
+    }
+
+    function formatAgeText(updatedAt) {
+      const ts = Number(updatedAt || 0);
+      if (!ts) return '';
+      const diffSec = Math.max(0, Math.floor(Date.now() / 1000 - ts));
+      if (diffSec < 60) return 'just now';
+      if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+      const hrs = Math.floor(diffSec / 3600);
+      if (hrs < 48) return `${hrs}h ago`;
+      return `${Math.floor(hrs / 24)}d ago`;
+    }
+
+    function formatLocSource(src) {
+      const s = String(src || '').toLowerCase();
+      if (s === 'gps') return { text: 'LIVE GPS', cls: 'ok' };
+      if (s === 'whatsapp_pin') return { text: 'WHATSAPP PIN', cls: 'ok' };
+      if (s === 'whatsapp_cmd') return { text: 'WHATSAPP CMD', cls: 'ok' };
+      if (s === 'manual') return { text: 'MANUAL', cls: 'ok' };
+      return { text: 'NOT SET', cls: '' };
+    }
+
+    function renderLocation(loc) {
+      const valEl = document.getElementById('loc-current-val');
+      const metaEl = document.getElementById('loc-updated-meta');
+      const badgeEl = document.getElementById('loc-source-badge');
+      if (!valEl || !metaEl || !badgeEl) return;
+
+      const label = String(loc?.location || '').trim();
+      const isKnown = Boolean(label) && label.toLowerCase() !== 'unknown';
+      valEl.textContent = isKnown ? label : 'Not set yet';
+
+      const srcInfo = isKnown ? formatLocSource(loc?.source) : { text: 'NOT SET', cls: '' };
+      badgeEl.textContent = srcInfo.text;
+      badgeEl.className = 'badge' + (srcInfo.cls ? ' ' + srcInfo.cls : '');
+
+      if (isKnown) {
+        const age = formatAgeText(loc?.updated_at);
+        const coords = (loc?.lat != null && loc?.lon != null)
+          ? ` (${Number(loc.lat).toFixed(4)}, ${Number(loc.lon).toFixed(4)})`
+          : '';
+        metaEl.textContent = `Updated ${age || 'recently'}${coords} — Udo replies using this real location.`;
+      } else {
+        metaEl.textContent = 'Tap Use My Live GPS or share a WhatsApp Location Pin to Message Yourself.';
+      }
+    }
+
+    function distanceMeters(lat1, lon1, lat2, lon2) {
+      const R = 6371000;
+      const toRad = (deg) => (deg * Math.PI) / 180;
+      const dLat = toRad(lat2 - lat1);
+      const dLon = toRad(lon2 - lon1);
+      const a = Math.sin(dLat / 2) ** 2 +
+        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+      return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    async function sendLocationUpdate(payload, silent = false) {
+      if (location.protocol === 'file:') {
+        showToast('Open live URL to sync location');
+        return false;
+      }
+      try {
+        const r = await fetch('/api/location', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          const msg = formatApiError(r, d, 'Failed to update location');
+          if (!silent) showLocFeedback('', msg);
+          return false;
+        }
+        renderLocation(d);
+        if (!silent) {
+          showLocFeedback(d.message || `Location updated to ${d.location}.`, '');
+          showToast('Location updated');
+        }
+        return true;
+      } catch (e) {
+        if (!silent) showLocFeedback('', 'Could not reach Project Bailey backend.');
+        return false;
+      }
+    }
+
+    function syncLiveGps() {
+      if (locBusy) return;
+      if (!navigator.geolocation) {
+        showLocFeedback('', 'Your browser does not support GPS. Share a WhatsApp Location Pin to Message Yourself or enter your place manually below.');
+        return;
+      }
+      const btn = document.getElementById('btn-sync-gps');
+      locBusy = true;
+      btn.disabled = true;
+      btn.textContent = 'Locating...';
+      showLocFeedback('', '');
+
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          try {
+            const { latitude, longitude } = pos.coords;
+            lastGpsLat = latitude;
+            lastGpsLon = longitude;
+            lastGpsPushAt = Date.now();
+            await sendLocationUpdate({ lat: latitude, lon: longitude, source: 'gps' }, false);
+          } finally {
+            locBusy = false;
+            btn.disabled = false;
+            btn.textContent = 'Use My Live GPS';
+          }
+        },
+        (err) => {
+          locBusy = false;
+          btn.disabled = false;
+          btn.textContent = 'Use My Live GPS';
+          let reason = 'Could not read GPS location.';
+          if (err && err.code === 1) {
+            reason = 'Location permission denied. Allow location access in your browser, or share a WhatsApp Location Pin to Message Yourself.';
+          } else if (err && err.code === 3) {
+            reason = 'GPS timed out. Try again outside or enter your location manually below.';
+          }
+          showLocFeedback('', reason);
+        },
+        { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }
+      );
+    }
+
+    function updateAutoGpsButton() {
+      const btn = document.getElementById('btn-auto-gps');
+      if (!btn) return;
+      const on = gpsWatchId !== null;
+      btn.textContent = on ? 'Auto-Sync GPS: On' : 'Auto-Sync GPS: Off';
+      btn.className = on ? 'btn btn-blue' : 'btn';
+    }
+
+    function toggleAutoGps() {
+      if (gpsWatchId !== null) {
+        navigator.geolocation.clearWatch(gpsWatchId);
+        gpsWatchId = null;
+        localStorage.setItem('bailey_auto_gps', '0');
+        updateAutoGpsButton();
+        showToast('Auto-Sync GPS turned off');
+        return;
+      }
+      if (!navigator.geolocation) {
+        showLocFeedback('', 'Your browser does not support live GPS watching. Use WhatsApp Location Pin in Message Yourself instead.');
+        return;
+      }
+      showLocFeedback('', '');
+      gpsWatchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          const { latitude, longitude } = pos.coords;
+          const now = Date.now();
+          const moved = (lastGpsLat === null || lastGpsLon === null)
+            ? Infinity
+            : distanceMeters(lastGpsLat, lastGpsLon, latitude, longitude);
+          if (moved >= 150 || now - lastGpsPushAt >= 300000) {
+            lastGpsLat = latitude;
+            lastGpsLon = longitude;
+            lastGpsPushAt = now;
+            sendLocationUpdate({ lat: latitude, lon: longitude, source: 'gps' }, true);
+          }
+        },
+        (err) => {
+          if (gpsWatchId !== null) {
+            navigator.geolocation.clearWatch(gpsWatchId);
+            gpsWatchId = null;
+            localStorage.setItem('bailey_auto_gps', '0');
+            updateAutoGpsButton();
+          }
+          showLocFeedback('', err && err.code === 1
+            ? 'Location permission denied for Auto-Sync GPS.'
+            : 'Auto-Sync GPS paused due to GPS signal error.');
+        },
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
+      );
+      localStorage.setItem('bailey_auto_gps', '1');
+      updateAutoGpsButton();
+      showToast('Auto-Sync GPS active while dashboard is open');
+    }
+
+    async function saveManualLocation() {
+      if (locBusy) return;
+      const input = document.getElementById('loc-manual-input');
+      const btn = document.getElementById('btn-save-loc');
+      const val = (input.value || '').trim();
+      if (!val) {
+        showLocFeedback('', 'Type your current real location first (e.g. Odim Gate, Nsukka).');
+        input.focus();
+        return;
+      }
+      locBusy = true;
+      btn.disabled = true;
+      btn.textContent = 'Saving...';
+      showLocFeedback('', '');
+      try {
+        const ok = await sendLocationUpdate({ location: val, source: 'manual' }, false);
+        if (ok) input.value = '';
+      } finally {
+        locBusy = false;
+        btn.disabled = false;
+        btn.textContent = 'Save Location';
+      }
+    }
+
+    document.getElementById('loc-manual-input').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        saveManualLocation();
+      }
+    });
+
     async function refreshMonitor() {
       if (location.protocol === 'file:') {
         document.getElementById('status-badge').textContent = 'STATIC';
@@ -1283,8 +1542,15 @@
 
         document.getElementById('phone').textContent = w.phone || 'Not linked';
         const pacer = d.pacer || {};
-        document.getElementById('rate').textContent = `${pacer.replies_last_10m ?? 0} / ${pacer.max_replies_10m ?? 18}`;
+        const isUnlim = Boolean(pacer.unlimited) || Number(pacer.max_replies_10m ?? 0) <= 0;
+        document.getElementById('rate').textContent = isUnlim
+          ? `${pacer.replies_last_10m ?? 0} · Unlimited`
+          : `${pacer.replies_last_10m ?? 0} / ${pacer.max_replies_10m}`;
         document.getElementById('dir').textContent = `${w.contacts_count || 0} / ${w.groups_count || 0}`;
+
+        if (d.location) {
+          renderLocation(d.location);
+        }
 
         isPaused = Boolean(d.pause_mode);
         document.getElementById('pause-state').textContent = isPaused
@@ -1371,6 +1637,9 @@
 
     if (location.hash === '#keys') {
       switchTab('keys');
+    }
+    if (location.protocol !== 'file:' && localStorage.getItem('bailey_auto_gps') === '1' && navigator.geolocation) {
+      toggleAutoGps();
     }
     refreshMonitor();
     setInterval(refreshMonitor, 3000);

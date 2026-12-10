@@ -1,7 +1,8 @@
 import re
 import json
 import os
-from datetime import datetime
+import time
+from datetime import datetime, timedelta, timezone
 from config import Config
 
 
@@ -124,8 +125,8 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
     chat_lower = chat_name.lower()
     msg_lower = message_text.lower().strip()
 
-    # --- TIME & DATE AWARENESS ---
-    now = datetime.now()
+    # --- TIME & DATE AWARENESS (Nigeria WAT = UTC+1) ---
+    now = datetime.now(timezone(timedelta(hours=1)))
     current_time_str = now.strftime("%I:%M %p")
     current_date_str = now.strftime("%A, %B %d, %Y")  # Full date (e.g., Saturday, February 28, 2026)
     current_hour = now.hour
@@ -256,13 +257,54 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
     # --- 3. FACTS INJECTION ---
     game_facts_str = "\n".join([f"- {fact}" for fact in Config.GAME_KNOWLEDGE])
 
-    # --- LOCATION LOGIC ---
-    if Config.CURRENT_LOCATION.lower() == "lodge":
-        location_instruction = "Your location is Lodge. If asked 'you dey lodge?', reply simply: 'yes'."
-    elif Config.CURRENT_LOCATION.lower() in ["school", "class", "department"]:
-        location_instruction = "Your location is School. If asked 'you dey lodge?', reply: 'I dey school'."
+    # --- REAL LIVE LOCATION LOGIC ---
+    raw_loc = str(getattr(Config, "CURRENT_LOCATION", "") or "").strip()
+    loc_meta = getattr(Config, "CURRENT_LOCATION_META", {}) or {}
+    loc_lower = raw_loc.lower()
+    loc_updated_at = int(loc_meta.get("updated_at") or 0)
+    loc_source = str(loc_meta.get("source") or "").strip()
+    loc_freshness = ""
+    if loc_updated_at > 0:
+        age_mins = max(0, int((time.time() - loc_updated_at) // 60))
+        if age_mins < 2:
+            loc_freshness = " (updated just now)"
+        elif age_mins < 60:
+            loc_freshness = f" (updated {age_mins}m ago)"
+        elif age_mins < 1440:
+            loc_freshness = f" (updated {age_mins // 60}h ago)"
+        else:
+            loc_freshness = f" (updated {age_mins // 1440}d ago)"
+    if loc_source in ("gps", "whatsapp_pin"):
+        loc_freshness = f" [Live GPS]{loc_freshness}"
+
+    if raw_loc and loc_lower != "unknown":
+        short_loc = ", ".join([p.strip() for p in raw_loc.split(",") if p.strip()][:2]) or raw_loc
+        if loc_lower in ("lodge", "hostel"):
+            location_instruction = (
+                f"Your REAL current location is Lodge/Hostel{loc_freshness}. "
+                "If asked 'you dey lodge?' reply simply 'yes' or 'i dey lodge'. "
+                "If asked 'where are you?' reply 'i dey lodge'."
+            )
+        elif loc_lower in ("school", "class", "department"):
+            location_instruction = (
+                f"Your REAL current location is {raw_loc}{loc_freshness}. "
+                f"If asked 'you dey lodge?' reply 'no i dey {loc_lower}'. "
+                f"If asked 'where are you?' reply 'i dey {loc_lower}'."
+            )
+        else:
+            location_instruction = (
+                f"Your REAL live location right now is '{raw_loc}'{loc_freshness}. "
+                f"Whenever someone asks where you are ('where you dey?', 'where are you?', 'you dey lodge?', 'you dey school?', 'you dey around?'), "
+                f"answer truthfully using your real location '{short_loc}' in your casual lowercase tone "
+                f"(e.g. 'i dey {short_loc.lower()}' or 'no i dey {short_loc.lower()}'). "
+                f"NEVER say 'Unknown' and NEVER make up a fake location like 'school' or 'lodge' unless it matches '{raw_loc}'."
+            )
+        location_status_display = f"{raw_loc}{loc_freshness}"
     else:
-        location_instruction = "Your location is Unknown. If asked 'Where are you?', say 'I dey movement' or 'I dey school'."
+        location_instruction = (
+            "Your live location has not been set yet. If asked 'Where are you?', reply casually like 'i dey movement' without inventing a fake place."
+        )
+        location_status_display = "Not set (Unknown)"
 
     # --- 4. SELECT PERSONALITY ---
     forbidden_phrase = ""
@@ -540,7 +582,7 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
         f"You are {Config.MY_NAME} ({', '.join(Config.MY_NICKNAMES)}), a student at {Config.SCHOOL}.\n"
         f"Dept: {Config.DEPARTMENT} | Tribe: {Config.TRIBE} | State: {Config.STATE}\n"
         f"Date: {current_date_str} | Time: {current_time_str} | Chat: {chat_name} | Context: {'Group' if is_group else 'DM'}\n"
-        f"Location Status: {Config.CURRENT_LOCATION}\n\n"
+        f"Location Status: {location_status_display}\n\n"
         f"*** CURRENT MOOD & SOCIAL BATTERY ***\n"
         f"{mood_instruction}\n\n"
         f"*** YOUR KNOWLEDGE BANK (REAL FACTS) ***\n"

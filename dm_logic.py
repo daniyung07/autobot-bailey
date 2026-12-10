@@ -31,7 +31,7 @@ def calculate_typing_delay(text):
     typing_seconds = (word_count / wpm) * 60
     variance = random.uniform(0.9, 1.1)
 
-    return max(0.8, min(typing_seconds * variance, 8.0))
+    return max(1.2, min(typing_seconds * variance, 8.0))
 
 
 # --- ORIGINAL (COMMENTED OUT) ---
@@ -338,10 +338,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         msg_lower = message.lower().strip()
         if msg_lower.startswith("udo i dey "):
             new_loc = message[10:].strip()
-            from database import UdoDB
-            UdoDB().set_state("current_location", new_loc)
-            Config.CURRENT_LOCATION = new_loc
-            paste_message(bot, f"Noted. Location updated to: {new_loc}")
+            Config.set_live_location(label=new_loc, source="whatsapp_cmd")
+            paste_message(bot, f"Noted. Location updated to: {Config.CURRENT_LOCATION}")
             return "[Location Updated]"
 
     # --- 🎮 E-FOOTBALL MATCH CHALLENGE / ROOM CODE (OPTION 3: MANUAL HOLD) ---
@@ -417,7 +415,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
     if "[Voice Note]" in message or audio_path:
         print("   🎤 Voice Note detected! Skipping Brain.")
         reply = random.choice(["i no fit play this vn now", "admin", "later abeg i go listen", "i dey do something give me small time"])
-        bot.send_msg(reply, quote_el=quote_element, reply_to_id=quote_id, is_group=False)
+        bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
         AdminNotifier.queue_notification(
             f"🎤 *Voice Note* from *{sender}*\nChat: {contact}\nContext: {message[:80] or '(no text)'}\n\n👆 You may need to listen and reply.")
         return f"VOICENOTE::{sender}"
@@ -425,7 +423,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
     if "[Video Attached]" in message:
         print("   🎥 Video detected! Skipping Brain.")
         reply = random.choice(["i no fit open video now", "later abeg", "admin", "send am another time"])
-        bot.send_msg(reply, quote_el=quote_element, reply_to_id=quote_id, is_group=False)
+        bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
         AdminNotifier.queue_notification(
             f"🎥 *Video* from *{sender}*\nChat: {contact}\nContext: {message[:80] or '(no caption)'}\n\n👆 You may need to watch and reply.")
         return f"VIDEO::{sender}"
@@ -433,7 +431,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
     if "[View Once Detected]" in message:
         print("   🙈 View Once detected! Skipping Brain.")
         reply = random.choice(["View Once no dey show for PC", "i no see am, send am normal", "my browser no fit open View Once"])
-        bot.send_msg(reply, quote_el=quote_element, reply_to_id=quote_id, is_group=False)
+        bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
         AdminNotifier.queue_notification(
             f"🙈 *View Once* from *{sender}*\nChat: {contact}\n\n👆 They sent a View Once. You'll need to check on your phone.")
         return f"VIEWONCE::{sender}"
@@ -441,7 +439,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
     if "[Document Attached" in message and not Config.ENABLE_DOCUMENT_ANALYSIS_DM:
         print("   📄 Document detected (Analysis Disabled).")
         reply = random.choice(["i no fit open this file on pc", "send screenshot?", "admin", "wetin dey inside?"])
-        bot.send_msg(reply, quote_el=quote_element, reply_to_id=quote_id, is_group=False)
+        bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
         AdminNotifier.queue_notification(
             f"📄 *Document* from *{sender}*\nChat: {contact}\nFile: {message[:80]}\n\n👆 They sent a file. You may need to open and respond.")
         return "[Document Notified]"
@@ -558,6 +556,10 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 print("   ⚠️ PDF delivery failed. Falling back to sending original text response.")
         except Exception as e:
             print(f"   ❌ PDF Generation Failed: {e}")
+
+    if not is_super_admin and hasattr(bot, "should_abort_reply") and bot.should_abort_reply():
+        print("   ✋ [DM] Owner already replied manually. Suppressing duplicate bot reply.")
+        return "[OWNER_MANUAL_REPLY]"
 
     target_quote_el = quote_element if should_quote else None
     # --- ORIGINAL (COMMENTED OUT) ---

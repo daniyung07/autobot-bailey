@@ -186,9 +186,167 @@ class UdoBaileysProcessor:
         self._buffers = {}
         self._timers = {}
         self._typing_waits = {}
+        self._last_owner_reply_at = {}       # lookup key -> epoch seconds
+        self._manual_takeover_until = {}     # lookup key -> epoch seconds
         self.dm_burst_window = float(getattr(Config, "BAILEYS_DM_BURST_WAIT", 2.2))
         self.group_burst_window = float(getattr(Config, "BAILEYS_GROUP_BURST_WAIT", 1.2))
+        self.owner_takeover_sec = float(getattr(Config, "OWNER_TAKEOVER_COOLDOWN_SEC", 180))
         self.max_typing_wait = 8.0
+        self.bot.set_owner_abort_hook(self.owner_replied_since)
+
+    @staticmethod
+    def _chat_keys(chat_jid: str, resolved_chat_jid: str = "") -> list:
+        keys = []
+        for raw in (chat_jid, resolved_chat_jid):
+            s = str(raw or "").strip()
+            if not s:
+                continue
+            if s not in keys:
+                keys.append(s)
+            if not s.endswith("@g.us") and not s.endswith("@lid"):
+                digits = re.sub(r"\D", "", s.split("@")[0].split(":")[0])
+                if len(digits) >= 10:
+                    pk = f"phone:{digits[-10:]}"
+                    if pk not in keys:
+                        keys.append(pk)
+        return keys
+
+    def is_owner_takeover_active(self, chat_jid: str, resolved_chat_jid: str = "") -> float:
+        now = time.time()
+        max_rem = 0.0
+        with self._lock:
+            for k in self._chat_keys(chat_jid, resolved_chat_jid):
+                until = self._manual_takeover_until.get(k, 0.0)
+                if until > now:
+                    max_rem = max(max_rem, until - now)
+        return max_rem
+
+    def owner_replied_since(self, chat_jid: str, resolved_chat_jid: str = "", since_ts: float = 0.0) -> bool:
+        if since_ts <= 0:
+            return False
+        with self._lock:
+            for k in self._chat_keys(chat_jid, resolved_chat_jid):
+                ts = self._last_owner_reply_at.get(k, 0.0)
+                if ts >= since_ts:
+                    return True
+        return False
+
+    def _interruptible_sleep(self, seconds: float, chat_jid: str, resolved_chat_jid: str, since_ts: float) -> bool:
+        """Sleeps up to `seconds`, returning False immediately if the owner manually replies."""
+        end_at = time.time() + max(0.0, float(seconds or 0.0))
+        while time.time() < end_at:
+            if self.owner_replied_since(chat_jid, resolved_chat_jid, since_ts):
+                return False
+            time.sleep(min(0.2, max(0.0, end_at - time.time())))
+        return not self.owner_replied_since(chat_jid, resolved_chat_jid, since_ts)
+
+    def handle_owner_reply(self, ev: dict):
+        """Called when the owner sends a message manually from their phone in any DM or Group."""
+        chat_jid = str(ev.get("chat_jid") or "").strip()
+        resolved_chat_jid = str(ev.get("resolved_chat_jid") or chat_jid).strip()
+        is_group = bool(ev.get("is_group"))
+        raw_contact = str(ev.get("contact") or chat_jid).strip()
+        if is_group:
+            contact = raw_contact
+        else:
+            phone_digits = re.sub(r"\D", "", resolved_chat_jid.split("@")[0].split(":")[0])
+            contact = _resolve_friendly_identity(self.brain, raw_contact, phone_digits)
+        text = str(ev.get("text") or "").strip()
+        ts_epoch = float(ev.get("timestamp_epoch") or time.time())
+        now = time.time()
+        keys = self._chat_keys(chat_jid, resolved_chat_jid)
+
+        with self._lock:
+            for k in keys:
+                self._last_owner_reply_at[k] = now
+                self._manual_takeover_until[k] = now + self.owner_takeover_sec
+            # Cancel any buffered inbound messages & pending timer for this chat immediately
+            for buf_key in list(self._buffers.keys()):
+                buf_evs = self._buffers.get(buf_key) or []
+                buf_all_keys = set(self._chat_keys(buf_key))
+                for bev in buf_evs:
+                    buf_all_keys.update(self._chat_keys(bev.get("chat_jid", ""), bev.get("resolved_chat_jid", "")))
+                if any(k in buf_all_keys for k in keys):
+                    for bk in buf_all_keys:
+                        self._last_owner_reply_at[bk] = now
+                        self._manual_takeover_until[bk] = now + self.owner_takeover_sec
+                    self._buffers.pop(buf_key, None)
+                    t = self._timers.pop(buf_key, None)
+                    if t:
+                        t.cancel()
+                    self._typing_waits.pop(buf_key, None)
+
+        if contact and text:
+            try:
+                ts_str = datetime.fromtimestamp(ts_epoch).strftime("[%d/%m/%y %H:%M]")
+                self.brain.history.backfill_history(
+                    contact,
+                    [{"sender": "Me", "text": text, "timestamp": ts_str}],
+                )
+            except Exception:
+                pass
+
+        mins = max(1, int(round(self.owner_takeover_sec / 60.0)))
+        print(f"   ✋ [Manual Takeover] You replied in '{contact}' — bot stepped back for {mins}m so it won't reply twice.")
+        record_activity(
+            "sys",
+            contact,
+            f"You replied manually — bot paused {mins}m for this chat (no double-reply)",
+        )
+
+    def handle_owner_location(self, ev: dict):
+        """Updates real location from a WhatsApp Location / Live Location pin shared by the owner."""
+        lat = ev.get("lat")
+        lon = ev.get("lon")
+        pin_label = ", ".join([p for p in (str(ev.get("name") or "").strip(), str(ev.get("address") or "").strip()) if p])
+        info = Config.set_live_location(
+            label=pin_label,
+            lat=lat,
+            lon=lon,
+            source=str(ev.get("source") or "whatsapp_pin"),
+            db=db,
+        )
+        loc_str = info.get("location") or "Unknown"
+        print(f"   📍 [Real Location] Updated from WhatsApp Pin -> {loc_str}")
+        record_activity("sys", "Location", f"Updated to {loc_str} (WhatsApp GPS Pin)")
+
+        chat_jid = str(ev.get("resolved_chat_jid") or ev.get("chat_jid") or "").strip()
+        if chat_jid:
+            with self._process_lock:
+                self.bot.set_active_chat(chat_jid=chat_jid, contact_name="Nexus-prime")
+                self.bot.send_msg(
+                    f"📍 Live location updated to: {loc_str}",
+                    typing_time=0.0,
+                    reply_to_id=str(ev.get("msg_id") or ""),
+                    is_group=False,
+                )
+                self.bot.close_chat()
+
+    def handle_owner_command(self, ev: dict):
+        """Handles quick 'udo ...' commands sent by the owner in their own Message Yourself chat."""
+        text = str(ev.get("text") or "").strip()
+        low = text.lower()
+        chat_jid = str(ev.get("resolved_chat_jid") or ev.get("chat_jid") or "").strip()
+        msg_id = str(ev.get("msg_id") or "")
+        reply_text = ""
+
+        if low.startswith("udo i dey "):
+            new_loc = text[10:].strip()
+            info = Config.set_live_location(label=new_loc, source="whatsapp_cmd", db=db)
+            record_activity("sys", "Location", f"Updated to {info['location']} (WhatsApp Cmd)")
+            reply_text = f"📍 Location updated to: {info['location']}"
+        elif "udo stop running" in low:
+            set_pause("pause", "admin")
+            reply_text = "I don sleep."
+        elif "udo start running" in low or "udo wake up" in low:
+            set_pause("resume", "admin")
+            reply_text = "I don wake."
+
+        if reply_text and chat_jid:
+            with self._process_lock:
+                self.bot.set_active_chat(chat_jid=chat_jid, contact_name="Nexus-prime")
+                self.bot.send_msg(reply_text, typing_time=0.0, reply_to_id=msg_id, is_group=False)
+                self.bot.close_chat()
 
     def handle_history_sync(self, items: list):
         """Silently backfills recent pre-boot messages without triggering any replies."""
@@ -222,7 +380,38 @@ class UdoBaileysProcessor:
         chat_jid = ev.get("chat_jid") or ""
         if not chat_jid:
             return
+        resolved_chat_jid = ev.get("resolved_chat_jid") or chat_jid
+        ev["_received_at"] = time.time()
         is_group = bool(ev.get("is_group"))
+
+        # If owner is actively replying manually in this chat, log for context but do NOT auto-reply or mark read
+        rem_takeover = self.is_owner_takeover_active(chat_jid, resolved_chat_jid)
+        if rem_takeover > 0:
+            contact = ev.get("contact") or chat_jid
+            if not is_group:
+                contact = _resolve_friendly_identity(
+                    self.brain, ev.get("contact") or ev.get("push_name") or "", ev.get("sender_phone") or ""
+                )
+            sender_name = (
+                _resolve_friendly_identity(self.brain, ev.get("sender") or ev.get("push_name") or "", ev.get("sender_phone") or "")
+                if is_group
+                else contact
+            )
+            text = str(ev.get("text") or "").strip()
+            ts_str = datetime.fromtimestamp(ev.get("timestamp_epoch") or time.time()).strftime("[%d/%m/%y %H:%M]")
+            if text:
+                db.mark_message_processed(sender_name, ts_str, text)
+                try:
+                    self.brain.history.backfill_history(
+                        contact,
+                        [{"sender": sender_name, "text": text, "timestamp": ts_str}],
+                    )
+                except Exception:
+                    pass
+                record_activity("in", f"{contact}" + (f" / {sender_name}" if is_group else ""), text)
+            print(f"   ✋ [Manual Takeover] Skipping auto-reply in '{contact}' ({int(rem_takeover)}s left).")
+            return
+
         wait_sec = self.group_burst_window if is_group else self.dm_burst_window
 
         with self._lock:
@@ -278,6 +467,7 @@ class UdoBaileysProcessor:
         is_group = bool(first.get("is_group"))
         is_restricted = bool(first.get("is_restricted_group"))
         resolved_chat_jid = first.get("resolved_chat_jid") or chat_jid
+        batch_received_at = min(float(e.get("_received_at") or time.time()) for e in events)
 
         if is_group:
             contact = first.get("contact") or chat_jid
@@ -339,6 +529,7 @@ class UdoBaileysProcessor:
                 "timestamp": ts_str,
                 "text": text,
                 "quote": quote_text,
+                "location": ev.get("location"),
                 "is_reply_to_me": is_reply_to_me or mentioned_bot,
                 "image_path": img_path,
                 "image_data": img_obj,
@@ -362,6 +553,15 @@ class UdoBaileysProcessor:
 
         self.brain.history.backfill_history(contact, history_entries)
 
+        # If owner manually replied in this chat while messages were buffered, stop right here!
+        if self.owner_replied_since(chat_jid, resolved_chat_jid, batch_received_at) or self.is_owner_takeover_active(chat_jid, resolved_chat_jid) > 0:
+            print(f"   ✋ [Manual Takeover] Owner already replied in '{contact}'. Skipping bot reply.")
+            return
+
+        is_admin_dm = (not is_group) and any(a.lower() in contact.lower() for a in Config.ADMINS)
+        is_vip_hold = (not is_group) and any(v.lower() in contact.lower() for v in getattr(Config, "DM_VIPS", []))
+        deferred_read_ids = [] if (is_vip_hold or pause_mode == "admin") else list(msg_ids)
+
         latest = msgs_to_process[-1]
         self.bot.set_active_chat(
             chat_jid=resolved_chat_jid,
@@ -369,6 +569,10 @@ class UdoBaileysProcessor:
             msg_id=latest.get("id", ""),
             image_path=latest.get("image_path", ""),
             is_restricted=is_restricted,
+            pending_read_ids=deferred_read_ids,
+            pending_read_jid=chat_jid,
+            batch_received_at=batch_received_at,
+            extra_jids=[chat_jid, resolved_chat_jid],
         )
 
         if not pause_mode:
@@ -396,6 +600,8 @@ class UdoBaileysProcessor:
                 t = m.get("text", "").strip()
                 if t:
                     combined_texts.append(t)
+                if m.get("location"):
+                    first_msg["location"] = m["location"]
                 if m.get("image_data"):
                     first_msg["image_data"] = m["image_data"]
                     first_msg["image_path"] = m["image_path"]
@@ -417,24 +623,36 @@ class UdoBaileysProcessor:
                     break
             msgs_to_process = [target_m or msgs_to_process[-1]]
 
-        # --- HUMAN-PACED NOTICE & READING DELAYS (SKIP BLUE TICKS ON VIP MANUAL HOLD) ---
-        is_admin_dm = (not is_group) and any(a.lower() in contact.lower() for a in Config.ADMINS)
-        is_vip_hold = (not is_group) and any(v.lower() in contact.lower() for v in getattr(Config, "DM_VIPS", []))
+        # --- DEFERRED BLUE TICKS: STAY UNREAD WHILE THINKING, BLUE-TICK + TYPE RIGHT BEFORE SENDING ---
         if not is_vip_hold and pause_mode != "admin":
             n_delay = self.pacer.notice_delay(resolved_chat_jid, is_admin=is_admin_dm)
-            r_delay = self.pacer.reading_delay(msgs_to_process[0].get("text", ""), is_admin=is_admin_dm)
-            print(f"   ⏱️  [HumanPacer] Notice {n_delay:.1f}s -> Blue ticks -> Read {r_delay:.1f}s")
-            time.sleep(n_delay)
-            self.bot.mark_read(msg_ids, jid=chat_jid)
-            time.sleep(r_delay)
+            print(f"   ⏱️  [HumanPacer] Notice {n_delay:.1f}s (leaving unread until typing starts)")
+            if not self._interruptible_sleep(n_delay, chat_jid, resolved_chat_jid, batch_received_at):
+                print(f"   ✋ [Manual Takeover] Owner replied during notice delay in '{contact}'. Aborting.")
+                self.bot.close_chat()
+                return
         self.pacer.record_inbound(resolved_chat_jid)
 
-        # --- ADMIN OVERRIDE COMMANDS (DM ONLY) ---
+        # --- ADMIN OVERRIDE COMMANDS & LOCATION PINS (DM ONLY) ---
         if not is_group:
             for m in msgs_to_process:
                 is_admin_sender = any(admin.lower() in m["sender"].lower() for admin in Config.ADMINS)
                 if not is_admin_sender:
                     continue
+                if m.get("location") and isinstance(m["location"], dict):
+                    loc_data = m["location"]
+                    pin_label = ", ".join([p for p in (str(loc_data.get("name") or "").strip(), str(loc_data.get("address") or "").strip()) if p])
+                    info = Config.set_live_location(
+                        label=pin_label,
+                        lat=loc_data.get("lat"),
+                        lon=loc_data.get("lon"),
+                        source="whatsapp_pin",
+                        db=db,
+                    )
+                    record_activity("sys", "Location", f"Updated to {info['location']} (Admin WhatsApp Pin)")
+                    self.bot.send_msg(f"📍 Live location updated to: {info['location']}", reply_to_id=m["id"], is_group=False)
+                    self.bot.close_chat()
+                    return
                 msg_text_lower = m["text"].lower()
                 if "udo stop running" in msg_text_lower:
                     set_pause("pause", "admin")
@@ -660,7 +878,7 @@ MONITOR_HTML = """<!doctype html>
   </div>
   <div class="grid">
     <div class="card"><div class="label">WhatsApp Line</div><div class="val" id="phone">—</div></div>
-    <div class="card"><div class="label">Replies (10m)</div><div class="val" id="rate">0 / 18</div></div>
+    <div class="card"><div class="label">Replies (10m)</div><div class="val" id="rate">0 · Unlimited</div></div>
     <div class="card"><div class="label">Known Contacts / Groups</div><div class="val" id="dir">0 / 0</div></div>
     <div class="card"><div class="label">Bot State</div><div class="val" id="pause-state">Active</div></div>
   </div>
@@ -689,7 +907,10 @@ async function refresh() {
     b.textContent = st;
     b.className = 'badge ' + (d.worker?.connected ? 'ok' : (st === 'NEEDS_QR' ? 'warn' : 'err'));
     document.getElementById('phone').textContent = d.worker?.phone || 'Not linked';
-    document.getElementById('rate').textContent = `${d.pacer.replies_last_10m} / ${d.pacer.max_replies_10m}`;
+    const isUnlim = Boolean(d.pacer?.unlimited) || Number(d.pacer?.max_replies_10m || 0) <= 0;
+    document.getElementById('rate').textContent = isUnlim
+      ? `${d.pacer?.replies_last_10m ?? 0} · Unlimited`
+      : `${d.pacer?.replies_last_10m ?? 0} / ${d.pacer?.max_replies_10m}`;
     document.getElementById('dir').textContent = `${d.worker?.contacts_count || 0} / ${d.worker?.groups_count || 0}`;
     isPaused = Boolean(d.pause_mode);
     document.getElementById('pause-state').textContent = isPaused ? `Paused (${d.pause_mode})` : (d.pacer.quiet_hours_active ? 'Quiet Hours' : 'Active');
@@ -899,6 +1120,10 @@ def _start_callback_and_monitor_server(
                 with keys_ctrl_lock:
                     return self._send_json(200, _serialize_keys_payload())
 
+            if path_only == "/api/location":
+                loc_info = Config.get_live_location(db=db)
+                return self._send_json(200, {"ok": True, **loc_info})
+
             if path_only == "/api/monitor":
                 with ACTIVITY_LOCK:
                     activity = list(RECENT_ACTIVITY)
@@ -929,6 +1154,8 @@ def _start_callback_and_monitor_server(
                     "api_keys_count": int(key_st.get("count", 0)),
                     "active_model": key_st.get("active_model") or "",
                     "pause_mode": pause_mode,
+                    "location": Config.get_live_location(db=db),
+                    "owner_takeover_sec": int(processor.owner_takeover_sec),
                     "worker": worker_st,
                     "pacer": pacer.get_stats(),
                     "activity": activity,
@@ -977,6 +1204,40 @@ def _start_callback_and_monitor_server(
             if path_only == "/api/resume":
                 set_pause("resume", "monitor")
                 return self._send_json(200, {"ok": True, "pause_mode": pause_mode})
+            if path_only == "/api/location":
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                raw_label = str(payload.get("location") or payload.get("label") or "").strip()
+                raw_lat = payload.get("lat")
+                raw_lon = payload.get("lon")
+                lat_val = None
+                lon_val = None
+                if raw_lat is not None and raw_lon is not None and str(raw_lat) != "" and str(raw_lon) != "":
+                    try:
+                        lat_val = float(raw_lat)
+                        lon_val = float(raw_lon)
+                        if not (-90.0 <= lat_val <= 90.0 and -180.0 <= lon_val <= 180.0):
+                            return self._send_json(400, {"ok": False, "error": "Invalid GPS coordinates."})
+                    except Exception:
+                        return self._send_json(400, {"ok": False, "error": "Invalid GPS coordinates."})
+                if not raw_label and (lat_val is None or lon_val is None):
+                    return self._send_json(400, {"ok": False, "error": "Provide a location name or GPS coordinates (lat, lon)."})
+                source = str(payload.get("source") or ("gps" if lat_val is not None else "manual")).strip().lower()
+                info = Config.set_live_location(
+                    label=raw_label,
+                    lat=lat_val,
+                    lon=lon_val,
+                    source=source,
+                    db=db,
+                )
+                src_pretty = "Live GPS" if source == "gps" else ("WhatsApp Pin" if source == "whatsapp_pin" else "Manual")
+                record_activity("sys", "Location", f"Updated to {info['location']} ({src_pretty})")
+                return self._send_json(200, {
+                    "ok": True,
+                    **info,
+                    "message": f"Live location updated to {info['location']}.",
+                })
             if path_only == "/api/keys":
                 payload, err = self._read_json_body()
                 if err:
@@ -1114,6 +1375,20 @@ def _start_callback_and_monitor_server(
 
             if path_only == "/inbound":
                 processor.enqueue_inbound(data)
+            elif path_only == "/owner-reply":
+                processor.handle_owner_reply(data)
+            elif path_only == "/owner-location":
+                threading.Thread(
+                    target=processor.handle_owner_location,
+                    args=(data,),
+                    daemon=True,
+                ).start()
+            elif path_only == "/owner-command":
+                threading.Thread(
+                    target=processor.handle_owner_command,
+                    args=(data,),
+                    daemon=True,
+                ).start()
             elif path_only == "/history-sync":
                 threading.Thread(
                     target=processor.handle_history_sync,

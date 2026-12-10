@@ -22,9 +22,9 @@ class HumanPacer:
         self._last_global_send = 0.0       # last outgoing send across ANY chat
         self._recent_sends = deque()       # sliding 10-minute window of send timestamps
 
-        # Configurable via config.py with safe human defaults
-        self.max_replies_per_10m = int(getattr(Config, "PACER_MAX_REPLIES_10M", 18))
-        self.min_cross_chat_gap = float(getattr(Config, "PACER_MIN_CROSS_CHAT_GAP", 2.8))
+        # Configurable via config.py (PACER_MAX_REPLIES_10M = 0 means unlimited replies)
+        self.max_replies_per_10m = int(getattr(Config, "PACER_MAX_REPLIES_10M", 0))
+        self.min_cross_chat_gap = float(getattr(Config, "PACER_MIN_CROSS_CHAT_GAP", 1.8))
         self.quiet_hours_enabled = bool(getattr(Config, "PACER_QUIET_HOURS_ENABLED", False))
         self.quiet_start_hour = int(getattr(Config, "PACER_QUIET_START_HOUR", 1))   # 1:00 AM
         self.quiet_end_hour = int(getattr(Config, "PACER_QUIET_END_HOUR", 6))       # 6:00 AM
@@ -40,14 +40,11 @@ class HumanPacer:
 
     def notice_delay(self, chat_key: str, is_admin: bool = False) -> float:
         """
-        Delay before sending blue ticks (readMessages).
-        - Admin: fast (0.3-0.8s)
-        - Active conversation (< 2 min since last exchange): 0.8-2.2s
-        - Warm chat (2-10 min): 2.0-4.8s
-        - Cold chat (> 10 min idle): 4.0-11.0s ('picking up the phone')
+        Brief natural delay before starting generation (message remains unread / grey ticks
+        until the reply is ready to trigger blue ticks + live typing animation).
         """
         if is_admin:
-            return random.uniform(0.3, 0.8)
+            return random.uniform(0.2, 0.5)
 
         now = time.time()
         with self._lock:
@@ -55,15 +52,15 @@ class HumanPacer:
         idle = now - last_ts if last_ts else 9999.0
 
         if idle < 120:
-            delay = random.uniform(0.8, 2.2)
+            delay = random.uniform(0.5, 1.3)
         elif idle < 600:
-            delay = random.uniform(2.0, 4.8)
+            delay = random.uniform(1.0, 2.2)
         else:
-            delay = random.uniform(4.0, 11.0)
+            delay = random.uniform(1.5, 3.2)
 
         if self.is_quiet_hours():
             delay *= self.quiet_multiplier
-        return round(min(delay, 25.0), 2)
+        return round(min(delay, 12.0), 2)
 
     def reading_delay(self, incoming_text: str, is_admin: bool = False) -> float:
         """Natural pause between opening/reading a message and starting to type."""
@@ -77,7 +74,7 @@ class HumanPacer:
     def build_typing_segments_ms(self, reply_text: str, base_typing_sec: float = 0.0) -> list:
         """
         Produces a realistic typing cadence:
-        - Short replies (<= 14 words): single [typing_ms] segment
+        - Short replies (<= 14 words): single [typing_ms] segment (at least 1.2s so WhatsApp renders 'typing...')
         - Longer replies (> 14 words): [typing_part1_ms, pause_ms, typing_part2_ms]
           so WhatsApp shows composing -> brief thinking pause -> composing -> send!
         """
@@ -86,7 +83,7 @@ class HumanPacer:
             return []
 
         words = len(str(reply_text or "").split())
-        total_ms = int(max(600, min(total_sec * 1000.0, 16000.0)))
+        total_ms = int(max(1200, min(total_sec * 1000.0, 16000.0)))
 
         if words > 14 and total_ms >= 2600:
             split_ratio = random.uniform(0.38, 0.58)
@@ -104,7 +101,8 @@ class HumanPacer:
 
     def wait_for_send_slot(self, chat_key: str, is_admin: bool = False) -> dict:
         """
-        Enforces cross-chat minimum spacing AND a 10-minute sliding rate cap.
+        Enforces gentle cross-chat minimum spacing AND optional 10-minute sliding rate cap.
+        When max_replies_per_10m <= 0, replies are unlimited.
         Returns {"allowed": bool, "waited_sec": float, "count_10m": int}.
         """
         now = time.time()
@@ -112,11 +110,11 @@ class HumanPacer:
         with self._lock:
             self._prune_window(now)
             count = len(self._recent_sends)
-            if not is_admin and count >= self.max_replies_per_10m:
+            if not is_admin and self.max_replies_per_10m > 0 and count >= self.max_replies_per_10m:
                 return {"allowed": False, "waited_sec": 0.0, "count_10m": count}
 
             elapsed_global = now - self._last_global_send
-            min_gap = 0.6 if is_admin else random.uniform(self.min_cross_chat_gap, self.min_cross_chat_gap + 1.4)
+            min_gap = 0.5 if is_admin else random.uniform(self.min_cross_chat_gap, self.min_cross_chat_gap + 1.0)
             if elapsed_global < min_gap:
                 wait_needed = min_gap - elapsed_global
 
@@ -143,6 +141,7 @@ class HumanPacer:
             return {
                 "replies_last_10m": len(self._recent_sends),
                 "max_replies_10m": self.max_replies_per_10m,
+                "unlimited": self.max_replies_per_10m <= 0,
                 "quiet_hours_active": self.is_quiet_hours(),
                 "tracked_chats": len(self._last_chat_activity),
             }

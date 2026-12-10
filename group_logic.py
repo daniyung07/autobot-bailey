@@ -207,6 +207,10 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                 except Exception as e:
                     print(f"   ❌ PDF Generation Failed: {e}")
 
+            if hasattr(bot, "should_abort_reply") and bot.should_abort_reply():
+                print("   ✋ [Group] Owner already replied manually. Suppressing duplicate bot reply.")
+                return "[OWNER_MANUAL_REPLY]"
+
             print(f"   💬 Generated: \"{reply}\"")
             delay = calculate_typing_delay(reply)
             bot.send_msg(reply, quote_el=quote_element, typing_time=delay, reply_to_id=quote_id, is_group=True)

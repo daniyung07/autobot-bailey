@@ -1,6 +1,8 @@
 import hashlib
+import json
 import os
 import re
+import time
 
 # --- IMPORT KEYS ---
 try:
@@ -278,6 +280,139 @@ class Config:
     # --- 🌍 REAL-WORLD CONTEXT ---
     # Default fallback, will be overwritten by DB at bottom of file
     CURRENT_LOCATION = "Unknown"
+    CURRENT_LOCATION_META = {}
+
+    @classmethod
+    def reverse_geocode_coords(cls, lat, lon) -> str:
+        """Resolves GPS latitude/longitude into a human-friendly real place name via OpenStreetMap Nominatim."""
+        try:
+            lat_f = float(lat)
+            lon_f = float(lon)
+        except Exception:
+            return ""
+        fallback = f"{lat_f:.4f}, {lon_f:.4f}"
+        try:
+            import requests
+            r = requests.get(
+                "https://nominatim.openstreetmap.org/reverse",
+                params={
+                    "format": "jsonv2",
+                    "lat": f"{lat_f:.6f}",
+                    "lon": f"{lon_f:.6f}",
+                    "zoom": "16",
+                    "addressdetails": "1",
+                },
+                headers={
+                    "User-Agent": "ProjectBailey-UdoBot/1.0 (https://github.com/daniyung07/autobot-bailey)",
+                    "Accept-Language": "en",
+                },
+                timeout=6.0,
+            )
+            if not r.ok:
+                return fallback
+            data = r.json() if r.content else {}
+            addr = data.get("address") or {}
+            parts = []
+            for key in (
+                "amenity",
+                "building",
+                "university",
+                "college",
+                "neighbourhood",
+                "suburb",
+                "quarter",
+                "village",
+                "town",
+                "city",
+                "county",
+                "state",
+            ):
+                val = str(addr.get(key) or "").strip()
+                if val and val.lower() not in [p.lower() for p in parts]:
+                    parts.append(val)
+                if len(parts) >= 3:
+                    break
+            if parts:
+                return ", ".join(parts)
+            display = str(data.get("display_name") or "").strip()
+            if display:
+                short_parts = [p.strip() for p in display.split(",") if p.strip()][:3]
+                if short_parts:
+                    return ", ".join(short_parts)
+        except Exception:
+            pass
+        return fallback
+
+    @classmethod
+    def set_live_location(cls, label: str = "", lat=None, lon=None, source: str = "manual", db=None) -> dict:
+        """Updates Udo's real live location in memory and SQLite (supports GPS coords and manual place names)."""
+        clean_label = str(label or "").strip()
+        lat_val = None
+        lon_val = None
+        if lat is not None and lon is not None:
+            try:
+                lat_val = round(float(lat), 6)
+                lon_val = round(float(lon), 6)
+            except Exception:
+                lat_val = None
+                lon_val = None
+
+        if not clean_label and lat_val is not None and lon_val is not None:
+            clean_label = cls.reverse_geocode_coords(lat_val, lon_val)
+
+        if not clean_label:
+            clean_label = "Unknown"
+
+        now_ts = int(time.time())
+        meta = {
+            "location": clean_label,
+            "lat": lat_val,
+            "lon": lon_val,
+            "source": str(source or "manual").strip(),
+            "updated_at": now_ts,
+        }
+        cls.CURRENT_LOCATION = clean_label
+        cls.CURRENT_LOCATION_META = meta
+
+        try:
+            target_db = db
+            if target_db is None:
+                from database import UdoDB
+                target_db = UdoDB()
+            target_db.set_state("current_location", clean_label)
+            target_db.set_state("current_location_meta", json.dumps(meta))
+        except Exception:
+            pass
+
+        return cls.get_live_location(db=None)
+
+    @classmethod
+    def get_live_location(cls, db=None) -> dict:
+        """Returns the current real location and metadata."""
+        loc = str(cls.CURRENT_LOCATION or "Unknown").strip() or "Unknown"
+        meta = dict(cls.CURRENT_LOCATION_META or {})
+        if db is not None and (not meta or loc == "Unknown"):
+            try:
+                saved = db.get_state("current_location", loc)
+                if saved:
+                    loc = str(saved).strip()
+                    cls.CURRENT_LOCATION = loc
+                raw_meta = db.get_state("current_location_meta")
+                if raw_meta:
+                    parsed = json.loads(raw_meta)
+                    if isinstance(parsed, dict):
+                        meta = parsed
+                        cls.CURRENT_LOCATION_META = meta
+            except Exception:
+                pass
+        return {
+            "location": loc,
+            "configured": bool(loc and loc.lower() != "unknown"),
+            "lat": meta.get("lat"),
+            "lon": meta.get("lon"),
+            "source": meta.get("source") or ("manual" if loc.lower() != "unknown" else "unset"),
+            "updated_at": meta.get("updated_at") or 0,
+        }
 
     # --- 🎮 E-FOOTBALL KNOWLEDGE ---
     GAME_KNOWLEDGE = [
@@ -458,9 +593,10 @@ class Config:
     BAILEYS_HISTORY_HOURS = 48        # Silent pre-boot history backfill window (hours)
     CONTACT_JID_MAP = {}              # Optional: {"Nexus-prime": "23480...", "Royalty": "23480..."}
 
-    # --- HUMAN PACER & RATE-GUARD SETTINGS ---
-    PACER_MAX_REPLIES_10M = 18        # Sliding 10-min rate cap across all non-admin chats
-    PACER_MIN_CROSS_CHAT_GAP = 2.8    # Minimum seconds between replies to different chats
+    # --- HUMAN PACER & MANUAL-TAKEOVER SETTINGS ---
+    PACER_MAX_REPLIES_10M = 0         # 0 = Unlimited replies (multi-key API pool handles rotation)
+    PACER_MIN_CROSS_CHAT_GAP = 1.8    # Gentle spacing (seconds) between replies to different chats
+    OWNER_TAKEOVER_COOLDOWN_SEC = 180 # Seconds to pause bot in a chat after you reply manually
     PACER_QUIET_HOURS_ENABLED = False # Set True to slow replies late at night
     PACER_QUIET_START_HOUR = 1        # 1:00 AM
     PACER_QUIET_END_HOUR = 6          # 6:00 AM
@@ -631,8 +767,7 @@ try:
     from database import UdoDB
 
     _db = UdoDB()
-    _saved_loc = _db.get_state("current_location", "Unknown")
-    Config.CURRENT_LOCATION = _saved_loc
+    Config.get_live_location(db=_db)
     Config.reload_api_keys(db=_db)
 except Exception as e:
     pass

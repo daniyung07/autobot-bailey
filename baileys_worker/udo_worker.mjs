@@ -208,9 +208,85 @@ const MAX_RAW_MSGS = 1200;
 const rawMessageById = new Map();       // msgId -> full WAMessage
 const lastMessageByChat = new Map();    // chatJid -> latest incoming WAMessage
 const sentMessageIds = new Set();       // our own outgoing IDs
+const recentBotSends = [];              // { keys: Set<string>, text: string, ts: number }
+const lastManualOwnerReplyByChat = new Map(); // normalized key -> epoch ms
 const contactNameByJid = new Map();     // normalized jid -> best known display name
 const groupMetaCache = new Map();       // groupJid -> { subject, announce, fetchedAt }
 const typingStateByChat = new Map();    // chatJid -> { typing: bool, updatedAt: ms, participant: string }
+let socketOnlineSinceMs = 0;
+
+function chatLookupKeys(jids) {
+  const keys = new Set();
+  const list = Array.isArray(jids) ? jids : [jids];
+  for (const raw of list) {
+    if (!raw) continue;
+    const s = String(raw).trim();
+    if (!s) continue;
+    keys.add(s);
+    const norm = jidNormalizedUser(s) || s;
+    keys.add(norm);
+    if (!norm.endsWith("@g.us") && !isLidJid(norm)) {
+      const digits = norm.split("@")[0].split(":")[0].replace(/\D/g, "");
+      if (digits.length >= 10) keys.add(`phone:${digits.slice(-10)}`);
+    }
+  }
+  return keys;
+}
+
+function trackPendingBotSend(jids, text = "") {
+  const now = Date.now();
+  while (recentBotSends.length > 0 && now - recentBotSends[0].ts > 15000) {
+    recentBotSends.shift();
+  }
+  recentBotSends.push({
+    keys: chatLookupKeys(jids),
+    text: String(text || "").trim(),
+    ts: now,
+  });
+  if (recentBotSends.length > 80) recentBotSends.shift();
+}
+
+function isMatchingRecentBotSend(jids, text = "") {
+  const now = Date.now();
+  while (recentBotSends.length > 0 && now - recentBotSends[0].ts > 15000) {
+    recentBotSends.shift();
+  }
+  const needleKeys = chatLookupKeys(jids);
+  const cleanText = String(text || "").trim();
+  for (let i = recentBotSends.length - 1; i >= 0; i--) {
+    const entry = recentBotSends[i];
+    let keyOverlap = false;
+    for (const k of needleKeys) {
+      if (entry.keys.has(k)) {
+        keyOverlap = true;
+        break;
+      }
+    }
+    if (!keyOverlap) continue;
+    if (!entry.text || !cleanText || entry.text === cleanText) {
+      recentBotSends.splice(i, 1);
+      return true;
+    }
+  }
+  return false;
+}
+
+function recordManualOwnerReply(jids, tsMs = Date.now()) {
+  for (const k of chatLookupKeys(jids)) {
+    const prev = lastManualOwnerReplyByChat.get(k) || 0;
+    if (tsMs > prev) lastManualOwnerReplyByChat.set(k, tsMs);
+  }
+}
+
+function hasManualOwnerReplySince(jid, sinceMs, extraJids = []) {
+  const cutoff = Number(sinceMs || 0);
+  if (cutoff <= 0) return false;
+  for (const k of chatLookupKeys([jid, ...(Array.isArray(extraJids) ? extraJids : [])])) {
+    const ts = lastManualOwnerReplyByChat.get(k) || 0;
+    if (ts >= cutoff) return true;
+  }
+  return false;
+}
 
 let dirSaveTimer = null;
 function loadPersistentDirectory() {
@@ -375,6 +451,22 @@ function extractTextFromContent(content) {
     return content.listResponseMessage.title.trim();
   }
   return "";
+}
+
+function extractLocationFromContent(content) {
+  if (!content || typeof content !== "object") return null;
+  const loc = content.locationMessage || content.liveLocationMessage;
+  if (!loc) return null;
+  const lat = Number(loc.degreesLatitude);
+  const lon = Number(loc.degreesLongitude);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  return {
+    lat,
+    lon,
+    name: String(loc.name || loc.caption || "").trim(),
+    address: String(loc.address || "").trim(),
+    is_live: Boolean(content.liveLocationMessage),
+  };
 }
 
 function extractContextInfo(content) {
@@ -667,30 +759,74 @@ function findMatchingJid(query) {
   return null;
 }
 
-// --- MULTI-SEGMENT HUMAN TYPING HELPER ---
-async function playTypingCadence(sock, jid, typingMs, typingSegments) {
+// --- DEFERRED READ HELPER (BLUE TICKS RIGHT BEFORE TYPING/SEND) ---
+async function markReadByIds(sock, jid, msgIds) {
+  if (!sock || connStatus !== "ONLINE") return 0;
+  const keys = [];
+  const ids = Array.isArray(msgIds) ? msgIds : (msgIds ? [msgIds] : []);
+  for (const id of ids) {
+    const raw = rawMessageById.get(id);
+    if (raw?.key) keys.push(raw.key);
+  }
+  if (keys.length === 0 && jid) {
+    const norm = jidNormalizedUser(jid) || jid;
+    const last = lastMessageByChat.get(norm);
+    if (last?.key) keys.push(last.key);
+  }
+  if (keys.length > 0) {
+    await sock.sendPresenceUpdate("available", jid || undefined).catch(() => {});
+    await sock.readMessages(keys).catch(() => {});
+  }
+  return keys.length;
+}
+
+// --- MULTI-SEGMENT HUMAN TYPING HELPER (INTERRUPTIBLE ON MANUAL OWNER REPLY) ---
+async function sleepInterruptible(ms, shouldAbortFn) {
+  let remaining = Math.max(0, Number(ms || 0));
+  while (remaining > 0) {
+    if (typeof shouldAbortFn === "function" && shouldAbortFn()) return false;
+    const step = Math.min(remaining, 200);
+    await sleep(step);
+    remaining -= step;
+  }
+  return !(typeof shouldAbortFn === "function" && shouldAbortFn());
+}
+
+async function playTypingCadence(sock, jid, typingMs, typingSegments, shouldAbortFn = null) {
   const segs = Array.isArray(typingSegments) && typingSegments.length > 0
     ? typingSegments.map((n) => Math.max(0, Math.min(Number(n || 0), 12000)))
     : (typingMs > 0 ? [Math.min(typingMs, 16000)] : []);
 
-  if (segs.length === 0) return;
+  if (segs.length === 0) return true;
 
   await sock.sendPresenceUpdate("available", jid).catch(() => {});
 
   // Even index = composing duration; odd index = brief natural thinking pause
   for (let idx = 0; idx < segs.length; idx++) {
+    if (typeof shouldAbortFn === "function" && shouldAbortFn()) {
+      await sock.sendPresenceUpdate("paused", jid).catch(() => {});
+      return false;
+    }
     const dur = segs[idx];
     if (dur <= 0) continue;
     const isPause = idx % 2 === 1;
     if (isPause) {
       await sock.sendPresenceUpdate("paused", jid).catch(() => {});
-      await sleep(dur);
+      const ok = await sleepInterruptible(dur, shouldAbortFn);
+      if (!ok) {
+        await sock.sendPresenceUpdate("paused", jid).catch(() => {});
+        return false;
+      }
     } else {
       await sock.sendPresenceUpdate("composing", jid).catch(() => {});
       let remaining = dur;
       while (remaining > 0) {
-        const chunk = Math.min(remaining, 7500);
-        await sleep(chunk);
+        const chunk = Math.min(remaining, 5000);
+        const ok = await sleepInterruptible(chunk, shouldAbortFn);
+        if (!ok) {
+          await sock.sendPresenceUpdate("paused", jid).catch(() => {});
+          return false;
+        }
         remaining -= chunk;
         if (remaining > 0 && activeSock === sock && connStatus === "ONLINE") {
           await sock.sendPresenceUpdate("composing", jid).catch(() => {});
@@ -700,7 +836,8 @@ async function playTypingCadence(sock, jid, typingMs, typingSegments) {
   }
 
   await sock.sendPresenceUpdate("paused", jid).catch(() => {});
-  await sleep(180);
+  const ok = await sleepInterruptible(150, shouldAbortFn);
+  return ok;
 }
 
 // --- LOCAL HTTP CONTROL SERVER ---
@@ -802,23 +939,10 @@ function startControlServer() {
         if (!activeSock || connStatus !== "ONLINE") {
           return sendJson(res, 503, { ok: false, error: "not_connected" });
         }
-        const keys = [];
         const ids = Array.isArray(body.msg_ids) ? body.msg_ids : (body.msg_id ? [body.msg_id] : []);
-        for (const id of ids) {
-          const raw = rawMessageById.get(id);
-          if (raw?.key) keys.push(raw.key);
-        }
-        if (keys.length === 0 && body.jid) {
-          const norm = jidNormalizedUser(body.jid) || body.jid;
-          const last = lastMessageByChat.get(norm);
-          if (last?.key) keys.push(last.key);
-        }
-        if (keys.length > 0) {
-          await activeSock.sendPresenceUpdate("available", body.jid || undefined).catch(() => {});
-          await activeSock.readMessages(keys);
-          scheduleIdleUnavailable(activeSock);
-        }
-        return sendJson(res, 200, { ok: true, read_count: keys.length });
+        const readCount = await markReadByIds(activeSock, body.jid || undefined, ids);
+        if (readCount > 0) scheduleIdleUnavailable(activeSock);
+        return sendJson(res, 200, { ok: true, read_count: readCount });
       }
 
       if (req.method === "POST" && pathname === "/presence") {
@@ -843,17 +967,44 @@ function startControlServer() {
         const typingMs = Math.max(0, Math.min(Number(body.typing_ms || 0), 20000));
         const typingSegments = Array.isArray(body.typing_segments) ? body.typing_segments : null;
         const replyToId = String(body.reply_to_id || "").trim();
+        const readMsgIds = Array.isArray(body.read_msg_ids) ? body.read_msg_ids : [];
+        const readJid = body.read_jid ? (jidNormalizedUser(body.read_jid) || body.read_jid) : jid;
+        const extraJids = Array.isArray(body.extra_jids) ? body.extra_jids : [];
+        const abortAfterMs = Number(body.abort_if_owner_replied_after_ms || 0);
         if (!jid || !text) {
           return sendJson(res, 400, { ok: false, error: "jid and text required" });
         }
 
-        await playTypingCadence(activeSock, jid, typingMs, typingSegments);
+        const checkOwnerReplied = () =>
+          abortAfterMs > 0 && hasManualOwnerReplySince(jid, abortAfterMs, [readJid, ...extraJids]);
+
+        if (checkOwnerReplied()) {
+          return sendJson(res, 200, { ok: false, aborted: "owner_replied" });
+        }
+
+        // Send blue ticks right as we begin typing (never prematurely during AI think time)
+        if (readMsgIds.length > 0) {
+          await markReadByIds(activeSock, readJid, readMsgIds);
+        }
+
+        const completedTyping = await playTypingCadence(
+          activeSock,
+          jid,
+          typingMs,
+          typingSegments,
+          checkOwnerReplied
+        );
+        if (!completedTyping || checkOwnerReplied()) {
+          await activeSock.sendPresenceUpdate("paused", jid).catch(() => {});
+          return sendJson(res, 200, { ok: false, aborted: "owner_replied" });
+        }
 
         const sendOpts = {};
         if (replyToId && rawMessageById.has(replyToId)) {
           sendOpts.quoted = rawMessageById.get(replyToId);
         }
 
+        trackPendingBotSend([jid, readJid, ...extraJids], text);
         const sent = await activeSock.sendMessage(jid, { text }, sendOpts);
         trackSentId(sent?.key?.id);
         scheduleIdleUnavailable(activeSock);
@@ -870,9 +1021,23 @@ function startControlServer() {
         const caption = String(body.caption || "").trim();
         const asPtt = Boolean(body.as_ptt);
         const replyToId = String(body.reply_to_id || "").trim();
+        const readMsgIds = Array.isArray(body.read_msg_ids) ? body.read_msg_ids : [];
+        const readJid = body.read_jid ? (jidNormalizedUser(body.read_jid) || body.read_jid) : jid;
+        const extraJids = Array.isArray(body.extra_jids) ? body.extra_jids : [];
+        const abortAfterMs = Number(body.abort_if_owner_replied_after_ms || 0);
 
         if (!jid || !filePath || !fs.existsSync(filePath)) {
           return sendJson(res, 400, { ok: false, error: "valid jid and existing file_path required" });
+        }
+
+        const checkOwnerReplied = () =>
+          abortAfterMs > 0 && hasManualOwnerReplySince(jid, abortAfterMs, [readJid, ...extraJids]);
+        if (checkOwnerReplied()) {
+          return sendJson(res, 200, { ok: false, aborted: "owner_replied" });
+        }
+
+        if (readMsgIds.length > 0) {
+          await markReadByIds(activeSock, readJid, readMsgIds);
         }
 
         const buf = fs.readFileSync(filePath);
@@ -886,8 +1051,12 @@ function startControlServer() {
         let payload;
         if (asPtt || mimetype.startsWith("audio/")) {
           await activeSock.sendPresenceUpdate("recording", jid).catch(() => {});
-          await sleep(Math.min(Math.max(Number(body.recording_ms || 1400), 600), 4500));
+          const okRec = await sleepInterruptible(
+            Math.min(Math.max(Number(body.recording_ms || 1400), 600), 4500),
+            checkOwnerReplied
+          );
           await activeSock.sendPresenceUpdate("paused", jid).catch(() => {});
+          if (!okRec) return sendJson(res, 200, { ok: false, aborted: "owner_replied" });
           payload = { audio: buf, mimetype, ptt: asPtt || filePath.toLowerCase().endsWith(".ogg") };
         } else if (mimetype.startsWith("image/") && !body.as_document) {
           payload = { image: buf, mimetype, caption: caption || undefined };
@@ -895,6 +1064,11 @@ function startControlServer() {
           payload = { document: buf, mimetype, fileName, caption: caption || undefined };
         }
 
+        if (checkOwnerReplied()) {
+          return sendJson(res, 200, { ok: false, aborted: "owner_replied" });
+        }
+
+        trackPendingBotSend([jid, readJid, ...extraJids], caption || "");
         const sent = await activeSock.sendMessage(jid, payload, sendOpts);
         trackSentId(sent?.key?.id);
         scheduleIdleUnavailable(activeSock);
@@ -909,9 +1083,19 @@ function startControlServer() {
         const jid = body.jid ? (jidNormalizedUser(body.jid) || body.jid) : "";
         const emoji = String(body.emoji || "👍");
         const msgId = String(body.msg_id || "").trim();
+        const readMsgIds = Array.isArray(body.read_msg_ids) ? body.read_msg_ids : [];
+        const readJid = body.read_jid ? (jidNormalizedUser(body.read_jid) || body.read_jid) : jid;
+        const extraJids = Array.isArray(body.extra_jids) ? body.extra_jids : [];
+        const abortAfterMs = Number(body.abort_if_owner_replied_after_ms || 0);
         const raw = (msgId && rawMessageById.get(msgId)) || (jid && lastMessageByChat.get(jid));
         if (!jid || !raw?.key) {
           return sendJson(res, 400, { ok: false, error: "target message key not found" });
+        }
+        if (abortAfterMs > 0 && hasManualOwnerReplySince(jid, abortAfterMs, [readJid, ...extraJids])) {
+          return sendJson(res, 200, { ok: false, aborted: "owner_replied" });
+        }
+        if (readMsgIds.length > 0) {
+          await markReadByIds(activeSock, readJid, readMsgIds);
         }
         await activeSock.sendMessage(jid, { react: { text: emoji, key: raw.key } });
         scheduleIdleUnavailable(activeSock);
@@ -1254,6 +1438,7 @@ async function startSocket() {
       everOpened = true;
       reconnectAttempts = 0;
       connStatus = "ONLINE";
+      socketOnlineSinceMs = Date.now();
       pairingCodeStr = "";
       pairingPhoneStr = "";
       pairingErrorStr = "";
@@ -1356,11 +1541,13 @@ async function startSocket() {
   });
 
   sock.ev.on("messages.upsert", async ({ messages, type }) => {
-    if (shuttingDown || type !== "notify" || !Array.isArray(messages)) return;
+    if (shuttingDown || !Array.isArray(messages)) return;
+    if (type !== "notify" && type !== "append") return;
 
     const ownJid = sock.user?.id ? jidNormalizedUser(sock.user.id) : "";
     const rawOwnLid = sock.user?.lid || sock.authState?.creds?.me?.lid || "";
     const ownLid = rawOwnLid ? jidNormalizedUser(rawOwnLid) : "";
+    const nowSec = Math.floor(Date.now() / 1000);
 
     for (const msg of messages) {
       try {
@@ -1370,10 +1557,115 @@ async function startSocket() {
           continue;
         }
         if (msg.key.id && sentMessageIds.has(msg.key.id)) continue;
-        if (msg.key.fromMe) continue;
+
+        const msgTs = Number(msg.messageTimestamp || nowSec);
+        const fromMe = Boolean(msg.key.fromMe);
+
+        // For "append" events, ONLY process fresh live fromMe echoes from the owner's primary phone
+        if (type === "append") {
+          if (!fromMe) continue;
+          if (!socketOnlineSinceMs || Date.now() - socketOnlineSinceMs < 4000) continue;
+          if (msgTs < nowSec - 25) continue;
+        }
 
         const chatJid = jidNormalizedUser(remoteJid) || remoteJid;
         const isGroup = chatJid.endsWith("@g.us");
+
+        // --- OWNER MANUAL REPLY / SELF-CHAT LOCATION & COMMAND DETECTION ---
+        if (fromMe) {
+          const content = unwrapNormalMessage(msg.message);
+          if (
+            content.protocolMessage ||
+            content.reactionMessage ||
+            (content.senderKeyDistributionMessage && Object.keys(content).length === 1)
+          ) {
+            continue;
+          }
+
+          let resolvedChatJid = chatJid;
+          if (!isGroup) {
+            const alt = msg.key.remoteJidAlt || msg.message?.deviceSentMessage?.destinationJid || chatJid;
+            const resolved = await resolveLidToPhoneJid(sock, alt);
+            const normRes = jidNormalizedUser(resolved) || resolved;
+            if (isLidJid(chatJid) && !isLidJid(normRes)) {
+              resolvedChatJid = normRes;
+            }
+          }
+
+          const outText = extractTextFromContent(content);
+          const outLoc = extractLocationFromContent(content);
+          const hasMedia = Boolean(
+            content.imageMessage || content.videoMessage || content.audioMessage ||
+            content.documentMessage || content.stickerMessage || outLoc || isViewOnceWrapper(msg.message)
+          );
+          if (!outText && !hasMedia) continue;
+
+          // Ignore our own bot's outgoing send (race-safe check before trackSentId completes)
+          if (isMatchingRecentBotSend([chatJid, resolvedChatJid], outText)) {
+            trackSentId(msg.key.id);
+            continue;
+          }
+
+          const isSelfChat = Boolean(
+            !isGroup && (
+              (ownJid && (areJidsSameUser(chatJid, ownJid) || areJidsSameUser(resolvedChatJid, ownJid))) ||
+              (ownLid && (areJidsSameUser(chatJid, ownLid) || areJidsSameUser(resolvedChatJid, ownLid)))
+            )
+          );
+
+          if (isSelfChat) {
+            if (outLoc) {
+              log("Owner shared WhatsApp %slocation pin in self-chat (%.5f, %.5f).", outLoc.is_live ? "live " : "", outLoc.lat, outLoc.lon);
+              await postToPython("/owner-location", {
+                ...outLoc,
+                chat_jid: chatJid,
+                resolved_chat_jid: resolvedChatJid,
+                msg_id: msg.key.id || "",
+                source: "whatsapp_pin",
+              });
+            } else if (outText && outText.toLowerCase().startsWith("udo ")) {
+              await postToPython("/owner-command", {
+                chat_jid: chatJid,
+                resolved_chat_jid: resolvedChatJid,
+                text: outText,
+                msg_id: msg.key.id || "",
+              });
+            }
+            continue;
+          }
+
+          // Owner replied manually on their phone in a DM or Group -> immediately pause bot for this chat!
+          recordManualOwnerReply([chatJid, resolvedChatJid], Date.now());
+          await sock.sendPresenceUpdate("paused", chatJid).catch(() => {});
+
+          let outContactName = "";
+          if (isGroup) {
+            const gMeta = await resolveGroupMeta(sock, chatJid);
+            outContactName = gMeta.subject || chatJid;
+          } else {
+            outContactName =
+              contactNameByJid.get(resolvedChatJid) ||
+              contactNameByJid.get(chatJid) ||
+              jidToPhone(resolvedChatJid) ||
+              chatJid;
+          }
+
+          const displayOut = outText || (outLoc ? "[Location]" : "[Media]");
+          log("Detected manual owner reply in %s — suppressing bot double-reply.", outContactName);
+          await postToPython("/owner-reply", {
+            chat_jid: chatJid,
+            resolved_chat_jid: resolvedChatJid,
+            contact: outContactName,
+            text: displayOut,
+            is_group: isGroup,
+            msg_id: msg.key.id || "",
+            timestamp_epoch: msgTs,
+          });
+          continue;
+        }
+
+        if (type !== "notify") continue;
+
         cacheRawMessage(msg);
 
         let senderJid = isGroup
@@ -1419,6 +1711,7 @@ async function startSocket() {
         let documentPath = "";
         let audioPath = "";
         let quoteText = "";
+        let locationInfo = null;
         let isReplyToMe = false;
         let mentionedBot = false;
 
@@ -1436,6 +1729,11 @@ async function startSocket() {
           }
 
           text = extractTextFromContent(content);
+          locationInfo = extractLocationFromContent(content);
+          if (locationInfo && !text) {
+            const locLabel = [locationInfo.name, locationInfo.address].filter(Boolean).join(" - ");
+            text = locLabel ? `[Location Shared: ${locLabel}]` : "[Location Shared]";
+          }
 
           const ctx = extractContextInfo(content);
           if (ctx) {
@@ -1530,9 +1828,8 @@ async function startSocket() {
           }
         }
 
-        if (!text && !imagePath && !documentPath && !audioPath) continue;
+        if (!text && !imagePath && !documentPath && !audioPath && !locationInfo) continue;
 
-        const msgTs = Number(msg.messageTimestamp || Math.floor(Date.now() / 1000));
         typingStateByChat.set(chatJid, { typing: false, updatedAt: Date.now(), participant: "" });
 
         await postToPython("/inbound", {
@@ -1549,6 +1846,7 @@ async function startSocket() {
           timestamp_epoch: msgTs,
           text,
           quote_text: quoteText,
+          location: locationInfo,
           is_reply_to_me: isReplyToMe,
           mentioned_bot: mentionedBot,
           image_path: imagePath,

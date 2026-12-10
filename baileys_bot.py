@@ -87,15 +87,27 @@ class BaileysMediaHandler:
         if not jid:
             print("   ⚠️ No active Baileys chat JID set for attachment.")
             return False
+        if self.bot.should_abort_reply():
+            print("   ✋ [Baileys] Aborted attachment — owner already replied manually.")
+            return False
         payload = {
             "jid": jid,
             "file_path": os.path.abspath(file_path),
             "caption": caption or "",
             "as_ptt": bool(as_ptt),
             "reply_to_id": reply_to_id or "",
+            "read_msg_ids": list(self.bot.pending_read_ids),
+            "read_jid": self.bot.pending_read_jid or jid,
+            "extra_jids": list(self.bot.current_extra_jids),
+            "abort_if_owner_replied_after_ms": int(self.bot.current_batch_received_at * 1000) if self.bot.current_batch_received_at else 0,
         }
         res = self.bot._post("/send-file", payload, timeout=45)
+        if res and res.get("aborted") == "owner_replied":
+            print("   ✋ [Baileys] Aborted attachment — owner replied manually.")
+            self.bot.pending_read_ids = []
+            return False
         if res and res.get("ok"):
+            self.bot.pending_read_ids = []
             print(f"   📎 [Baileys] Sent attachment: {os.path.basename(file_path)}")
             self.bot._emit_activity("out", self.bot.current_contact, f"[Attachment: {os.path.basename(file_path)}]")
             return True
@@ -121,6 +133,7 @@ class BaileysBot:
         spawn_worker: bool = True,
         pacer: HumanPacer = None,
         activity_hook=None,
+        owner_abort_hook=None,
     ):
         self.engine = "baileys"
         self.driver = None
@@ -133,6 +146,7 @@ class BaileysBot:
         self.proc = None
         self.pacer = pacer or HumanPacer()
         self._activity_hook = activity_hook
+        self._owner_abort_hook = owner_abort_hook
 
         # Active chat context
         self.current_jid = ""
@@ -141,6 +155,10 @@ class BaileysBot:
         self.last_image_path = ""
         self.is_current_chat_loaded_as_restricted = False
         self.processed_media = set()
+        self.pending_read_ids = []
+        self.pending_read_jid = ""
+        self.current_batch_received_at = 0.0
+        self.current_extra_jids = []
 
         self.known_jids = {}
         self.media_handler = BaileysMediaHandler(self)
@@ -149,6 +167,25 @@ class BaileysBot:
 
         if spawn_worker:
             self.start_worker()
+
+    def set_owner_abort_hook(self, hook):
+        self._owner_abort_hook = hook
+
+    def should_abort_reply(self) -> bool:
+        if not callable(self._owner_abort_hook):
+            return False
+        if not self.current_batch_received_at:
+            return False
+        try:
+            return bool(
+                self._owner_abort_hook(
+                    self.current_jid,
+                    self.pending_read_jid,
+                    self.current_batch_received_at,
+                )
+            )
+        except Exception:
+            return False
 
     def _emit_activity(self, direction: str, contact: str, text: str):
         if callable(self._activity_hook):
@@ -292,12 +329,20 @@ class BaileysBot:
         msg_id: str = "",
         image_path: str = "",
         is_restricted: bool = False,
+        pending_read_ids=None,
+        pending_read_jid: str = "",
+        batch_received_at: float = 0.0,
+        extra_jids=None,
     ):
         self.current_jid = chat_jid or ""
         self.current_contact = contact_name or chat_jid or ""
         self.current_msg_id = msg_id or ""
         self.last_image_path = image_path or ""
         self.is_current_chat_loaded_as_restricted = bool(is_restricted)
+        self.pending_read_ids = list(pending_read_ids or [])
+        self.pending_read_jid = pending_read_jid or chat_jid or ""
+        self.current_batch_received_at = float(batch_received_at or 0.0)
+        self.current_extra_jids = [j for j in (extra_jids or []) if j]
         if contact_name and chat_jid:
             self.remember_chat(contact_name, chat_jid)
 
@@ -378,10 +423,20 @@ class BaileysBot:
             a.lower() in (self.current_contact or "").lower() for a in getattr(Config, "ADMINS", [])
         ) or clean_text.startswith("🚨 *UDO SYSTEM ALERT*")
 
+        if not is_admin_chat and self.should_abort_reply():
+            print("   ✋ [Baileys] Aborted reply — owner already replied manually.")
+            self.pending_read_ids = []
+            return False
+
         slot = self.pacer.wait_for_send_slot(self.current_jid, is_admin=is_admin_chat)
         if not slot["allowed"]:
             print(f"   🛡️ [HumanPacer] Rate guard active ({slot['count_10m']} replies/10m). Holding reply to stay safe.")
             self._emit_activity("sys", self.current_contact, "Rate guard held reply (10m cap reached)")
+            return False
+
+        if not is_admin_chat and self.should_abort_reply():
+            print("   ✋ [Baileys] Aborted reply after pacing wait — owner replied manually.")
+            self.pending_read_ids = []
             return False
 
         target_reply_id = reply_to_id or ""
@@ -391,11 +446,22 @@ class BaileysBot:
             elif isinstance(quote_el, dict):
                 target_reply_id = quote_el.get("id") or quote_el.get("msg_id") or ""
 
-        typing_segments = self.pacer.build_typing_segments_ms(clean_text, typing_time)
+        # Always show natural typing animation for non-admin replies right after blue ticks
+        effective_typing = float(typing_time or 0.0)
+        if not is_admin_chat and effective_typing <= 0.0:
+            effective_typing = 1.4
+
+        typing_segments = self.pacer.build_typing_segments_ms(clean_text, effective_typing)
         total_typing_ms = sum(typing_segments)
         if total_typing_ms > 0:
             cadence_note = " (with mid-thought pause)" if len(typing_segments) > 1 else ""
-            print(f"   ⌨️  [Baileys] Human typing for {total_typing_ms / 1000.0:.1f}s{cadence_note}...")
+            print(f"   ⌨️  [Baileys] Blue ticks + Human typing for {total_typing_ms / 1000.0:.1f}s{cadence_note}...")
+
+        abort_after_ms = (
+            int(self.current_batch_received_at * 1000)
+            if (not is_admin_chat and self.current_batch_received_at)
+            else 0
+        )
 
         timeout_sec = max(20.0, (total_typing_ms / 1000.0) + 15.0)
         res = self._post(
@@ -406,10 +472,19 @@ class BaileysBot:
                 "reply_to_id": target_reply_id,
                 "typing_ms": total_typing_ms,
                 "typing_segments": typing_segments,
+                "read_msg_ids": list(self.pending_read_ids),
+                "read_jid": self.pending_read_jid or self.current_jid,
+                "extra_jids": list(self.current_extra_jids),
+                "abort_if_owner_replied_after_ms": abort_after_ms,
             },
             timeout=timeout_sec,
         )
+        if res and res.get("aborted") == "owner_replied":
+            print("   ✋ [Baileys] Stopped typing & aborted send — you already replied manually.")
+            self.pending_read_ids = []
+            return False
         if res and res.get("ok"):
+            self.pending_read_ids = []
             q_tag = " [Quoted]" if target_reply_id else ""
             print(f"   ✅ [Baileys] Sent{q_tag}: {clean_text}")
             self._emit_activity("out", self.current_contact, clean_text)
@@ -419,6 +494,10 @@ class BaileysBot:
 
     def react_to_message(self, message_element=None, emoji_char: str = None) -> bool:
         if not self.current_jid:
+            return False
+        if self.should_abort_reply():
+            print("   ✋ [Baileys] Aborted reaction — owner already replied manually.")
+            self.pending_read_ids = []
             return False
         chosen = emoji_char or random.choice(getattr(Config, "REACTION_OPTIONS", ["👍", "❤️", "😂"]))
         msg_id = ""
@@ -431,10 +510,23 @@ class BaileysBot:
 
         res = self._post(
             "/react",
-            {"jid": self.current_jid, "msg_id": msg_id, "emoji": chosen},
+            {
+                "jid": self.current_jid,
+                "msg_id": msg_id,
+                "emoji": chosen,
+                "read_msg_ids": list(self.pending_read_ids),
+                "read_jid": self.pending_read_jid or self.current_jid,
+                "extra_jids": list(self.current_extra_jids),
+                "abort_if_owner_replied_after_ms": int(self.current_batch_received_at * 1000) if self.current_batch_received_at else 0,
+            },
             timeout=10.0,
         )
+        if res and res.get("aborted") == "owner_replied":
+            print("   ✋ [Baileys] Aborted reaction — owner replied manually.")
+            self.pending_read_ids = []
+            return False
         if res and res.get("ok"):
+            self.pending_read_ids = []
             print(f"   👍 [Baileys] Reacted with {chosen}")
             self._emit_activity("out", self.current_contact, f"[Reacted {chosen}]")
             return True
@@ -534,6 +626,10 @@ class BaileysBot:
     def close_chat(self):
         self.current_msg_id = ""
         self.last_image_path = ""
+        self.pending_read_ids = []
+        self.pending_read_jid = ""
+        self.current_batch_received_at = 0.0
+        self.current_extra_jids = []
 
     def quit(self):
         if self.proc is None:
