@@ -316,9 +316,29 @@ class Config:
         a = math.sin(dp / 2.0) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2.0) ** 2
         return 2.0 * r * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
 
+    HOME_PLACE_NAMES = (
+        "home", "at home", "my house", "house", "family house",
+        "our house", "parents house", "my parents house", "home house",
+    )
+    LODGE_PLACE_NAMES = (
+        "lodge", "my lodge", "hostel", "my hostel", "my room", "room",
+    )
+
+    @classmethod
+    def is_home_location(cls, loc: str) -> bool:
+        """True when location refers to the user's family house / home outside school (NOT their student lodge)."""
+        low = str(loc or "").strip().lower()
+        return low in cls.HOME_PLACE_NAMES
+
+    @classmethod
+    def is_lodge_location(cls, loc: str) -> bool:
+        """True when location refers to the user's student lodge / hostel near school."""
+        low = str(loc or "").strip().lower()
+        return low in cls.LODGE_PLACE_NAMES
+
     @classmethod
     def normalize_simple_location(cls, raw: str) -> str:
-        """Cleans user-entered or geocoded location into a short, natural place name (e.g. 'hilltop', 'my lodge', 'Nsukka market')."""
+        """Cleans user-entered or geocoded location into a short, natural place name while keeping 'home'/'my house' (outside school) strictly distinct from 'my lodge' (at school)."""
         s = re.sub(r"\s+", " ", str(raw or "")).strip(" .,!?;:\"'")
         if not s:
             return ""
@@ -330,8 +350,14 @@ class Config:
             flags=re.IGNORECASE,
         ).strip(" .,!?;:\"'")
         low = s.lower()
-        if low in ("lodge", "hostel", "my room", "room", "home", "my lodge", "at lodge", "in lodge", "in my lodge"):
+        if low in ("lodge", "hostel", "my hostel", "my room", "room", "my lodge", "at lodge", "in lodge", "in my lodge"):
             return "my lodge"
+        if low in ("home", "at home", "in home", "back home", "my home"):
+            return "home"
+        if low in ("house", "my house", "at house", "in house", "at the house", "in the house", "in my house", "at my house"):
+            return "my house"
+        if low in ("family house", "our house", "parents house", "my parents house", "home house"):
+            return "family house"
         # Trim verbose administrative suffixes
         s = re.sub(r"\b(?:local\s+government\s+area|l\.?g\.?a\.?|municipal|metropolis)\b", "", s, flags=re.IGNORECASE)
         s = re.sub(r"\s+", " ", s).strip(" ,.-")
@@ -343,8 +369,12 @@ class Config:
         if not clean or clean.lower() == "unknown":
             return "im out"
         low = clean.lower()
-        if low in ("lodge", "my lodge", "hostel"):
+        if low in ("lodge", "my lodge", "hostel", "my hostel"):
             return "im in my lodge"
+        if low in ("home", "at home", "family house", "our house", "parents house", "my parents house", "home house"):
+            return "im at home"
+        if low in ("my house", "house"):
+            return "im at home (my house)"
         if low.startswith(("my ", "the ")):
             return f"im in {low}"
         return f"im in {low}"
@@ -406,9 +436,9 @@ class Config:
     @classmethod
     def reverse_geocode_coords(cls, lat, lon, db=None, user_id=None) -> str:
         """
-        Resolves GPS coordinates into ONE short, casual local place name (e.g. 'my lodge', 'school', 'Hilltop', 'Orba', 'Nsukka market'):
-        1. User's saved Lodge spot (<= 160m)
-        2. User's custom saved places (closest match within radius_m)
+        Resolves GPS coordinates into ONE short, casual local place name (e.g. 'home', 'my house', 'my lodge', 'school', 'Hilltop', 'Orba', 'Nsukka market'):
+        1. User's custom saved places (closest match; if two spots overlap at the same building within 40m, the most recently pinned spot wins)
+        2. Legacy saved Lodge spot fallback (<= 160m, only if no saved place already matched)
         3. Built-in Nsukka / UNN / Hilltop / Odim / Nsukka market / Orba zones
         4. OpenStreetMap Nominatim short neighborhood/town name
         """
@@ -426,12 +456,8 @@ class Config:
             except Exception:
                 target_db = None
 
-        # 1. Check saved Lodge spot first
-        lodge = cls.get_lodge_coords(db=target_db, user_id=user_id)
-        if lodge and cls._haversine_meters(lat_f, lon_f, lodge["lat"], lodge["lon"]) <= 160.0:
-            return "my lodge"
-
-        # 2. Check user's own custom saved GPS spots (e.g., My Lodge, Mechatronics building, School, Orba, Hilltop)
+        # 1. Check user's saved GPS spots FIRST (includes 'my house', 'home', 'my lodge', etc.)
+        user_has_lodge_pin = False
         if target_db is not None:
             lookup_uid = user_id
             if lookup_uid is None:
@@ -442,19 +468,38 @@ class Config:
                 except Exception:
                     lookup_uid = None
             if lookup_uid is not None:
-                best_place = None
-                best_dist = float("inf")
+                matches = []
                 for p in target_db.list_user_places(int(lookup_uid)):
                     try:
+                        norm_name = cls.normalize_simple_location(p["name"])
+                        if not norm_name:
+                            continue
+                        if cls.is_lodge_location(norm_name):
+                            user_has_lodge_pin = True
                         d = cls._haversine_meters(lat_f, lon_f, float(p["lat"]), float(p["lon"]))
                         rad = max(40.0, float(p.get("radius_m") or 180.0))
-                        if d <= rad and d < best_dist:
-                            best_dist = d
-                            best_place = cls.normalize_simple_location(p["name"])
+                        if d <= rad:
+                            matches.append((
+                                d,
+                                float(p.get("created_at") or 0.0),
+                                int(p.get("id") or 0),
+                                norm_name,
+                            ))
                     except Exception:
                         continue
-                if best_place:
-                    return best_place
+                if matches:
+                    min_dist = min(m[0] for m in matches)
+                    # Among spots within 40m of the closest match (overlapping pins at the same building),
+                    # prefer the most recently saved/updated pin so a newer 'my house' pin beats an accidental older 'my lodge' pin.
+                    near_best = [m for m in matches if (m[0] - min_dist) <= 40.0]
+                    near_best.sort(key=lambda m: (-m[1], -m[2], m[0]))
+                    return near_best[0][3]
+
+        # 2. Fallback to legacy saved Lodge coords only if no saved place matched and no explicit lodge pin exists
+        if not user_has_lodge_pin:
+            lodge = cls.get_lodge_coords(db=target_db, user_id=user_id)
+            if lodge and cls._haversine_meters(lat_f, lon_f, lodge["lat"], lodge["lon"]) <= 160.0:
+                return "my lodge"
 
         # 3. Check verified Nsukka / UNN / Hilltop / Odim / Nsukka market / Orba zones
         best_zone = None

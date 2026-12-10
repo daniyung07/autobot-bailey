@@ -896,7 +896,8 @@
             </div>
           </div>
           <div style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-top:0.15rem;">
-            <button type="button" class="btn btn-sm" onclick="setQuickLocation('my lodge')">My Lodge</button>
+            <button type="button" class="btn btn-sm" onclick="setQuickLocation('home')">Home (Outside School)</button>
+            <button type="button" class="btn btn-sm" onclick="setQuickLocation('my lodge')">My Lodge (School)</button>
             <button type="button" class="btn btn-sm" onclick="setQuickLocation('school')">School</button>
             <button type="button" class="btn btn-sm" onclick="setQuickLocation('Hilltop')">Hilltop</button>
             <button type="button" class="btn btn-sm" onclick="setQuickLocation('Nsukka market')">Nsukka Market</button>
@@ -908,7 +909,7 @@
             <div id="saved-places-list" class="place-chip-row"></div>
           </div>
           <div class="input-row">
-            <input type="text" id="loc-manual-input" placeholder="Type any place (e.g. hilltop, my lodge, orba, nsukka market)" aria-label="Manual location" />
+            <input type="text" id="loc-manual-input" placeholder="Type any place (e.g. home, my house, my lodge, hilltop, orba)" aria-label="Manual location" />
             <button type="button" id="btn-save-loc" class="btn btn-blue" onclick="saveManualLocation()">Set Place</button>
           </div>
           <div id="loc-status" class="notice ok"></div>
@@ -945,8 +946,8 @@
           </div>
           <div class="cmd-row">
             <code>udo i dey &lt;place&gt;</code>
-            <span class="sub" style="flex:1 1 200px;">Set a simple place (e.g. <code>udo i dey hilltop</code>, <code>udo i dey lodge</code>, <code>udo i dey orba</code>).</span>
-            <button type="button" class="btn" onclick="copyText('udo i dey hilltop')">Copy</button>
+            <span class="sub" style="flex:1 1 200px;">Set a simple place (e.g. <code>udo i dey home</code>, <code>udo i dey lodge</code>, <code>udo i dey hilltop</code>).</span>
+            <button type="button" class="btn" onclick="copyText('udo i dey home')">Copy</button>
           </div>
         </div>
       </section>

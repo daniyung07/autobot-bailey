@@ -1157,7 +1157,8 @@ class UdoDB:
                     ON CONFLICT(user_id, name) DO UPDATE SET
                         lat = excluded.lat,
                         lon = excluded.lon,
-                        radius_m = excluded.radius_m
+                        radius_m = excluded.radius_m,
+                        created_at = excluded.created_at
                     """,
                     (uid, lat, lon, now),
                 )
@@ -1167,6 +1168,34 @@ class UdoDB:
 
         self._execute_with_retry(op)
         return self.get_user_location(uid)
+
+    def clear_user_lodge_coords(self, user_id: int) -> None:
+        uid = int(user_id)
+        owner = self.get_owner_user()
+        is_owner = (owner is None) or (int(owner["id"]) == uid)
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    "UPDATE user_locations SET lodge_lat = NULL, lodge_lon = NULL WHERE user_id = ?",
+                    (uid,),
+                )
+                c.execute(
+                    "DELETE FROM user_saved_places WHERE user_id = ? AND lower(name) IN ('my lodge', 'lodge', 'hostel')",
+                    (uid,),
+                )
+                if is_owner:
+                    c.execute("DELETE FROM bot_state WHERE key = 'lodge_gps_coords'")
+                conn.commit()
+            finally:
+                conn.close()
+
+        try:
+            self._execute_with_retry(op)
+        except Exception:
+            pass
 
     def list_user_places(self, user_id: int) -> list:
         def op():
@@ -1211,7 +1240,8 @@ class UdoDB:
                     ON CONFLICT(user_id, name) DO UPDATE SET
                         lat = excluded.lat,
                         lon = excluded.lon,
-                        radius_m = excluded.radius_m
+                        radius_m = excluded.radius_m,
+                        created_at = excluded.created_at
                     """,
                     (uid, name, float(lat), float(lon), float(radius_m), now),
                 )
@@ -1224,16 +1254,35 @@ class UdoDB:
         return next((p for p in places if p["name"] == name), {"name": name, "lat": lat, "lon": lon, "radius_m": radius_m})
 
     def delete_user_place(self, user_id: int, place_id: int) -> bool:
+        uid = int(user_id)
+        owner = self.get_owner_user()
+        is_owner = (owner is None) or (int(owner["id"]) == uid)
+
         def op():
             conn = self._connect()
             try:
                 c = conn.cursor()
                 c.execute(
-                    "DELETE FROM user_saved_places WHERE id = ? AND user_id = ?",
-                    (int(place_id), int(user_id)),
+                    "SELECT name FROM user_saved_places WHERE id = ? AND user_id = ?",
+                    (int(place_id), uid),
                 )
+                row = c.fetchone()
+                if not row:
+                    return False
+                deleted_name = str(row[0] or "").strip().lower()
+                c.execute(
+                    "DELETE FROM user_saved_places WHERE id = ? AND user_id = ?",
+                    (int(place_id), uid),
+                )
+                if deleted_name in ("my lodge", "lodge", "hostel"):
+                    c.execute(
+                        "UPDATE user_locations SET lodge_lat = NULL, lodge_lon = NULL WHERE user_id = ?",
+                        (uid,),
+                    )
+                    if is_owner:
+                        c.execute("DELETE FROM bot_state WHERE key = 'lodge_gps_coords'")
                 conn.commit()
-                return c.rowcount > 0
+                return True
             finally:
                 conn.close()
 

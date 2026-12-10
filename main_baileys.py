@@ -1633,6 +1633,30 @@ def _start_callback_and_monitor_server(
             self.send_response(404)
             self.end_headers()
 
+        def _handle_delete_place(self, user: dict, pid_int: int):
+            uid = int(user["id"])
+            deleted = db.delete_user_place(uid, pid_int)
+            if not deleted:
+                return self._send_json(404, {"ok": False, "error": "Saved place not found."})
+            uloc = db.get_user_location(uid)
+            info = Config.get_live_location(db=db, user_id=uid)
+            if uloc.get("lat") is not None and uloc.get("lon") is not None:
+                try:
+                    resolved = Config.reverse_geocode_coords(uloc["lat"], uloc["lon"], db=db, user_id=uid)
+                    if resolved and resolved.lower() != str(uloc.get("location") or "").lower():
+                        info = Config.set_live_location(
+                            label=resolved,
+                            lat=uloc["lat"],
+                            lon=uloc["lon"],
+                            source="gps",
+                            db=db,
+                            user_id=uid,
+                        )
+                        record_activity("sys", "Location", f"@{user['username']} re-resolved to '{info['location']}' after removing spot")
+                except Exception:
+                    pass
+            return self._send_json(200, {"ok": True, **info, "places": db.list_user_places(uid)})
+
         def do_DELETE(self):
             parsed = urllib.parse.urlparse(self.path or "/")
             path_only = parsed.path
@@ -1658,10 +1682,7 @@ def _start_callback_and_monitor_server(
                     pid_int = int(pid)
                 except Exception:
                     return self._send_json(400, {"ok": False, "error": "Provide a valid place id."})
-                deleted = db.delete_user_place(int(user["id"]), pid_int)
-                if not deleted:
-                    return self._send_json(404, {"ok": False, "error": "Saved place not found."})
-                return self._send_json(200, {"ok": True, "places": db.list_user_places(int(user["id"]))})
+                return self._handle_delete_place(user, pid_int)
             self.send_response(404)
             self.end_headers()
 
@@ -1804,6 +1825,15 @@ def _start_callback_and_monitor_server(
                 if save_as_lodge:
                     if lat_val is None or lon_val is None:
                         return self._send_json(400, {"ok": False, "error": "GPS coordinates are required to save your lodge spot."})
+                    # Remove any conflicting 'home'/'my house' pin at the exact same spot (<150m)
+                    for existing_p in db.list_user_places(uid):
+                        try:
+                            if Config.is_home_location(existing_p.get("name")) and Config._haversine_meters(
+                                lat_val, lon_val, float(existing_p["lat"]), float(existing_p["lon"])
+                            ) <= 150.0:
+                                db.delete_user_place(uid, int(existing_p["id"]))
+                        except Exception:
+                            pass
                     info = Config.set_lodge_coords(lat_val, lon_val, db=db, user_id=uid)
                     record_activity("sys", "Location", f"@{user['username']} saved lodge spot — replies \"im in my lodge\"")
                     return self._send_json(200, {
@@ -1844,7 +1874,7 @@ def _start_callback_and_monitor_server(
                 uid = int(user["id"])
                 name = Config.normalize_simple_location(str(payload.get("name") or payload.get("label") or ""))
                 if not name:
-                    return self._send_json(400, {"ok": False, "error": "Enter a short place name (e.g. my lodge, school, Orba, Hilltop)."})
+                    return self._send_json(400, {"ok": False, "error": "Enter a short place name (e.g. home, my house, my lodge, school, Orba, Hilltop)."})
                 try:
                     lat_val = float(payload.get("lat"))
                     lon_val = float(payload.get("lon"))
@@ -1853,9 +1883,23 @@ def _start_callback_and_monitor_server(
                         raise ValueError("out of range")
                 except Exception:
                     return self._send_json(400, {"ok": False, "error": "Valid GPS coordinates (lat, lon) are required."})
-                radius_m = max(80.0, min(radius_m, 3000.0))
+                radius_m = max(40.0, min(radius_m, 3000.0))
+                # If pinning family house / home at coordinates where 'my lodge' was accidentally saved (<150m), clear that overlapping lodge spot
+                if Config.is_home_location(name):
+                    lodge_c = Config.get_lodge_coords(db=db, user_id=uid)
+                    if lodge_c and Config._haversine_meters(lat_val, lon_val, lodge_c["lat"], lodge_c["lon"]) <= 150.0:
+                        db.clear_user_lodge_coords(uid)
+                elif Config.is_lodge_location(name):
+                    for existing_p in db.list_user_places(uid):
+                        try:
+                            if Config.is_home_location(existing_p.get("name")) and Config._haversine_meters(
+                                lat_val, lon_val, float(existing_p["lat"]), float(existing_p["lon"])
+                            ) <= 150.0:
+                                db.delete_user_place(uid, int(existing_p["id"]))
+                        except Exception:
+                            pass
                 saved = db.upsert_user_place(uid, name, lat_val, lon_val, radius_m=radius_m)
-                if name.lower() in ("my lodge", "lodge"):
+                if Config.is_lodge_location(name):
                     info = Config.set_lodge_coords(lat_val, lon_val, db=db, user_id=uid)
                 else:
                     info = Config.set_live_location(label=name, lat=lat_val, lon=lon_val, source="gps", db=db, user_id=uid)
@@ -1878,10 +1922,7 @@ def _start_callback_and_monitor_server(
                     pid_int = int(payload.get("id"))
                 except Exception:
                     return self._send_json(400, {"ok": False, "error": "Provide a valid place id."})
-                deleted = db.delete_user_place(int(user["id"]), pid_int)
-                if not deleted:
-                    return self._send_json(404, {"ok": False, "error": "Saved place not found."})
-                return self._send_json(200, {"ok": True, "places": db.list_user_places(int(user["id"]))})
+                return self._handle_delete_place(user, pid_int)
             if path_only == "/api/settings":
                 user = self._require_auth()
                 if not user:

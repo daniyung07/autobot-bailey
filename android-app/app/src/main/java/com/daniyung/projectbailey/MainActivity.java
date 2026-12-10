@@ -375,8 +375,8 @@ public class MainActivity extends Activity {
         quickCard.addView(qTitle);
 
         String[][] quickRows = {
-                {"My Lodge", "my lodge", "School", "school", "Hilltop", "Hilltop"},
-                {"Nsukka Market", "Nsukka market", "Orba", "Orba", "Odim", "Odim"}
+                {"Home", "home", "My Lodge", "my lodge", "School", "school"},
+                {"Hilltop", "Hilltop", "Nsukka Mkt", "Nsukka market", "Orba", "Orba"}
         };
         for (String[] rowDef : quickRows) {
             LinearLayout r = new LinearLayout(this);
@@ -405,7 +405,7 @@ public class MainActivity extends Activity {
         quickCard.addView(manualRow, mLp);
 
         manualPlaceInput = new EditText(this);
-        manualPlaceInput.setHint("Type any place (e.g. hilltop, orba)");
+        manualPlaceInput.setHint("Type any place (e.g. home, my lodge, hilltop)");
         manualPlaceInput.setHintTextColor(Color.parseColor("#64748B"));
         manualPlaceInput.setTextColor(TEXT);
         manualPlaceInput.setTextSize(13);
@@ -827,7 +827,7 @@ public class MainActivity extends Activity {
             return;
         }
         final EditText input = new EditText(this);
-        input.setHint("e.g. school, Hilltop, Orba, my lodge");
+        input.setHint("e.g. home, my house, my lodge, school, Hilltop");
         input.setInputType(InputType.TYPE_CLASS_TEXT);
         input.setPadding(dp(16), dp(12), dp(16), dp(12));
 

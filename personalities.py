@@ -262,8 +262,11 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
         "where are you", "where r u", "where you dey", "where u dey",
         "where you at", "where u at", "wey you", "you dey lodge",
         "u dey lodge", "you dey school", "u dey school", "you dey campus",
-        "you dey around", "u dey around", "are you in lodge", "are you at lodge",
-        "are you in school", "are you home",
+        "u dey campus", "you dey around", "u dey around", "you dey house",
+        "u dey house", "you dey home", "u dey home", "you still dey school",
+        "u still dey school", "are you in lodge", "are you at lodge",
+        "are you in school", "are you at school", "are you home",
+        "are you at home", "are you in your house", "you don go home",
     ]
     is_location_question = any(x in msg_lower for x in location_question_phrases)
     is_exact_loc_req = is_exact_location_request(message_text)
@@ -347,6 +350,8 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
     has_real_location = bool(raw_loc and loc_lower != "unknown")
     simple_loc = raw_loc.split(",")[0].strip() if has_real_location else ""
     simple_loc_lower = simple_loc.lower()
+    is_at_lodge = bool(has_real_location and hasattr(Config, "is_lodge_location") and Config.is_lodge_location(simple_loc_lower))
+    is_at_home = bool(has_real_location and hasattr(Config, "is_home_location") and Config.is_home_location(simple_loc_lower))
 
     street_smart_loc_rules = (
         "CRITICAL LOCATION REALISM: You ONLY know that general spot — you do NOT know exact streets, junctions, nearby shops, market squares, floors, or classrooms unless literally written in your current location name. "
@@ -358,15 +363,26 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
     )
 
     if has_real_location:
-        if simple_loc_lower in ("lodge", "my lodge", "hostel"):
+        if is_at_lodge:
             sample_reply = "im in my lodge"
             location_instruction = (
-                "Your current location is your lodge. "
+                "Your current location is your student lodge near school (UNN, Nsukka) — NOT your family house outside school. "
                 "When asked where you are ('where are you?', 'where you dey?', 'you dey lodge?'), "
                 "give a SHORT, SIMPLE text reply like 'im in my lodge' or 'i dey lodge'. "
                 + street_smart_loc_rules
             )
-            location_status_display = "my lodge"
+            location_status_display = "my lodge (student lodge at school)"
+        elif is_at_home:
+            sample_reply = "im at home"
+            location_instruction = (
+                f"Your current location is your FAMILY HOUSE OUTSIDE SCHOOL ({simple_loc}) — you are AT HOME, NOT in your student lodge and NOT in school/campus (UNN)! "
+                "CRITICAL NIGERIAN STUDENT DISTINCTION: 'my lodge' = student apartment near school; 'home' / 'my house' = your family house outside school. "
+                "STRICTLY NEVER confuse your house/home with your lodge, and NEVER say 'im in my lodge' or 'i dey lodge'! "
+                "When asked where you are ('where are you?', 'where you dey?'), give a SHORT, SIMPLE reply like 'im at home', 'i dey house', or 'im at home, i no dey school'. "
+                "If someone asks 'you dey lodge?' or 'you dey school?' or 'are you in campus?', clearly say NO — e.g. 'no i dey house, i no dey school' or 'nah im at home not in my lodge' (clean English for Royalty: 'nah im at home right now, not in school'). "
+                + street_smart_loc_rules
+            )
+            location_status_display = f"{simple_loc} (family house outside school — NOT lodge)"
         else:
             sample_reply = f"im in {simple_loc_lower}"
             location_instruction = (
@@ -538,11 +554,20 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
 
     # SIMPLE LOCATION REPLY MODE
     elif is_location_question:
+        if is_at_home:
+            loc_mode_action = (
+                f"- **Action:** You are at your FAMILY HOUSE OUTSIDE SCHOOL ({simple_loc}), NOT in your student lodge and NOT in school (UNN). "
+                "Reply briefly and naturally — e.g. 'im at home' / 'i dey house' (or if they asked 'you dey lodge?' / 'you dey school?', say 'no i dey house, i no dey school' or 'nah im at home not in my lodge'). STRICTLY NEVER call your house 'lodge'.\n"
+            )
+        else:
+            loc_mode_action = (
+                f"- **Action:** Reply with a SHORT, SIMPLE text message stating ONLY this general place, like '{sample_reply}' (or in Pidgin if they used Pidgin, e.g. 'i dey {simple_loc_lower or 'around'}').\n"
+            )
         personality_block = (
             "📍 **MODE: SIMPLE LOCATION REPLY**\n"
             f"- **Current Place:** {location_status_display}\n"
-            f"- **Action:** Reply with a SHORT, SIMPLE text message stating ONLY this general place, like '{sample_reply}' (or in Pidgin if they used Pidgin, e.g. 'i dey {simple_loc_lower or 'around'}').\n"
-            "- **CRITICAL RULE:** Keep it to 3 to 6 words. NEVER invent landmarks, junctions, streets, or classrooms. NEVER output `[SILENT_ALARM]`. NEVER say 'privacy policy' or mention GPS."
+            f"{loc_mode_action}"
+            "- **CRITICAL RULE:** Keep it to 3 to 7 words. NEVER invent landmarks, junctions, streets, or classrooms. NEVER output `[SILENT_ALARM]`. NEVER say 'privacy policy' or mention GPS."
         )
 
     # PERSONAL INTERROGATION MODE (Money / Missing Items)
