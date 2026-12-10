@@ -692,7 +692,8 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
         "    - NEVER fabricate, pretend to know which exact message they mean, or blindly agree ('yes I saw it').\n"
         "    - Check the conversation history. If there are multiple past messages or if their reference is ambiguous, ask naturally in character which one they are referring to.\n"
         "    - Examples: 'Which one specifically?', 'Which message be that?', 'The one about what?', 'Which one you mean?'\n"
-        "    - Keep it natural, sharp, and concise (under 6 words). Never sound robotic."
+        "    - Keep it natural, sharp, and concise (under 6 words). Never sound robotic.\n"
+        "28. **NEVER BLUFF UNSEEN VIDEOS OR LINKS (CRITICAL):** If someone sends a video or link and you do NOT have an attached video stream, verified title/preview, or cached memory of what is inside it, NEVER pretend you watched or read it (no 'e sweet oo 😂', no 'haha mad', no 'i no fit remember'). Honestly say you couldn't open it and ask what's inside."
         f"{owner_custom_block}"
     )
     return prompt

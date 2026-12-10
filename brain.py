@@ -59,6 +59,7 @@ class AIBrain:
         self.backup_key_index = 0
         self.image_analysis_cache = {}
         self.last_image_cache = {}
+        self.last_link_cache = {}
         self.configure_initial_key()
 
         # --- RESTORE LAST WORKING MODEL ---
@@ -89,6 +90,141 @@ class AIBrain:
         if (time.time() - float(entry.get("saved_at", 0))) > max_age_sec:
             return None
         return entry.get("image")
+
+    def set_last_link(self, chat_name, info: dict):
+        if not chat_name or not isinstance(info, dict):
+            return
+        entry = dict(info)
+        entry["saved_at"] = time.time()
+        self.last_link_cache[chat_name] = entry
+
+    def get_last_link_cached(self, chat_name, max_age_sec=2700):
+        entry = self.last_link_cache.get(chat_name)
+        if not entry:
+            return None
+        if (time.time() - float(entry.get("saved_at", 0))) > max_age_sec:
+            return None
+        return entry
+
+    @staticmethod
+    def extract_urls(text: str) -> list:
+        if not text:
+            return []
+        found = re.findall(r"https?://[^\s<>\"'()]+", str(text))
+        return [u.rstrip(".,;:!?)]}") for u in found if u]
+
+    @staticmethod
+    def extract_youtube_info(url: str):
+        """Returns (video_id, canonical_watch_url) if url is a YouTube/Shorts link, else (None, None)."""
+        if not url:
+            return None, None
+        m = re.search(
+            r"(?:youtu\.be/|(?:www\.|m\.)?youtube\.com/(?:shorts/|watch\?(?:[^#\s]*&)?v=|embed/|live/))([A-Za-z0-9_-]{11})",
+            str(url),
+            re.IGNORECASE,
+        )
+        if not m:
+            return None, None
+        vid = m.group(1)
+        return vid, f"https://www.youtube.com/watch?v={vid}"
+
+    @classmethod
+    def fetch_link_metadata(cls, url: str) -> dict:
+        """
+        Fetches verified metadata for a shared link (YouTube oEmbed or webpage OpenGraph tags).
+        Never throws; returns empty title/description if blocked or timed out.
+        """
+        import html as _html
+        import json as _json
+        import urllib.request as _req
+        import urllib.parse as _parse
+
+        vid, canonical_yt = cls.extract_youtube_info(url)
+        if vid and canonical_yt:
+            info = {
+                "is_youtube": True,
+                "url": url,
+                "video_id": vid,
+                "youtube_url": canonical_yt,
+                "title": "",
+                "author": "",
+                "description": "",
+            }
+            try:
+                oe_url = f"https://www.youtube.com/oembed?url={_parse.quote(canonical_yt, safe='')}&format=json"
+                r = _req.Request(oe_url, headers={"User-Agent": "Mozilla/5.0"})
+                with _req.urlopen(r, timeout=4.5) as resp:
+                    data = _json.loads(resp.read().decode("utf-8", errors="ignore"))
+                info["title"] = str(data.get("title") or "").strip()
+                info["author"] = str(data.get("author_name") or "").strip()
+            except Exception as e:
+                print(f"   ℹ️ YouTube oEmbed lookup note ({vid}): {str(e)[:120]}")
+            return info
+
+        info = {
+            "is_youtube": False,
+            "url": url,
+            "video_id": None,
+            "youtube_url": None,
+            "title": "",
+            "author": "",
+            "description": "",
+        }
+        try:
+            r = _req.Request(
+                url,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36",
+                    "Accept-Language": "en-US,en;q=0.9",
+                },
+            )
+            with _req.urlopen(r, timeout=4.5) as resp:
+                ctype = str(resp.headers.get("Content-Type") or "").lower()
+                if "text/html" not in ctype and "application/xhtml" not in ctype:
+                    return info
+                raw_html = resp.read(160_000).decode("utf-8", errors="ignore")
+
+            def _meta(pattern):
+                mm = re.search(pattern, raw_html, re.IGNORECASE | re.DOTALL)
+                return _html.unescape(re.sub(r"\s+", " ", mm.group(1)).strip()) if mm else ""
+
+            og_title = _meta(r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)["\']') or _meta(
+                r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:title["\']'
+            )
+            page_title = _meta(r"<title[^>]*>(.*?)</title>")
+            og_desc = _meta(r'<meta[^>]+property=["\']og:description["\'][^>]+content=["\']([^"\']+)["\']') or _meta(
+                r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:description["\']'
+            ) or _meta(r'<meta[^>]+name=["\']description["\'][^>]+content=["\']([^"\']+)["\']')
+
+            title = og_title or page_title
+            # Ignore generic login wall titles
+            if title.lower() in ("instagram", "tiktok", "x", "twitter", "facebook", "log in", "login", "just a moment..."):
+                title = ""
+            info["title"] = title[:240]
+            info["description"] = og_desc[:500]
+        except Exception:
+            pass
+        return info
+
+    @staticmethod
+    def _wants_link_rescan(message: str, quote_text: str = "", has_recent_link: bool = False) -> bool:
+        if not has_recent_link:
+            return False
+        low = str(message or "").lower().strip()
+        qlow = str(quote_text or "").lower()
+        video_words = (
+            "video", "short", "clip", "reel", "youtube", "link", "watch", "happened",
+            "what's in", "whats in", "what is in", "wetin dey", "describe", "explain",
+            "summarize", "summary", "everything", "all what", "detail", "pdf", "transcript",
+            "content", "about", "say in", "talking about",
+        )
+        if any(w in low for w in video_words):
+            return True
+        if low in ("what?", "what", "wetin?", "which one?", "which video?"):
+            return True
+        if qlow and any(w in qlow for w in ("youtube", "youtu.be", "video", "short", "http")):
+            return True
+        return False
 
     @staticmethod
     def extract_bracket_tag(text: str, tag_name: str):
@@ -123,7 +259,7 @@ class AIBrain:
     def _detect_detail_request(message: str, quote_text: str = "", has_recent_image: bool = False, is_fresh_image: bool = False):
         """
         Detects when the user wants a thorough, non-summarized description (e.g. every detail of a
-        scene/photo/screenshot, verbatim text, or putting everything into a PDF) and whether a recent
+        scene/photo/screenshot/video, verbatim text, or putting everything into a PDF) and whether a recent
         cached image should be re-attached so Gemini inspects the real pixels instead of a short summary.
         Returns (wants_full_detail, wants_image_rescan).
         """
@@ -141,8 +277,10 @@ class AIBrain:
             r"\btell\s+me\s+(?:all|everything)",
             r"\blist\s+(?:all|everything)",
             r"\bread\s+(?:all|everything|every)",
-            r"\bdescribe\s+(?:everything|all|every|the\s+scene|this\s+scene|the\s+image|this\s+image|the\s+photo|this\s+photo|the\s+pic|this\s+pic|the\s+picture|this\s+picture|the\s+screenshot|it|this|what\s+you\s+see)",
-            r"\bwhat['’]?s?\s+(?:is\s+)?in\s+(?:the|this)\s+(?:image|photo|pic|picture|screenshot|scene)",
+            r"\bdescribe\s+(?:everything|all|every|the\s+scene|this\s+scene|the\s+image|this\s+image|the\s+photo|this\s+photo|the\s+pic|this\s+pic|the\s+picture|this\s+picture|the\s+screenshot|the\s+video|this\s+video|the\s+short|it|this|what\s+you\s+see)",
+            r"\bwhat['’]?s?\s+(?:is\s+)?in\s+(?:the|this)\s+(?:image|photo|pic|picture|screenshot|scene|video|short|clip)",
+            r"\bwhat\s+happened\s+in\s+(?:the|this)\s+(?:video|short|clip)",
+            r"\bexplain\s+(?:the|this)\s+(?:video|short|clip|image|scene)",
             r"\bwhat\s+(?:do\s+)?(?:you|u)\s+see\b",
             r"\bwetin\s+(?:dey\s+inside|you\s+see|u\s+see)",
             r"\bfull\s+(?:detail|details|breakdown|description|text|transcript)",
@@ -168,7 +306,7 @@ class AIBrain:
             explicit_detail
             or wants_pdf
             or any(w in clean_low for w in visual_followup_words)
-            or (bool(quote_text) and any(w in str(quote_text).lower() for w in ("dashboard", "image", "photo", "scene", "picture", "top bar", "feed")))
+            or (bool(quote_text) and any(w in str(quote_text).lower() for w in ("dashboard", "image", "photo", "scene", "picture", "top bar", "feed", "wrapped")))
         )
 
         # Fresh image + any real question/caption asking what's in it or to explain/analyze/read it
@@ -676,7 +814,7 @@ class AIBrain:
 
         return None, (horde_err or last_err)
 
-    def _safe_generate(self, prompt_text, image_data=None, document_path=None, audio_path=None):
+    def _safe_generate(self, prompt_text, image_data=None, document_path=None, audio_path=None, youtube_url=None):
         """
         Generates content with robust step-down model and key rotation logic.
         Exhausts all models on the current key first, then rotates to the next key
@@ -695,6 +833,8 @@ class AIBrain:
 
         uploaded_doc = None
         uploaded_audio = None
+        active_youtube_url = str(youtube_url or "").strip() or None
+        active_prompt = prompt_text
         exhausted_pairs = set()
         invalid_keys = set()
         network_retries = 0
@@ -712,7 +852,17 @@ class AIBrain:
                     print("   ❌ All models across all configured API keys are currently exhausted.")
                     return None
 
-                contents = [prompt_text]
+                contents = [active_prompt]
+
+                if active_youtube_url:
+                    try:
+                        if hasattr(types, "Part") and hasattr(types, "FileData"):
+                            yt_part = types.Part(file_data=types.FileData(file_uri=active_youtube_url))
+                            contents.append(yt_part)
+                            print(f"   🎬 [YouTube Vision] Streaming YouTube video directly to {model_name}: {active_youtube_url}")
+                    except Exception as yt_build_err:
+                        print(f"   ⚠️ Could not construct YouTube FileData part: {yt_build_err}")
+                        active_youtube_url = None
 
                 if image_data:
                     clean_images = []
@@ -755,6 +905,21 @@ class AIBrain:
             except Exception as e:
                 e_str = str(e).lower()
                 self.last_error = str(e)[:220]
+
+                # Graceful fallback if a YouTube video is private/unlisted/inaccessible or model rejects file_uri
+                if active_youtube_url and any(
+                    tok in e_str
+                    for tok in ("400", "invalid_argument", "file_uri", "youtube", "video", "private", "inaccessible", "cannot access", "unsupported")
+                ):
+                    print(f"   ⚠️ YouTube video stream fallback ({str(e)[:140]}). Retrying with verified metadata/honest reply...")
+                    active_youtube_url = None
+                    active_prompt = (
+                        active_prompt
+                        + "\n[SYSTEM_NOTE: The direct YouTube video stream could not be opened. "
+                        "Use ONLY any verified Title/Channel/Video Memory already provided above. "
+                        "If you do not know the full content, say honestly you couldn't watch the video — NEVER bluff or invent details.]"
+                    )
+                    continue
 
                 # Invalid / revoked / unsupported key: skip straight to next key in pool
                 if ("api_key_invalid" in e_str or "api key not valid" in e_str or
@@ -1112,6 +1277,16 @@ class AIBrain:
         if is_fresh_image:
             self.set_last_image(chat_name, image_data)
 
+        msg_urls = self.extract_urls(message)
+        cached_link = self.get_last_link_cached(chat_name)
+        img_entry = self.last_image_cache.get(chat_name) or {}
+        img_saved_at = float(img_entry.get("saved_at", 0.0))
+        link_saved_at = float((cached_link or {}).get("saved_at", 0.0))
+
+        low_msg = str(message or "").lower()
+        explicit_video_mention = any(w in low_msg for w in ("video", "short", "clip", "reel", "youtube", "link"))
+        explicit_image_mention = any(w in low_msg for w in ("image", "photo", "pic", "picture", "screenshot", "scene"))
+
         cached_raw_img = self.get_last_image_cached(chat_name)
         has_recent_img = bool(cached_raw_img or self.get_image_analysis(chat_name))
         wants_full_detail, wants_image_rescan = self._detect_detail_request(
@@ -1121,7 +1296,25 @@ class AIBrain:
             is_fresh_image=is_fresh_image,
         )
 
-        # Re-attach the real saved image pixels on follow-ups so Gemini inspects every detail directly
+        # Decide whether a follow-up refers to a recent video/link vs a recent image
+        wants_link_rescan = (not msg_urls) and (not is_fresh_image) and self._wants_link_rescan(
+            message, quote_text=quote_text or "", has_recent_link=bool(cached_link)
+        )
+        if wants_link_rescan and wants_image_rescan:
+            if explicit_video_mention and not explicit_image_mention:
+                wants_image_rescan = False
+            elif explicit_image_mention and not explicit_video_mention:
+                wants_link_rescan = False
+            elif link_saved_at >= img_saved_at:
+                wants_image_rescan = False
+            else:
+                wants_link_rescan = False
+
+        # Never re-attach an old image when a fresh URL is being inspected
+        if msg_urls and not is_fresh_image:
+            wants_image_rescan = False
+
+        # Re-attach the real saved image pixels on image follow-ups so Gemini inspects every detail directly
         if not image_data and wants_image_rescan and cached_raw_img is not None:
             image_data = cached_raw_img
             print("   🔍 [Full-Detail Visual Re-Scan] Re-attaching original image so Udo sees every single detail.")
@@ -1199,8 +1392,83 @@ class AIBrain:
                         "if a screenshot/document/UI: every readable heading, button, timestamp, log line, username, badge, and text verbatim from top to bottom].]"
                     )
 
+        # --- YOUTUBE VIDEO & WEB LINK INSPECTION (ZERO BLUFFING) ---
+        youtube_url = None
+        if msg_urls:
+            target_url = msg_urls[0]
+            link_meta = self.fetch_link_metadata(target_url)
+            self.set_last_link(chat_name, link_meta)
+            if link_meta.get("is_youtube") and link_meta.get("youtube_url"):
+                youtube_url = link_meta["youtube_url"]
+                meta_parts = []
+                if link_meta.get("title"):
+                    meta_parts.append(f"Title: {link_meta['title']}")
+                if link_meta.get("author"):
+                    meta_parts.append(f"Channel: {link_meta['author']}")
+                meta_str = " | ".join(meta_parts) if meta_parts else "Public YouTube Video"
+                print(f"   🎬 [YouTube Link Detected] {meta_str} ({youtube_url})")
+                if wants_full_detail:
+                    final_context_msg += (
+                        f"\n[YOUTUBE VIDEO ATTACHED — {meta_str}]\n"
+                        "(Watch the attached video and listen to the audio completely. Give an exhaustive, non-summarized breakdown of everything shown and spoken in the video — topic, key scenes, narration, numbers/facts, and ending. NEVER bluff.)"
+                    )
+                else:
+                    final_context_msg += (
+                        f"\n[YOUTUBE VIDEO ATTACHED — {meta_str}]\n"
+                        "(Watch the attached YouTube video & audio and react specifically to what actually happens in it as Udo — NEVER give a vague bluff! "
+                        "CRITICAL: At the VERY END of your reply, include a hidden memory tag: "
+                        "[VIDEO_ANALYSIS: Detailed breakdown of what happens in this video — exact topic, visuals/scenes, narration/key points, facts/numbers, and ending] so you remember every detail if asked follow-up questions.)"
+                    )
+            else:
+                l_title = link_meta.get("title") or ""
+                l_desc = link_meta.get("description") or ""
+                if l_title or l_desc:
+                    print(f"   🔗 [Web Link Preview] {l_title[:70]}")
+                    final_context_msg += (
+                        f"\n[SHARED WEB LINK PREVIEW]\n"
+                        f"Title: {l_title}\nDescription: {l_desc}\n"
+                        "(Use ONLY this verified preview info to respond naturally. Do NOT invent details not shown above.)"
+                    )
+                else:
+                    print(f"   🔗 [Link Unreadable — Anti-Bluff Guard] {target_url[:70]}")
+                    final_context_msg += (
+                        "\n[SYSTEM_NOTE — UNOPENED LINK / STRICT ANTI-BLUFF]: "
+                        "You could NOT open or watch this link (blocked or login-walled). "
+                        "STRICTLY FORBIDDEN to bluff, pretend you watched it, or say 'e sweet oo' / 'haha mad'. "
+                        "Tell them honestly and casually that the link didn't open for you and ask what's in it."
+                    )
+        elif wants_link_rescan and cached_link:
+            if cached_link.get("is_youtube") and cached_link.get("youtube_url"):
+                youtube_url = cached_link["youtube_url"]
+                meta_parts = []
+                if cached_link.get("title"):
+                    meta_parts.append(f"Title: {cached_link['title']}")
+                if cached_link.get("author"):
+                    meta_parts.append(f"Channel: {cached_link['author']}")
+                meta_str = " | ".join(meta_parts) if meta_parts else cached_link["youtube_url"]
+                prev_vid_mem = cached_link.get("analysis") or ""
+                print(f"   🎬 [YouTube Follow-Up Re-Watch] Re-attaching video: {meta_str}")
+                final_context_msg += (
+                    f"\n[RECENT YOUTUBE VIDEO RE-ATTACHED — {meta_str}]\n"
+                    + (f"[Cached Video Memory]: {prev_vid_mem}\n" if prev_vid_mem else "")
+                    + "(Watch the attached YouTube video & audio and answer the user's question accurately and thoroughly — NEVER say 'i no fit remember' or bluff! If they asked what's in the video or don't summarize, describe every scene, narration point, and detail clearly.)"
+                )
+            else:
+                l_title = cached_link.get("title") or ""
+                l_desc = cached_link.get("description") or ""
+                if l_title or l_desc:
+                    final_context_msg += (
+                        f"\n[RECENT SHARED LINK MEMORY]\nTitle: {l_title}\nDescription: {l_desc}\n"
+                        "(Answer accurately from this verified link info without bluffing.)"
+                    )
+                else:
+                    final_context_msg += (
+                        "\n[SYSTEM_NOTE]: You were not able to open the link they sent earlier. "
+                        "Be honest and casual (e.g. 'the link no gree open for my side, na wetin dey inside?') — NEVER claim you watched it or forgot."
+                    )
+
         # --- FALLBACK VISUAL MEMORY LOOKUP IF RAW IMAGE IS NO LONGER IN RAM ---
-        if not image_data:
+        if not image_data and not youtube_url:
             cached_vis = self.get_image_analysis(chat_name)
             if cached_vis and (
                 wants_full_detail
@@ -1559,8 +1827,13 @@ class AIBrain:
             f"{mem_instr}\n*** INST ***\n{instr}"
         )
 
-        reply_text = self._safe_generate(prompt, image_data=image_data, document_path=document_path,
-                                         audio_path=audio_path)
+        reply_text = self._safe_generate(
+            prompt,
+            image_data=image_data,
+            document_path=document_path,
+            audio_path=audio_path,
+            youtube_url=youtube_url,
+        )
 
         if is_greeting_only and reply_text:
             for q in ["wetin dey happen", "wetin dey sup", "how you dey", "wetin dey occur"]:
@@ -1599,6 +1872,24 @@ class AIBrain:
         elif reply_text and image_data is not None and wants_full_detail and "[CREATE_PDF:" not in reply_text.upper() and "[GENERATE_IMAGE:" not in reply_text.upper():
             # Cache rich full-detail direct visual replies too so later turns remember every single detail
             self.set_image_analysis(chat_name, reply_text.strip())
+
+        # 1B. YouTube / Video Analysis Memory Extraction & Caching
+        if reply_text and re.search(r"\[VIDEO_ANALYSIS\s*:", reply_text, re.IGNORECASE):
+            try:
+                video_breakdown, full_span = self.extract_bracket_tag(reply_text, "VIDEO_ANALYSIS")
+                if video_breakdown and full_span:
+                    cur_link = self.last_link_cache.get(chat_name)
+                    if isinstance(cur_link, dict):
+                        cur_link["analysis"] = video_breakdown
+                    self.history.save_chat(chat_name, "System", f"[Video Memory]: {video_breakdown}")
+                    print(f"   🎬 [Video Memory Saved]: {video_breakdown[:100]}...")
+                    reply_text = reply_text.replace(full_span, "").strip()
+            except Exception as e:
+                print(f"   ⚠️ Video analysis extraction note: {e}")
+        elif reply_text and youtube_url and wants_full_detail and "[CREATE_PDF:" not in reply_text.upper():
+            cur_link = self.last_link_cache.get(chat_name)
+            if isinstance(cur_link, dict):
+                cur_link["analysis"] = reply_text.strip()
 
         # 2. Audio/Document Transcript Extraction
         if reply_text and "[TRANSCRIPT:" in reply_text:
