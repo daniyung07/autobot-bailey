@@ -59,6 +59,7 @@ class AIBrain:
         self.image_analysis_cache = {}
         self.last_image_cache = {}
         self.last_link_cache = {}
+        self.last_audio_cache = {}
         self.configure_initial_key()
 
         # --- RESTORE LAST WORKING MODEL ---
@@ -99,6 +100,26 @@ class AIBrain:
 
     def get_last_link_cached(self, chat_name, max_age_sec=2700):
         entry = self.last_link_cache.get(chat_name)
+        if not entry:
+            return None
+        if (time.time() - float(entry.get("saved_at", 0))) > max_age_sec:
+            return None
+        return entry
+
+    def set_last_audio(self, chat_name, audio_path: str = "", transcript: str = ""):
+        """Caches the latest downloaded DM voice note path and transcript strictly per chat."""
+        if not chat_name:
+            return
+        prev = self.last_audio_cache.get(chat_name) or {}
+        entry = {
+            "path": audio_path or prev.get("path", ""),
+            "transcript": transcript if transcript else prev.get("transcript", ""),
+            "saved_at": time.time(),
+        }
+        self.last_audio_cache[chat_name] = entry
+
+    def get_last_audio_cached(self, chat_name, max_age_sec=2700):
+        entry = self.last_audio_cache.get(chat_name)
         if not entry:
             return None
         if (time.time() - float(entry.get("saved_at", 0))) > max_age_sec:
@@ -355,10 +376,134 @@ class AIBrain:
         ])
 
     @staticmethod
+    def _guess_audio_mime(audio_path: str) -> str:
+        ext = os.path.splitext(str(audio_path or "").lower())[1]
+        return {
+            ".ogg": "audio/ogg",
+            ".opus": "audio/ogg",
+            ".mp3": "audio/mpeg",
+            ".m4a": "audio/mp4",
+            ".mp4": "audio/mp4",
+            ".wav": "audio/wav",
+            ".aac": "audio/aac",
+            ".amr": "audio/amr",
+            ".flac": "audio/flac",
+            ".webm": "audio/webm",
+        }.get(ext, "audio/ogg")
+
+    @classmethod
+    def _build_inline_audio_part(cls, audio_path: str, max_inline_bytes: int = 10 * 1024 * 1024):
+        """
+        Loads a downloaded DM voice note / audio file directly into an inline Gemini Part
+        (zero upload round-trip, zero 3s sleep, works seamlessly across rotated API keys & models).
+        Returns (part_or_None, size_bytes, mime_type, needs_file_api).
+        """
+        if not audio_path or not os.path.exists(audio_path):
+            return None, 0, "", False
+        try:
+            size = os.path.getsize(audio_path)
+            if size <= 0 or size > 15 * 1024 * 1024:
+                return None, size, "", False
+            mime = cls._guess_audio_mime(audio_path)
+            if size > max_inline_bytes:
+                return None, size, mime, True
+            if types is not None and hasattr(types, "Part") and hasattr(types.Part, "from_bytes"):
+                with open(audio_path, "rb") as f:
+                    raw_bytes = f.read()
+                if not raw_bytes:
+                    return None, 0, mime, False
+                part = types.Part.from_bytes(data=raw_bytes, mime_type=mime)
+                return part, len(raw_bytes), mime, False
+            return None, size, mime, True
+        except Exception as e:
+            print(f"   ⚠️ Inline audio load error ({os.path.basename(str(audio_path))}): {e}")
+            return None, 0, "", False
+
+    @staticmethod
+    def _guard_financial_commitments(
+        text: str,
+        user_message: str = "",
+        transcript: str = "",
+        is_dm: bool = True,
+        is_admin: bool = False,
+    ):
+        """
+        Hard post-generation safety net so the bot NEVER:
+        - asks anyone for bank/account details, account number, aza, OPay/PalmPay/Kuda/Moniepoint, or bank name
+        - tells anyone to send/paste/transfer/pay a made-up money amount (e.g. 'send five k', 'send 5k')
+        - promises to send/transfer/credit/share money on the owner's behalf
+        - invents fake subscription/upgrade/contribution fees
+        Returns (safe_text, triggered: bool, reason: str).
+        """
+        if not text:
+            return text, False, ""
+
+        low = re.sub(r"\s+", " ", str(text).lower()).strip()
+
+        # Skip pure system control tokens or academic math/code PDF blocks
+        if re.search(r"\[(?:SILENT_ALARM|GAME_MANUAL_HOLD|FINANCIAL_MANUAL_HOLD|IGNORE|CREATE_PDF|GENERATE_IMAGE)", text, re.IGNORECASE):
+            return text, False, ""
+
+        u_low = str(user_message or "").lower()
+        is_academic_q = bool(re.search(r"\b[a-z]{3}\s?\d{3}\b", u_low)) or any(
+            k in u_low for k in ("assignment", "homework", "calculate", "define", "formula", "economics", "accounting")
+        )
+        if is_academic_q and not any(b in low for b in ("account details", "account number", "aza", "opay", "palmpay", "moniepoint", "kuda")):
+            return text, False, ""
+
+        # 1. Asking for or offering bank / account details / aza / fintech wallet
+        account_patterns = (
+            r"\b(?:send|drop|paste|give|share|bring|drop\s+me|send\s+me)\s+(?:me\s+)?(?:your|ur|the|my)?\s*(?:account|acct|acc|bank|aza|opay|palmpay|moniepoint|kuda)\b",
+            r"\b(?:account|acct|acc|bank)\s+(?:details?|number|no\.?|info|name)\b",
+            r"\bwhich\s+bank\s+(?:you|u)\s+(?:dey\s+use|use|get)\b",
+            r"\bwhat\s+bank\s+(?:do\s+)?(?:you|u)\s+use\b",
+            r"\b(?:your|ur)\s+(?:aza|opay|palmpay|moniepoint|kuda|acct|acc\s+number|account\s+number)\b",
+        )
+        for pat in account_patterns:
+            if re.search(pat, low):
+                if is_admin:
+                    return random.choice(["sapa dey hold me right now, i no dey run transfer", "i no get shishi now abeg"]), True, "account_details"
+                return ("[SILENT_ALARM]" if is_dm else "[IGNORE]"), True, "account_details"
+
+        # 2. Telling someone to send/paste/transfer/pay a specific money amount
+        amount_demand_patterns = (
+            r"\b(?:send|paste|transfer|pay|drop|contribute|wire)\s+(?:me\s+)?(?:₦\s*\d+|\d+(?:,\d{3})*\s*(?:k|naira|ngn)\b|(?:one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|fifty|hundred)\s*(?:k|thousand|hundred|naira)\b)",
+            r"\b(?:subscription|upgrade|contribution)\s+fee\b",
+            r"\b(?:e\s*go|ego|it\s+will|it(?:'|’)ll)\s+cost\s+(?:you|u)\b",
+        )
+        for pat in amount_demand_patterns:
+            if re.search(pat, low):
+                if is_admin:
+                    return random.choice(["sapa dey hold me right now, i no dey talk money", "abeg leave money matter for now"]), True, "fake_amount_or_fee"
+                return ("[SILENT_ALARM]" if is_dm else "[IGNORE]"), True, "fake_amount_or_fee"
+
+        # 3. Promising to send/transfer/credit/share money on the owner's behalf
+        money_promise_patterns = (
+            r"\b(?:i\s+(?:go|will|'ll|ll)|make\s+(?:i|we)|let\s+(?:me|us))\s+(?:send|transfer|credit|wire|pay|share|split)\s+(?:you|u|am|it|the\s+money|money|\d+k)\b",
+            r"\b(?:share|split)\s+the\s+(?:money|bill|cost)\b",
+        )
+        for pat in money_promise_patterns:
+            if re.search(pat, low):
+                if is_admin:
+                    return random.choice(["sapa dey hold me right now, i no dey run transfer", "i no get shishi now abeg"]), True, "money_promise"
+                return ("[SILENT_ALARM]" if is_dm else "[IGNORE]"), True, "money_promise"
+
+        # 4. If a non-admin DM voice note transcript itself was a real financial/account request, hold unread!
+        if is_dm and not is_admin and transcript:
+            try:
+                from personalities import is_financial_or_payment_request
+                if is_financial_or_payment_request(transcript):
+                    return "[SILENT_ALARM]", True, "audio_financial_request"
+            except Exception:
+                pass
+
+        return text, False, ""
+
+    @staticmethod
     def _detect_detail_request(message: str, quote_text: str = "", has_recent_image: bool = False, is_fresh_image: bool = False):
         """
         Detects when the user wants a thorough, non-summarized description (e.g. every detail of a
-        scene/photo/screenshot/video, verbatim text, or putting everything into a PDF) and whether a recent
+        scene/photo/screenshot/video/audio, verbatim text, or putting everything into a PDF) and whether a recent
         cached image should be re-attached so Gemini inspects the real pixels instead of a short summary.
         Returns (wants_full_detail, wants_image_rescan).
         """
@@ -371,17 +516,17 @@ class AIBrain:
             r"\bno\s+summar",
             r"\bdon['’]?t\s+(?:shorten|skip|condense|leave\s+anything|omit)",
             r"\bevery\s+(?:single\s+)?detail",
-            r"\ball\s+(?:what|that)?\s*(?:you|u)\s+(?:see|saw|can\s+see)",
+            r"\ball\s+(?:what|that)?\s*(?:you|u)\s+(?:see|saw|can\s+see|hear|heard)",
             r"\bgive\s+me\s+(?:all|everything)",
             r"\btell\s+me\s+(?:all|everything)",
             r"\blist\s+(?:all|everything)",
             r"\bread\s+(?:all|everything|every)",
             r"\bdescribe\s+(?:everything|all|every|the\s+scene|this\s+scene|the\s+image|this\s+image|the\s+photo|this\s+photo|the\s+pic|this\s+pic|the\s+picture|this\s+picture|the\s+screenshot|the\s+video|this\s+video|the\s+short|it|this|what\s+you\s+see)",
-            r"\bwhat['’]?s?\s+(?:is\s+)?in\s+(?:the|this)\s+(?:image|photo|pic|picture|screenshot|scene|video|short|clip)",
-            r"\bwhat\s+happened\s+in\s+(?:the|this)\s+(?:video|short|clip)",
-            r"\bexplain\s+(?:the|this)\s+(?:video|short|clip|image|scene)",
+            r"\bwhat['’]?s?\s+(?:is\s+)?in\s+(?:the|this)\s+(?:image|photo|pic|picture|screenshot|scene|video|short|clip|audio|voice\s+note|vn)\b",
+            r"\bwhat\s+(?:happened|did\s+(?:he|she|they|i)\s+say)\s+in\s+(?:the|this)\s+(?:video|short|clip|audio|voice\s+note|vn)\b",
+            r"\bexplain\s+(?:the|this)\s+(?:video|short|clip|image|scene|audio|voice\s+note|vn)\b",
             r"\bwhat\s+(?:do\s+)?(?:you|u)\s+see\b",
-            r"\bwetin\s+(?:dey\s+inside|you\s+see|u\s+see)",
+            r"\bwetin\s+(?:dey\s+inside|you\s+see|u\s+see|he\s+talk|she\s+talk|dem\s+talk)",
             r"\bfull\s+(?:detail|details|breakdown|description|text|transcript)",
             r"\bin\s+(?:full\s+)?detail\b",
             r"\bdetailed\s+(?:breakdown|description|analysis)",
@@ -932,6 +1077,16 @@ class AIBrain:
 
         uploaded_doc = None
         uploaded_audio = None
+        inline_audio_part = None
+        audio_needs_file_api = False
+        audio_mime = ""
+        audio_bytes_len = 0
+        if audio_path:
+            inline_audio_part, audio_bytes_len, audio_mime, audio_needs_file_api = self._build_inline_audio_part(audio_path)
+            if inline_audio_part is None and not audio_needs_file_api:
+                print(f"   ⚠️ Audio file unreadable or empty ({audio_path}); aborting audio generation safely.")
+                return None
+
         active_youtube_url = str(youtube_url or "").strip() or None
         active_prompt = prompt_text
         exhausted_pairs = set()
@@ -985,12 +1140,18 @@ class AIBrain:
                         contents.append(uploaded_doc)
 
                 if audio_path:
-                    if uploaded_audio is None:
-                        uploaded_audio = self.upload_file(audio_path)
-
-                    if uploaded_audio:
-                        contents.append(uploaded_audio)
-                        print("   🎧 Audio attached for AI analysis...")
+                    if inline_audio_part is not None:
+                        contents.append(inline_audio_part)
+                        print(f"   🎧 Inline audio attached ({audio_mime}, {audio_bytes_len / 1024:.1f} KB) for {model_name}...")
+                    else:
+                        if uploaded_audio is None:
+                            uploaded_audio = self.upload_file(audio_path)
+                        if uploaded_audio:
+                            contents.append(uploaded_audio)
+                            print(f"   🎧 Uploaded audio attached for {model_name}...")
+                        else:
+                            print("   ⚠️ Could not attach audio file; aborting audio generation safely.")
+                            return None
 
                 gen_kwargs = {"model": model_name, "contents": contents}
                 if current_config is not None:
@@ -1004,6 +1165,22 @@ class AIBrain:
             except Exception as e:
                 e_str = str(e).lower()
                 self.last_error = str(e)[:220]
+
+                # Graceful fallback if inline audio fails on a specific model/codec -> try File API once, else step down model
+                if audio_path and any(tok in e_str for tok in ("400", "invalid_argument", "audio", "mime", "unsupported")):
+                    if inline_audio_part is not None:
+                        print(f"   ⚠️ Inline audio rejected by {model_name} ({str(e)[:120]}). Falling back to File API upload...")
+                        inline_audio_part = None
+                        audio_needs_file_api = True
+                        uploaded_audio = None
+                        continue
+                    print(f"   ⚠️ Audio model mismatch on {model_name} ({str(e)[:120]}). Stepping to next model...")
+                    exhausted_pairs.add((key_idx, model_idx))
+                    rotated_key = self.handle_quota_or_capacity_error(e_str)
+                    if rotated_key:
+                        uploaded_doc = None
+                        uploaded_audio = None
+                    continue
 
                 # Graceful fallback if a YouTube video is private/unlisted/inaccessible or model rejects file_uri
                 if active_youtube_url and any(
@@ -1659,9 +1836,21 @@ class AIBrain:
             except Exception:
                 pass
 
-        # --- AUDIO HANDLING (VOICE NOTES) ---
+        # --- AUDIO HANDLING (VOICE NOTES — DM ANALYSIS ENABLED) ---
+        cached_audio = self.get_last_audio_cached(chat_name) if is_dm else None
         if audio_path:
-            final_context_msg += f" [SYSTEM_NOTE: Audio/Voice Note attached. The bot will upload and listen now.]"
+            if is_group and not getattr(Config, "ENABLE_AUDIO_ANALYSIS_GROUP", False):
+                audio_path = None
+            elif is_dm and not getattr(Config, "ENABLE_AUDIO_ANALYSIS_DM", True):
+                audio_path = None
+            elif not os.path.exists(audio_path) or os.path.getsize(audio_path) <= 0:
+                audio_path = None
+            else:
+                self.set_last_audio(chat_name, audio_path=audio_path)
+                final_context_msg += " [SYSTEM_NOTE: Voice Note/Audio attached directly. Listen carefully to the entire audio and reply naturally as Udo.]"
+        elif is_dm and cached_audio and re.search(r"\b(?:vn|voice\s*note|audio|transcribe|what\s+did\s+(?:i|he|she|they)\s+say)\b", str(message or "").lower()):
+            if cached_audio.get("transcript"):
+                final_context_msg += f"\n[RECENT VOICE NOTE TRANSCRIPT (FROM MEMORY)]:\n{cached_audio['transcript']}\n"
 
         # --- SMART CONTACT RESOLUTION (NEW) ---
         resolved_name, is_known = self.data.contacts.resolve_name(sender)
@@ -1676,7 +1865,7 @@ class AIBrain:
         else:
             sender = resolved_name
 
-            # --- GATHER CONTEXT ---
+        # --- GATHER CONTEXT ---
         is_admin = any(admin.lower() in sender.lower() for admin in Config.ADMINS)
 
         mood_instruction = self.mood_manager.get_mood_instruction(message, sender, is_admin)
@@ -1689,8 +1878,10 @@ class AIBrain:
             mood_instruction=mood_instruction,
             group_engaged=group_engaged,
             full_detail_mode=wants_full_detail,
+            quote_text=quote_text or "",
+            is_admin=is_admin,
         )
-                                             
+
         # Append dynamic homework override if it was set
         if 'dynamic_homework_override' in locals():
             system_base += dynamic_homework_override
@@ -1853,16 +2044,31 @@ class AIBrain:
 
         audio_instr = ""
         if audio_path:
-            audio_instr = (
-                "**AUDIO/VOICE NOTES (CRITICAL):** I have attached an audio file. LISTEN to it.\n"
-                "1. Start your response with `[TRANSCRIPT: <summary of what was said>]` so I can remember it later.\n"
-                "2. If the audio makes no sense, is purely background noise, or is completely unintelligible, IGNORE all other instructions and output EXACTLY: 'I no understand wetin dey this vn' or 'I don't understand what is in this vn'. Do NOT try to guess.\n"
-                "3. If you clearly understand it, reply naturally to what they said."
+            audio_fin_rule = (
+                "5. **FINANCIAL SAFETY IN VOICE NOTES (CRITICAL):** If the speaker asks for money, a loan, contribution amount, transfer, or bank/account details, output ONLY `[TRANSCRIPT: <what they said>] [SILENT_ALARM]` so the real owner handles money personally — NEVER ask for account details, NEVER invent amounts/fees, NEVER promise transfers.\n"
+                if (is_dm and not is_admin)
+                else "5. **FINANCIAL SAFETY:** NEVER ask for bank/account details, NEVER promise transfers, and NEVER invent prices/fees.\n"
             )
-        elif "[Audio" in final_context_msg or "Voice Note" in final_context_msg or "vn" in final_context_msg.lower():
+            audio_detail_rule = (
+                "3. **TRANSCRIPTION / FULL DETAIL REQUESTED:** Provide an accurate, complete transcription or thorough breakdown of everything said in the audio without skipping anything.\n"
+                if wants_full_detail
+                else "3. **NATURAL HUMAN REPLY:** Reply directly and naturally in character as Udo to what they actually said in the audio. NEVER say 'I listened to your audio' or 'In your voice note you said...' unless they specifically asked you to transcribe it.\n"
+            )
             audio_instr = (
-                "**AUDIO/VOICE NOTES:** The user sent a voice note, but I couldn't download it. "
-                "Just reply with something like 'Omo I no fit play this VN now' or 'My network bad, I no fit download this audio'."
+                "**AUDIO / VOICE NOTE ANALYSIS (CRITICAL — LISTEN DIRECTLY):** An audio/voice note file is attached.\n"
+                "1. Listen carefully to the ENTIRE audio (including Nigerian English, Pidgin, Igbo, accents, slang, numbers, and tone).\n"
+                "2. ALWAYS begin your output with a hidden memory tag `[TRANSCRIPT: <accurate concise transcript/summary of what was spoken>]` (this tag is stripped before sending and saved only to memory).\n"
+                f"{audio_detail_rule}"
+                "4. **SILENT / CORRUPT / UNINTELLIGIBLE AUDIO:** ONLY if the audio is pure silence, static, or genuinely unintelligible, output ONLY: 'that vn no clear, wetin you talk?' or 'i no hear wetin you talk for that vn'. NEVER fabricate what was said.\n"
+                f"{audio_fin_rule}"
+            )
+        elif (
+            ("[Audio" in final_context_msg or "[Voice Note]" in final_context_msg)
+            and not (cached_audio and cached_audio.get("transcript"))
+        ):
+            audio_instr = (
+                "**AUDIO/VOICE NOTES:** The user sent a voice note, but it could not be downloaded right now. "
+                "Just reply naturally and briefly like 'i no fit play this vn now' or 'my network no gree download this vn'."
             )
 
         file_ack_instr = (
@@ -1921,9 +2127,9 @@ class AIBrain:
                 f"{clarity_instr}\n"
                 "1. **SCHEDULE:** Check Schedule Block. If missing, ask time.\n"
                 "2. **IMAGES & LINKS (INTENT-FIRST):** When asked for full details/answers/PDF (in caption or recent HISTORY), inspect thoroughly and deliver (use `[CREATE_PDF: ...]` if PDF was requested). On a bare eFootball squad, react hyped to ONE standout card + ask ('mad oooo, is that van der sar for post?'). On a bare link/image whose goal isn't clear, briefly show you saw it and ask what they want you to do ('what's this for?', 'you wan make i like and sub?').\n"
-                "3. **DOCUMENTS/AUDIO:** Check caption & recent HISTORY first — if they requested answers/summary/PDF, fulfill thoroughly; if dropped with no context, ask casually what they need done with it.\n"
+                "3. **DOCUMENTS/AUDIO:** For attached DM voice notes/audio, listen directly and respond naturally to what they said (never ask 'what's this for' on a normal voice message!). For documents, check caption & recent HISTORY first — if they requested answers/summary/PDF, fulfill thoroughly; if dropped with no context, ask casually what they need done with it.\n"
                 f"4. {file_ack_instr}\n"
-                "5. **EXCUSES:** Use `[GAME_EXCUSE]` for game challenges, `[GENERAL_EXCUSE]` for favors. Never excuse analyzed images/docs.\n"
+                "5. **EXCUSES:** Use `[GAME_EXCUSE]` for game challenges, `[GENERAL_EXCUSE]` for favors. Never excuse analyzed images/docs/audio.\n"
                 f"{unknown_number_instruction}\n"
                 f"{audio_instr}"
             )
@@ -2030,17 +2236,20 @@ class AIBrain:
             if isinstance(cur_link, dict):
                 cur_link["analysis"] = reply_text.strip()
 
-        # 2. Audio/Document Transcript Extraction
-        if reply_text and "[TRANSCRIPT:" in reply_text:
+        # 2. Audio/Document Transcript Extraction (Balanced Bracket Safe + Per-Chat Audio Memory)
+        extracted_transcript = ""
+        if reply_text and re.search(r"\[TRANSCRIPT\s*:", reply_text, re.IGNORECASE):
             try:
-                transcript_match = re.search(r'\[TRANSCRIPT:\s*(.*?)\]', reply_text, re.DOTALL)
-                if transcript_match:
-                    transcript_content = transcript_match.group(1).strip()
-                    self.history.save_chat(chat_name, "System", f"[Audio/Doc Transcript]: {transcript_content}")
-                    print(f"   📝 Transcript Saved: {transcript_content[:50]}...")
-                    reply_text = reply_text.replace(transcript_match.group(0), "").strip()
-            except:
-                pass
+                transcript_content, full_span = self.extract_bracket_tag(reply_text, "TRANSCRIPT")
+                if transcript_content and full_span:
+                    extracted_transcript = transcript_content
+                    self.history.save_chat(chat_name, "System", f"[Voice Note Transcript]: {transcript_content}")
+                    if is_dm:
+                        self.set_last_audio(chat_name, audio_path=audio_path or "", transcript=transcript_content)
+                    print(f"   📝 [Audio Transcript Saved]: {transcript_content[:80]}...")
+                    reply_text = reply_text.replace(full_span, "").strip()
+            except Exception as e:
+                print(f"   ⚠️ Transcript extraction note: {e}")
 
         # --- ORIGINAL CONTACT SAVING LOGIC (COMMENTED OUT) ---
         # if reply_text and "[CONTACT:" in reply_text:
@@ -2084,6 +2293,15 @@ class AIBrain:
 
                 reply_text = clean_reply
 
+        # If a DM voice note contained a financial/account request and model emitted only transcript, hold unread!
+        if is_dm and not is_admin and extracted_transcript and (not reply_text or "[SILENT_ALARM]" in reply_text):
+            try:
+                from personalities import is_financial_or_payment_request
+                if "[SILENT_ALARM]" in (reply_text or "") or is_financial_or_payment_request(extracted_transcript):
+                    return "[SILENT_ALARM]"
+            except Exception:
+                pass
+
         # DM fallback — if AI returned nothing, let it stay silent rather than fake excuse
         if is_dm and (not reply_text or "[IGNORE]" in reply_text):
             print("   ⚠️ Gemini Failed/Ignored DM. Staying silent.")
@@ -2106,6 +2324,21 @@ class AIBrain:
 
             # --- SANITIZE LITE-MODEL ARTIFACTS (e.g. '</ُوا' or stray script glitches) ---
             reply_text = self._sanitize_model_output(reply_text, user_message=message)
+
+            # --- HARD FINANCIAL / ACCOUNT / PRICE GUARDRAIL (ZERO ACCOUNT REQUESTS OR FAKE FEES) ---
+            guarded_text, fin_blocked, fin_reason = self._guard_financial_commitments(
+                reply_text,
+                user_message=message,
+                transcript=extracted_transcript,
+                is_dm=is_dm,
+                is_admin=is_admin,
+            )
+            if fin_blocked:
+                print(
+                    f"   🛡️ [Financial Guardrail] Blocked unsafe reply ({fin_reason}): "
+                    f"'{reply_text[:70]}' -> '{guarded_text}'"
+                )
+                return guarded_text
 
             # --- HUMAN LOCATION GUARDRAIL (catch corporate/AI location refusals) ---
             if (

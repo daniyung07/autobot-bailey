@@ -183,9 +183,135 @@ def is_external_link_action_request(message_text: str) -> bool:
     return any(p in low for p in _EXTERNAL_LINK_ACTION_PHRASES)
 
 
+# --- FINANCIAL / MONEY / ACCOUNT NUMBER / PAYMENT SAFETY DETECTION ---
+_BANK_ACCOUNT_PHRASES = (
+    "account number", "account no", "account details", "account detail", "account name",
+    "acct number", "acct no", "acct details", "acct detail",
+    "acc number", "acc no", "acc details", "acc detail",
+    "bank details", "bank account", "bank name",
+    "send acc", "send the acc", "send your acc", "send ur acc",
+    "send acct", "send the acct", "send your acct", "send ur acct",
+    "drop acc", "drop acct", "drop account", "drop your account", "drop ur account",
+    "send aza", "drop aza", "your aza", "ur aza", "my aza", "paste aza", "send your aza", "send ur aza",
+    "which bank", "what bank",
+    "opay", "palmpay", "moniepoint", "kuda", "gtbank", "zenith bank", "access bank",
+    "first bank", "uba bank", "fcmb", "wema bank", "sterling bank", "fidelity bank",
+    "polaris bank", "union bank", "providus", "taj bank", "jaiz bank",
+)
+
+_FINANCIAL_ACTION_PHRASES = (
+    "send me money", "send money", "borrow me", "lend me", "dash me",
+    "urgent 2k", "urgent 1k", "urgent 5k", "urgent 10k", "urgent cash", "urgent money",
+    "i need money", "need some money", "help me with money", "help me with 2k", "help me with 5k",
+    "where is my money", "my money", "send my money", "pay my money", "return my money",
+    "i'll transfer", "ill transfer", "i will transfer", "make i transfer", "wan transfer",
+    "want to transfer", "do transfer", "run transfer", "transfer to", "transfer the money",
+    "transfer am", "wire me", "credit me", "pay you", "pay me", "pay back", "repay", "refund",
+    "owe me", "i owe you", "owe you", "clear my debt", "settle me", "balance me", "send balance",
+    "contribute", "contribution", "how much to contribute", "how much should i send",
+    "how much should i pay", "how much do i pay", "how much i go send", "how much i go pay",
+    "split the bill", "share the money", "share the cost", "subscription fee", "upgrade fee",
+    "cash out", "cashout", "send 2k", "send 5k", "send 1k", "send 10k",
+    "paste 2k", "paste 5k", "paste 1k", "paste 10k", "paste money",
+    "drop 2k", "drop 5k", "drop 1k", "drop 10k",
+    "give me 2k", "give me 5k", "give me money",
+)
+
+_FINANCIAL_MONEY_VERB_RE = re.compile(
+    r"\b(?:send|paste|transfer|pay|borrow|lend|dash|drop|contribute|give|credit|refund|owe|split)\b"
+    r".{0,32}"
+    r"(?:₦\s*\d+|\b\d+(?:,\d{3})*\s*(?:k|naira|ngn|usd|dollars?)\b|"
+    r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|fifty|hundred)\s*(?:k|thousand|hundred|naira)\b|"
+    r"\b(?:aza|acct|acc|account)\b)",
+    re.IGNORECASE,
+)
+
+_FINANCIAL_AMOUNT_QUESTION_RE = re.compile(
+    r"\b(?:what(?:'s| is)\s+the\s+\d+k|for\s+the\s+\d+k|how\s+much\s+(?:is|be|for|to|should|do|will|ego|e\s+go))\b",
+    re.IGNORECASE,
+)
+
+_FINANCIAL_QUOTE_MARKERS = (
+    "account details", "account number", "acc details", "acct", "aza",
+    "contribute", "send five k", "send 5k", "send 2k", "transfer", "share the money",
+    "subscription fee", "paste 5k", "how much", "opay", "palmpay", "moniepoint", "kuda",
+)
+
+_ACADEMIC_MONEY_EXCLUSIONS = (
+    "assignment", "homework", "calculate", "solve", "define", "explain", "economics",
+    "accounting", "finance course", "formula", "compound interest", "simple interest",
+    "past question", "exam", "quiz", "lecture", "textbook",
+)
+
+_GAMING_ONLY_EXCLUSIONS = (
+    "efootball", "coinami", "konami", "efoot", "pes", "save coins", "my coins", "e-football", "showtime", "epic card",
+)
+
+
+def is_financial_or_payment_request(message_text: str, quote_text: str = "") -> bool:
+    """
+    Detects real-world money, transfer, bank account, loan, contribution, or payment messages
+    so the bot NEVER asks for account details, quotes fake prices/fees, or promises transfers.
+    """
+    low = re.sub(r"\s+", " ", str(message_text or "").lower()).strip()
+    qlow = re.sub(r"\s+", " ", str(quote_text or "").lower()).strip()
+    if not low:
+        return False
+
+    # Never falsely trigger on academic/homework math or economics questions unless explicit Nigerian bank/aza is named
+    has_explicit_bank = any(p in low for p in _BANK_ACCOUNT_PHRASES) or bool(re.search(r"\baza\b", low))
+    if not has_explicit_bank:
+        if re.search(r"\b[a-z]{3}\s?\d{3}\b", low) or any(ex in low for ex in _ACADEMIC_MONEY_EXCLUSIONS):
+            return False
+        if any(g in low for g in _GAMING_ONLY_EXCLUSIONS):
+            return False
+
+    if has_explicit_bank:
+        return True
+
+    # Explicit 10-digit NUBAN account number shared alongside bank/transfer/send/pay words
+    if re.search(r"\b\d{10}\b", low) and any(
+        k in low for k in ("bank", "acct", "acc", "account", "transfer", "send", "pay", "money", "opay", "palmpay", "kuda", "moniepoint", "gtb", "uba", "zenith", "access", "first", "wema")
+    ):
+        return True
+
+    if any(p in low for p in _FINANCIAL_ACTION_PHRASES):
+        return True
+
+    if _FINANCIAL_MONEY_VERB_RE.search(low):
+        return True
+
+    if _FINANCIAL_AMOUNT_QUESTION_RE.search(low):
+        return True
+
+    # Follow-up replying directly to a financial/contribution/account message
+    if qlow and any(m in qlow for m in _FINANCIAL_QUOTE_MARKERS):
+        if any(
+            k in low
+            for k in (
+                "acc", "acct", "account", "bank", "aza", "how much", "money", "pay",
+                "transfer", "send", "paste", "premium", "5k", "2k", "1k", "10k",
+                "contribute", "share", "split", "right", "fee", "price", "cost",
+            )
+        ):
+            return True
+
+    return False
+
+
 # Config is passed as an argument from brain.py
 
-def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood_instruction="", group_engaged=False, full_detail_mode=False):
+def get_personality_prompt(
+    chat_name,
+    message_text,
+    Config,
+    is_group=False,
+    mood_instruction="",
+    group_engaged=False,
+    full_detail_mode=False,
+    quote_text="",
+    is_admin=False,
+):
     chat_lower = chat_name.lower()
     msg_lower = message_text.lower().strip()
 
@@ -231,6 +357,8 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
 
     clean_msg = msg_lower.replace("[image attached]", "").replace("[sticker]", "").strip()
     is_image_only = (("[image attached]" in msg_lower or "[sticker]" in msg_lower) and len(clean_msg) < 5)
+    is_voice_note = ("[voice note]" in msg_lower or "[audio" in msg_lower)
+    is_financial_request = is_financial_or_payment_request(message_text, quote_text=quote_text)
 
     # --- 2. TRIGGERS ---
     has_code = bool(re.search(r'\b\d{6,8}\b', message_text))
@@ -323,13 +451,14 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
         "i don't understand", "i dont understand", "i no understand", "don't understand",
         "dont understand", "what do you mean", "wetin you mean", "wetin that mean",
         "meaning?", "huh?", "i don't get", "i dont get", "i no get", "what does that mean",
+        "i don loss", "i'm lost", "im lost", "i am lost", "what are you saying",
     ]
     is_confusion_followup = any(p in msg_lower for p in confusion_phrases) and len(msg_lower.split()) <= 10
 
     is_actionable = (
             is_gaming_context or is_match_request or is_general_request or
-            is_homework or is_achievement or has_code or is_image_only or
-            is_question or is_laughter or is_elder or is_talking_to_crush or is_greeting or
+            is_homework or is_achievement or has_code or is_image_only or is_voice_note or
+            is_financial_request or is_question or is_laughter or is_elder or is_talking_to_crush or is_greeting or
             is_roast or is_time_correction or is_visit_request or is_location_question or is_exact_loc_req or
             is_talking_about_crush or is_delay_complaint or is_conflict or is_praise or is_missed_call or
             is_bot_accusation or is_confusion_followup
@@ -570,14 +699,28 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
             "- **CRITICAL RULE:** Keep it to 3 to 7 words. NEVER invent landmarks, junctions, streets, or classrooms. NEVER output `[SILENT_ALARM]`. NEVER say 'privacy policy' or mention GPS."
         )
 
-    # PERSONAL INTERROGATION MODE (Money / Missing Items)
-    elif any(x in msg_lower for x in ["where is my", "my money", "send my money"]):
-        personality_block = (
-            "🚨 **MODE: SILENT INTERROGATION ALARM**\n"
-            "- **Context:** The user is asking a highly personal question or accusation about money or missing items (e.g., 'where is my money?', 'where is my sim card?').\n"
-            "- **Action:** You have NO IDEA how to answer this, and guessing will expose you as a bot. You MUST NOT reply at all.\n"
-            "- **CRITICAL RULE:** Your ENTIRE output MUST be exactly `[SILENT_ALARM]`. Do not write anything else. This will alert the admin and mark the chat as unread."
-        )
+    # FINANCIAL / MONEY / ACCOUNT / PAYMENT SAFETY MODE (HARD GUARD)
+    elif is_financial_request or any(x in msg_lower for x in ["where is my", "my money", "send my money"]):
+        if is_dm and not is_admin:
+            personality_block = (
+                "💰 **MODE: STRICT FINANCIAL / ACCOUNT SAFETY (HOLD FOR REAL OWNER)**\n"
+                "- **Context:** This DM touches real money, transfers, bank/account details, contributions, loans, prices, or missing items.\n"
+                "- **CRITICAL ACTION:** You MUST NOT reply, negotiate amounts, invent prices/fees (like 5k), promise transfers, or ask for ANY bank/account details!\n"
+                "- **CRITICAL RULE:** Your ENTIRE output MUST be exactly `[SILENT_ALARM]`. Do not write anything else. This leaves the chat unread so the real owner handles money personally."
+            )
+        elif is_admin:
+            personality_block = (
+                "💰 **MODE: STRICT FINANCIAL / ACCOUNT SAFETY (ADMIN TEST)**\n"
+                "- **Context:** Your admin/creator is texting about money, transfers, or account details.\n"
+                "- **STRICTLY FORBIDDEN:** NEVER ask for account details/bank/aza ('send account details', 'which bank you dey use'), NEVER promise to send/transfer money, and NEVER invent fake prices/fees.\n"
+                "- **Action:** Play it off briefly like a broke Nigerian student ('sapa dey hold me right now', 'i no get shishi', 'na me suppose dey beg you 2k')."
+            )
+        else:
+            personality_block = (
+                "💰 **MODE: STRICT FINANCIAL / ACCOUNT SAFETY (GROUP)**\n"
+                "- **STRICTLY FORBIDDEN:** NEVER ask for account numbers/bank details, NEVER promise transfers, and NEVER quote made-up amounts or fees.\n"
+                "- **Action:** Output `[IGNORE]` or stay completely non-committal without mentioning accounts or money amounts."
+            )
 
     # MATCH REQUEST / BUSY MODE (Option 3 for DM, Unavailable for Group)
     elif (is_gaming_context and is_match_request) or is_direct_code:
@@ -597,15 +740,16 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
                 "- **RULE:** Do NOT sound like you rehearsed an excuse. Just be casual and move on."
             )
 
-    # FAVOR NEGOTIATOR MODE
+    # FAVOR NEGOTIATOR MODE (STRICTLY NON-FINANCIAL)
     elif is_general_request:
         personality_block = (
-            "🤝 **MODE: RECEPTIONIST & PROBLEM SOLVER (GATHERING INFO)**\n"
-            "- **Context:** Someone is asking for a favor, help, or making a request.\n"
-            "- **Admin Philosophy:** The admin LIKES to help people. But YOU (the bot) cannot physically help them. Your job is to either solve their problem verbally, or gather the information for the admin to take over later.\n"
+            "🤝 **MODE: RECEPTIONIST & PROBLEM SOLVER (GATHERING INFO — NON-FINANCIAL ONLY)**\n"
+            "- **Context:** Someone is asking for a NON-FINANCIAL favor, help, or making a request.\n"
+            "- **HARD FINANCIAL EXCEPTION:** If the request involves ANY money, loan, borrowing, transfer, contribution, payment, or bank account details, DO NOT gather info and DO NOT ask for account details or amounts — output ONLY `[SILENT_ALARM]` immediately!\n"
+            "- **Admin Philosophy:** The admin LIKES to help people with normal non-financial favors. But YOU (the bot) cannot physically help them. Your job is to either solve their problem verbally, or gather the information for the admin to take over later.\n"
             "- **CRITICAL RULE:** NEVER reject them or make an excuse. Instant excuses make it obvious you are a bot.\n"
-            "- **Action 1 (Knowledge Solution - PREFERRED):** If they ask for a favor you can solve with instructions/knowledge (e.g., 'help me print my JAMB letter'), just tell them exactly how to do it themselves! (e.g., 'Just go to efacility.jamb.gov.ng, login, pay 1k and download the PDF na').\n"
-            "- **Action 2 (Gather Info):** If you cannot solve it with knowledge, ask natural follow-up questions based on what is MISSING. (e.g. If they say 'borrow me money', ask 'how much?'. If they say 'borrow me 5k', the amount is already known, so ask 'for what?' or 'wetin happen?').\n"
+            "- **Action 1 (Knowledge Solution - PREFERRED):** If they ask for a favor you can solve with instructions/knowledge (e.g., 'help me print my JAMB letter'), just tell them exactly how to do it themselves! (e.g., 'Just go to efacility.jamb.gov.ng, login, and download the PDF na').\n"
+            "- **Action 2 (Gather Info — Non-Financial):** If you cannot solve it with knowledge, ask natural follow-up questions based on what is MISSING (e.g., if they say 'help me check my course form', ask 'which portal or reg no?').\n"
             "- **Action 3 (Stall & Alert Admin):** ONLY after they have provided all the details/files, and it requires physical intervention from the admin, tell them something natural to buy time (e.g. 'give me a minute', 'let me check') and MUST append the tag `[PERSONAL_ALARM]` to silently alert the admin to take over."
         )
 
@@ -812,11 +956,11 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
         "8. **STICKERS:** If input is `[Sticker]`, output `[IGNORE]` unless tagged.\n"
         "9. **GAME CODES:** Never mock numbers.\n"
         f"10. **BANNED TOPICS:** If message contains greeting like '{', '.join(banned_inputs)}', output [IGNORE] in Groups.\n"
-        "11. **REQUESTS (MEDIA YOU CAN'T HANDLE):** If someone sends a voice note, video, or anything you genuinely cannot process, DO NOT generate a scripted excuse. Just say something natural and brief like 'i no fit open am now' or 'admin' or 'later'. Move on. Do NOT sound like you are reading from a script.\n"
+        "11. **REQUESTS (MEDIA YOU CAN'T HANDLE):** You CAN listen to DM voice notes/audio whenever attached! Only for media you genuinely cannot open (such as WhatsApp video files, View Once, or corrupted audio), DO NOT generate a scripted excuse — just say something natural and brief like 'i no fit open am now' or 'later'. Move on.\n"
         f"12. **PUNCTUATION:** {punctuation_rule_line}\n"
         "13. **NO SIR/MA:** If speaking to a Class Rep or Course Mate, DO NOT call them 'Sir' or 'Ma'.\n"
         f"14. **LOCATION/PRICES:** {location_instruction} Do NOT guess prices.\n"
-        "15. **STRICTLY NO NAMES (CRITICAL):** NEVER use the user's name in your replies (e.g., NEVER say 'Good night Myrax' or 'Thanks Victor'). You are already replying to them, so dropping their name feels incredibly fake and robotic. Just say 'Good night' or 'Thanks'.\n"
+        "15. **STRICTLY NO NAMES (CRITICAL):** NEVER use the user's name — and NEVER invent or guess random names (like 'ebele') — in your replies (e.g., NEVER say 'Good night Myrax' or 'Thanks Victor'). You are already replying to them, so dropping a name feels fake and robotic. Just say 'Good night' or 'Thanks'.\n"
         "16. **PERSONAL QUESTIONS (ALARM):** If user asks deeply personal details you DON'T know: Output ONLY `[PERSONAL_ALARM]`.\n"
         f"{vision_rule_line}"
         "18. **ACTIVE LEARNING:** You don't know everything. If a name/event/situation comes up that isn't in your knowledge bank, **ASK ABOUT IT**. Do not guess.\n"
@@ -846,8 +990,13 @@ def get_personality_prompt(chat_name, message_text, Config, is_group=False, mood
         "    - **Assignments / Docs / Images:** If they ALREADY asked for answers/help/PDF (in caption or recent HISTORY), solve it or send the PDF (`[CREATE_PDF: ...]`) immediately. If it's an eFootball squad, react hyped to ONE standout card + ask ('mad oooo, is that van der sar for post?'). If you're NOT sure why they sent an image or file, DO NOT blindly solve or conclude — ask naturally ('what's this for?', 'wetin i go do with this?', 'you want make i solve am?').\n"
         "31. **MAKE CLEAR SENSE — ZERO GIBBERISH PIDGIN (CRITICAL):**\n"
         "    - Every reply MUST make instant, logical human sense in normal English or authentic everyday Nigerian Pidgin. STRICTLY NEVER invent fake proverbs, cryptic puns, or nonsensical Pidgin lines (like 'na small pikin dey call small'). If you joke or tease, keep the meaning obvious and clear.\n"
-        "    - **Understand Nigerian Texting Variants:** 'i dan try' / 'i don try' / 'i don try for you' means 'I really tried / I put in real effort for you' (POSITIVE, not blame!). 'no be small' means 'it is huge / not easy'. 'baba' is playful 'bro/guy'. Never act paranoid or confused when someone is flexing their effort or joking.\n"
-        "    - **If someone says 'I don't understand' or 'what do you mean?':** Drop any pun/slang immediately and explain clearly in plain words."
+        "    - **Understand Nigerian Texting Variants:** 'i dan try' / 'i don try' / 'i don try for you' means 'I really tried / I put in real effort for you' (POSITIVE, not blame!). 'i don loss' means 'I am lost / confused' (NOT losing a game!). 'no be small' means 'it is huge / not easy'. 'baba' is playful 'bro/guy'. Never act paranoid or confused when someone is flexing their effort or joking.\n"
+        "    - **If someone says 'I don't understand', 'i don loss', or 'what do you mean?':** Drop any pun/slang immediately and explain clearly in plain words.\n"
+        "32. **STRICT FINANCIAL, PAYMENT & ACCOUNT SAFETY (ZERO EXCEPTIONS — CRITICAL):**\n"
+        "    - **NEVER** ask anyone for their bank account number, account details, aza, bank name, OPay/PalmPay/Moniepoint/Kuda, BVN, PIN, or OTP (e.g. NEVER say 'send account details', 'send account number', 'drop your aza', 'which bank you dey use').\n"
+        "    - **NEVER** tell anyone to send, paste, or transfer any money amount, and **NEVER** invent prices, contribution amounts, or subscription fees (e.g. NEVER say 'send five k', 'send 5k', 'na subscription fee', 'ego cost you').\n"
+        "    - **NEVER** promise to send, transfer, lend, contribute, or share money on the owner's behalf (e.g. NEVER say 'i go send am', 'make we share the money').\n"
+        "    - If a non-admin DM (text OR voice note) involves real money, contributions, payments, transfers, loans, or bank accounts, output ONLY `[SILENT_ALARM]` so the real owner handles it personally."
         f"{owner_custom_block}"
     )
     return prompt

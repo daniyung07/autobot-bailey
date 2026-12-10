@@ -604,7 +604,7 @@ class BaileysBot:
                 admin_jid = normalize_nigerian_phone_to_jid(admin_phone)
                 if admin_jid:
                     return admin_jid
-            return ""
+            # Fall through to known_jids / CONTACT_JID_MAP so saved admin contacts (e.g. Nexus-prime) still resolve!
 
         custom_map = getattr(Config, "CONTACT_JID_MAP", {}) or {}
         for k, v in custom_map.items():

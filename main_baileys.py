@@ -993,7 +993,11 @@ class UdoBaileysProcessor:
                     quote_text=m.get("quote"),
                     should_quote=should_quote,
                 )
-                if reply is None and not Config.ALL_KEYS:
+                if reply == "[FINANCIAL_MANUAL_HOLD]":
+                    record_activity("sys", contact, "💰 Held financial/account message unread for manual reply")
+                elif reply == "[SILENT_ALARM]":
+                    record_activity("sys", contact, "🚨 Held sensitive/financial DM unread for manual reply")
+                elif reply is None and not Config.ALL_KEYS:
                     record_activity("sys", "AI Brain", "Reply skipped — add Gemini API key(s) in the API Keys tab")
                 elif reply is None and getattr(self.brain, "last_error", ""):
                     record_activity("sys", "AI Brain", f"Reply failed: {self.brain.last_error[:180]}")

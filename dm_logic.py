@@ -17,7 +17,12 @@ except ImportError:
 from config import Config
 from alarm_system import trigger_custom_alarm
 from admin_notifier import AdminNotifier
-from personalities import is_exact_location_request, is_unknown_sender, is_external_link_action_request
+from personalities import (
+    is_exact_location_request,
+    is_unknown_sender,
+    is_external_link_action_request,
+    is_financial_or_payment_request,
+)
 
 
 def calculate_typing_delay(text):
@@ -528,6 +533,23 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 )
                 return "[GAME_MANUAL_HOLD]"
 
+    # --- 💰 FINANCIAL / MONEY / ACCOUNT / PAYMENT SAFETY (MANUAL HOLD FOR OWNER) ---
+    if not is_super_admin and message and is_financial_or_payment_request(message, quote_text=quote_text):
+        print(f"   💰 Financial / Account / Payment msg detected from {contact} ({sender}). Holding unread for owner.")
+        try:
+            bot.mark_as_unread()
+        except Exception as unread_err:
+            print(f"   ⚠️ Could not mark unread for financial hold: {unread_err}")
+
+        preview_text = message[:160]
+        AdminNotifier.queue_notification(
+            f"💰 *Money / Account / Payment Msg Held Unread!*\n"
+            f"From: *{sender}* ({contact})\n"
+            f"Msg: \"{preview_text}\"\n\n"
+            f"👆 *Udo suppressed auto-reply* (never asks for account details or quotes prices). Open WhatsApp to handle this personally!"
+        )
+        return "[FINANCIAL_MANUAL_HOLD]"
+
     # --- NEW: SELF-CORRECTION (TYPO) DETECTION ---
     # If the user is quoting their OWN message and sending a short text (1-3 words) or starting with *
     if quote_text and not str(quote_text).startswith("You|") and quote_text != "You (Quote Fallback)":
@@ -538,16 +560,30 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
 
     # --- 2. SPECIAL MEDIA HANDLING ---
     if "[Voice Note]" in message or audio_path:
-        print("   🎤 Voice Note detected! Skipping Brain.")
-        reply = random.choice(["i no fit play this vn now", "admin", "later abeg i go listen", "i dey do something give me small time"])
-        bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
-        AdminNotifier.queue_notification(
-            f"🎤 *Voice Note* from *{sender}*\nChat: {contact}\nContext: {message[:80] or '(no text)'}\n\n👆 You may need to listen and reply.")
-        return f"VOICENOTE::{sender}"
+        audio_enabled = bool(getattr(Config, "ENABLE_AUDIO_ANALYSIS_DM", True))
+        has_valid_audio = bool(audio_path and os.path.exists(audio_path) and os.path.getsize(audio_path) > 0)
+        if audio_enabled and has_valid_audio:
+            size_kb = os.path.getsize(audio_path) / 1024.0
+            print(f"   🎤 [DM Audio] Voice note ready for AI analysis: {os.path.basename(audio_path)} ({size_kb:.1f} KB)")
+            if not message or not message.strip():
+                message = "[Voice Note]"
+        else:
+            reason = "Disabled in Config" if not audio_enabled else "Audio file unavailable/download failed"
+            print(f"   🎤 Voice Note fallback ({reason}). Skipping Brain.")
+            reply = random.choice([
+                "i no fit play this vn now",
+                "later abeg i go listen",
+                "i dey do something give me small time",
+                "my network no gree download this vn",
+            ])
+            bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
+            AdminNotifier.queue_notification(
+                f"🎤 *Voice Note* from *{sender}*\nChat: {contact}\nContext: {message[:80] or '(no text)'}\n\n👆 You may need to listen and reply.")
+            return f"VOICENOTE::{sender}"
 
     if "[Video Attached]" in message:
         print("   🎥 Video detected! Skipping Brain.")
-        reply = random.choice(["i no fit open video now", "later abeg", "admin", "send am another time"])
+        reply = random.choice(["i no fit open video now", "later abeg", "send am another time"])
         bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
         AdminNotifier.queue_notification(
             f"🎥 *Video* from *{sender}*\nChat: {contact}\nContext: {message[:80] or '(no caption)'}\n\n👆 You may need to watch and reply.")
@@ -563,7 +599,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
 
     if "[Document Attached" in message and not Config.ENABLE_DOCUMENT_ANALYSIS_DM:
         print("   📄 Document detected (Analysis Disabled).")
-        reply = random.choice(["i no fit open this file on pc", "send screenshot?", "admin", "wetin dey inside?"])
+        reply = random.choice(["i no fit open this file on pc", "send screenshot?", "wetin dey inside?"])
         bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
         AdminNotifier.queue_notification(
             f"📄 *Document* from *{sender}*\nChat: {contact}\nFile: {message[:80]}\n\n👆 They sent a file. You may need to open and respond.")
@@ -629,17 +665,17 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
     else:
         img_to_analyze = None
 
-    # Audio follow-up: If user asks to analyze/listen to the audio, retrieve the latest downloaded voice note
-    if not audio_path and any(k in message.lower() for k in ("analyse the audio", "analyze the audio", "listen to the audio", "voice note", "vn", "transcribe", "what did the voice note say")):
-        audio_dir = os.path.join(getattr(bot.media_handler, "save_dir", "downloads"), "audio")
-        if os.path.exists(audio_dir):
-            audio_files = [os.path.join(audio_dir, f) for f in os.listdir(audio_dir) if f.lower().endswith(('.ogg', '.mp3', '.m4a', '.wav'))]
-            if audio_files:
-                audio_files.sort(key=os.path.getmtime, reverse=True)
-                latest_audio = audio_files[0]
-                if (time.time() - os.path.getmtime(latest_audio)) < 1800:
-                    print(f"   🎧 [Audio Memory] Retrieved latest voice note for analysis: {os.path.basename(latest_audio)}")
-                    audio_path = latest_audio
+    # Audio follow-up (STRICTLY PER-CHAT — never leaks another contact's voice note!)
+    if not audio_path and getattr(Config, "ENABLE_AUDIO_ANALYSIS_DM", True):
+        if re.search(
+            r"\b(?:analyse\s+the\s+audio|analyze\s+the\s+audio|listen\s+to\s+the\s+audio|voice\s*note|vn|transcribe|what\s+did\s+(?:i|the\s+voice\s*note|he|she|they)\s+say|listen\s+again)\b",
+            message.lower(),
+        ):
+            cached_aud = brain.get_last_audio_cached(contact) if hasattr(brain, "get_last_audio_cached") else None
+            cached_path = (cached_aud or {}).get("path") or ""
+            if cached_path and os.path.exists(cached_path) and os.path.getsize(cached_path) > 0:
+                print(f"   🎧 [Audio Memory] Re-attaching this chat's recent voice note: {os.path.basename(cached_path)}")
+                audio_path = cached_path
 
     # --- 4. GENERATE REPLY ---
     print("   🧠 Udo is thinking (DM Mode)...")
@@ -686,8 +722,23 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         return None
 
     if "[SILENT_ALARM]" in reply:
-        print("   🚨 Silent Alarm triggered. Suppressing WhatsApp reply.")
-        bot.mark_as_unread()
+        print("   🚨 Silent Alarm triggered. Suppressing WhatsApp reply & holding unread.")
+        try:
+            bot.mark_as_unread()
+        except Exception:
+            pass
+        transcript_note = ""
+        if audio_path and hasattr(brain, "get_last_audio_cached"):
+            c_aud = brain.get_last_audio_cached(contact) or {}
+            if c_aud.get("transcript"):
+                transcript_note = f"\nVN Transcript: \"{str(c_aud['transcript'])[:180]}\""
+        if not is_super_admin:
+            AdminNotifier.queue_notification(
+                f"🚨 *Sensitive / Financial DM Held Unread!*\n"
+                f"From: *{sender}* ({contact})\n"
+                f"Msg: \"{message[:140]}\"{transcript_note}\n\n"
+                f"👆 *Udo suppressed reply & kept chat unread* for your manual response."
+            )
         return "[SILENT_ALARM]"
 
     # --- 5B. ON-DEMAND AI IMAGE GENERATION & PDF CREATION ---

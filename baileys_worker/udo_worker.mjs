@@ -547,9 +547,15 @@ function guessExtFromMime(mime, fallback = ".bin") {
     "image/webp": ".webp",
     "image/gif": ".gif",
     "audio/ogg": ".ogg",
+    "audio/opus": ".ogg",
     "audio/mpeg": ".mp3",
     "audio/mp4": ".m4a",
+    "audio/x-m4a": ".m4a",
+    "audio/aac": ".aac",
+    "audio/amr": ".amr",
     "audio/wav": ".wav",
+    "audio/webm": ".webm",
+    "audio/flac": ".flac",
     "application/pdf": ".pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
     "application/msword": ".doc",
@@ -2070,6 +2076,9 @@ async function startSocket() {
                 const ext = guessExtFromMime(content.audioMessage.mimetype, ".ogg");
                 audioPath = path.join(AUDIO_DIR, `vn_${tsTag}_${idTag}${ext}`);
                 fs.writeFileSync(audioPath, buf);
+                if (!isGroup) {
+                  log("Downloaded DM audio (%s KB, mime=%s): %s", (buf.length / 1024).toFixed(1), content.audioMessage.mimetype || "audio/ogg", path.basename(audioPath));
+                }
               }
             } catch (err) {
               logWarn("Audio download skipped: %s", err?.message || err);
