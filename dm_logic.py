@@ -80,8 +80,10 @@ def deliver_generated_media(bot, brain, sender, reply, quote_id=None, is_admin=F
             else:
                 print(f"   ❌ [Media] Image generation failed: {err}")
                 err_low = str(err or "").lower()
-                if "quota" in err_low or "429" in err_low or "resource_exhausted" in err_low:
-                    remaining = "image model quota don full on the current api key, try again small time or add another key"
+                if "timed out" in err_low or "worker" in err_low:
+                    remaining = "free image queue dey busy right now, try again in a minute"
+                elif "quota" in err_low or "429" in err_low or "resource_exhausted" in err_low:
+                    remaining = "image model quota don full on the current api key, try again small time or add a paid key"
                 else:
                     remaining = "image generation no gree work right now, i fit send pdf instead if you want"
 

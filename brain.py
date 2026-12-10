@@ -264,10 +264,215 @@ class AIBrain:
             print(f"   ❌ File upload failed: {e}")
             return None
 
+    def _save_image_as_png(self, raw_bytes, out_dir, prefix="udo_image"):
+        """Saves image bytes as a clean WhatsApp-friendly PNG (converts WebP/etc. via Pillow)."""
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filepath = os.path.abspath(os.path.join(out_dir, f"{prefix}_{ts}.png"))
+        try:
+            import io
+            from PIL import Image
+            img = Image.open(io.BytesIO(raw_bytes))
+            if img.mode not in ("RGB", "RGBA"):
+                img = img.convert("RGB")
+            img.save(filepath, format="PNG")
+            if os.path.exists(filepath) and os.path.getsize(filepath) > 0:
+                return filepath
+        except Exception:
+            pass
+        with open(filepath, "wb") as f:
+            f.write(raw_bytes)
+        return filepath
+
+    def _generate_image_hf(self, clean_prompt, out_dir):
+        """Optional Hugging Face Inference API fallback when HF_TOKEN is configured."""
+        hf_token = (os.getenv("HF_TOKEN") or os.getenv("HUGGINGFACE_API_KEY") or "").strip()
+        if not hf_token:
+            return None, "HF_TOKEN not set"
+        import requests
+        models = [
+            "black-forest-labs/FLUX.1-schnell",
+            "stabilityai/stable-diffusion-xl-base-1.0",
+        ]
+        last_err = "Hugging Face image generation failed."
+        for model_id in models:
+            try:
+                print(f"   🎨 Trying Hugging Face image model: {model_id}...")
+                resp = requests.post(
+                    f"https://router.huggingface.co/hf-inference/models/{model_id}",
+                    headers={
+                        "Authorization": f"Bearer {hf_token}",
+                        "Accept": "image/png",
+                    },
+                    json={"inputs": clean_prompt},
+                    timeout=45,
+                )
+                ctype = (resp.headers.get("content-type") or "").lower()
+                if resp.status_code == 200 and resp.content and ctype.startswith("image/"):
+                    fp = self._save_image_as_png(resp.content, out_dir, prefix="udo_hf")
+                    print(f"   ✅ Image generated via HF ({model_id}): {fp}")
+                    return fp, None
+                last_err = f"HF {model_id} HTTP {resp.status_code}: {resp.text[:140]}"
+            except Exception as e:
+                last_err = str(e)[:180]
+        return None, last_err
+
+    def _pick_aihorde_models(self, headers):
+        """Picks active fast general-purpose SFW models on AI Horde with available GPU workers."""
+        import requests
+        blocked_tokens = (
+            "nsfw", "hentai", "porn", "sex", "furry", "yiff", "pony", "anime", "waifu",
+            "inpaint", "control", "upscale", "pix2pix", "depth", "canny", "flux",
+        )
+        preferred = []
+        fallback = []
+        try:
+            r = requests.get(
+                "https://aihorde.net/api/v2/status/models?type=image&min_count=1",
+                headers=headers,
+                timeout=8,
+            )
+            if r.status_code == 200:
+                items = r.json() if isinstance(r.json(), list) else []
+                # Prefer high-worker-count, low-ETA general models
+                items.sort(key=lambda m: (-(int(m.get("count") or 0)), int(m.get("eta") or 999)))
+                for m in items:
+                    name = str(m.get("name") or "").strip()
+                    low = name.lower()
+                    if not name or any(b in low for b in blocked_tokens):
+                        continue
+                    if int(m.get("count") or 0) >= 2 and int(m.get("eta") or 999) <= 120:
+                        preferred.append(name)
+                    else:
+                        fallback.append(name)
+                    if len(preferred) >= 4:
+                        break
+        except Exception as e:
+            print(f"   ⚠️ AI Horde model discovery note: {e}")
+        chosen = preferred[:4] or fallback[:4]
+        return chosen
+
+    def _generate_image_aihorde(self, clean_prompt, out_dir, max_wait_sec=75):
+        """
+        Free, non-profit, keyless AI image generation fallback via AI Horde
+        (https://aihorde.net) using optional AI_HORDE_API_KEY or anonymous key '0000000000'.
+        """
+        import base64
+        import requests
+
+        api_key = (os.getenv("AI_HORDE_API_KEY") or "").strip() or "0000000000"
+        headers = {
+            "apikey": api_key,
+            "Client-Agent": "ProjectBailey-Udo:1.0:daniyung07",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+
+        chosen_models = self._pick_aihorde_models(headers)
+        payload = {
+            "prompt": f"{clean_prompt}, high quality, detailed, sharp focus ### lowres, blurry, deformed, watermark, text, nsfw",
+            "params": {
+                "width": 512,
+                "height": 512,
+                "steps": 20,
+                "cfg_scale": 7.0,
+                "n": 1,
+                "sampler_name": "k_euler_a",
+            },
+            "nsfw": False,
+            "censor_nsfw": True,
+            "trusted_workers": False,
+            "slow_workers": True,
+            "r2": True,
+        }
+        if chosen_models:
+            payload["models"] = chosen_models
+
+        try:
+            print(f"   🎨 Fallback: Submitting free AI Horde image job (models={chosen_models or 'auto'})...")
+            sub = requests.post(
+                "https://aihorde.net/api/v2/generate/async",
+                headers=headers,
+                json=payload,
+                timeout=15,
+            )
+            if sub.status_code not in (200, 202):
+                # Retry once without pinning models if model list was rejected
+                if "models" in payload:
+                    payload.pop("models", None)
+                    sub = requests.post(
+                        "https://aihorde.net/api/v2/generate/async",
+                        headers=headers,
+                        json=payload,
+                        timeout=15,
+                    )
+                if sub.status_code not in (200, 202):
+                    return None, f"AI Horde submit HTTP {sub.status_code}: {sub.text[:160]}"
+
+            req_id = (sub.json() or {}).get("id")
+            if not req_id:
+                return None, "AI Horde returned no request ID."
+            print(f"   ⏳ AI Horde job queued (id={req_id[:12]}...). Waiting for volunteer GPU...")
+
+            deadline = time.time() + max_wait_sec
+            while time.time() < deadline:
+                time.sleep(3.0)
+                chk = requests.get(
+                    f"https://aihorde.net/api/v2/generate/check/{req_id}",
+                    headers=headers,
+                    timeout=10,
+                )
+                if chk.status_code != 200:
+                    continue
+                cdata = chk.json() or {}
+                if cdata.get("faulted"):
+                    return None, "AI Horde job faulted."
+                if cdata.get("is_possible") is False:
+                    return None, "AI Horde currently has no eligible image worker."
+                if cdata.get("done"):
+                    st = requests.get(
+                        f"https://aihorde.net/api/v2/generate/status/{req_id}",
+                        headers=headers,
+                        timeout=15,
+                    )
+                    if st.status_code != 200:
+                        return None, f"AI Horde status HTTP {st.status_code}"
+                    gens = (st.json() or {}).get("generations") or []
+                    for g in gens:
+                        if g.get("censored"):
+                            continue
+                        img_ref = str(g.get("img") or "").strip()
+                        if not img_ref:
+                            continue
+                        if img_ref.startswith(("http://", "https://")):
+                            dl = requests.get(img_ref, timeout=25)
+                            if dl.status_code == 200 and dl.content:
+                                fp = self._save_image_as_png(dl.content, out_dir, prefix="udo_horde")
+                                print(f"   ✅ Free AI Horde image ready ({len(dl.content)} bytes): {fp}")
+                                return fp, None
+                        else:
+                            raw_bytes = base64.b64decode(img_ref)
+                            if raw_bytes:
+                                fp = self._save_image_as_png(raw_bytes, out_dir, prefix="udo_horde")
+                                print(f"   ✅ Free AI Horde image ready ({len(raw_bytes)} bytes): {fp}")
+                                return fp, None
+                    return None, "AI Horde returned no usable image."
+
+            # Cancel timed-out request politely
+            try:
+                requests.delete(f"https://aihorde.net/api/v2/generate/status/{req_id}", headers=headers, timeout=5)
+            except Exception:
+                pass
+            return None, "AI Horde queue timed out (heavy volunteer load)."
+        except Exception as e:
+            return None, f"AI Horde error: {str(e)[:180]}"
+
     def generate_image(self, prompt_text, output_dir=None):
         """
-        Generates an image via Gemini native image models (Nano Banana family)
-        with automatic model failover and API key rotation.
+        Generates an image using a 3-tier automatic chain:
+        1. Gemini native image models (Nano Banana family) across all API keys
+           (fast-skips free-tier keys with billing/limit-0 errors).
+        2. Optional Hugging Face FLUX.1-schnell (if HF_TOKEN is set).
+        3. Free keyless AI Horde fallback (works with zero billing/cards).
         Returns (file_path, error_message_or_None).
         """
         import base64
@@ -276,78 +481,87 @@ class AIBrain:
         if not clean_prompt:
             return None, "Empty image prompt."
 
-        if not self.client and Config.ALL_KEYS:
-            self.reload_keys()
-        if not Config.ALL_KEYS or genai is None or types is None:
-            return None, "No Gemini API keys configured."
-
         out_dir = output_dir or getattr(Config, "IMAGES_DIR", os.path.join("downloads", "images"))
         os.makedirs(out_dir, exist_ok=True)
 
-        keys_snapshot = list(Config.ALL_KEYS)
-        start_key_idx = self.backup_key_index % len(keys_snapshot)
+        if not self.client and Config.ALL_KEYS:
+            self.reload_keys()
+
         last_err = "Image generation unavailable right now."
 
-        for key_offset in range(len(keys_snapshot)):
-            k_idx = (start_key_idx + key_offset) % len(keys_snapshot)
-            api_key = keys_snapshot[k_idx]
-            try:
-                img_client = genai.Client(api_key=api_key)
-            except Exception as e:
-                last_err = str(e)[:180]
-                continue
+        # --- TIER 1: GEMINI NATIVE IMAGE MODELS ---
+        if Config.ALL_KEYS and genai is not None and types is not None:
+            keys_snapshot = list(Config.ALL_KEYS)
+            start_key_idx = self.backup_key_index % len(keys_snapshot)
 
-            for img_model in self.image_models:
+            for key_offset in range(len(keys_snapshot)):
+                k_idx = (start_key_idx + key_offset) % len(keys_snapshot)
+                api_key = keys_snapshot[k_idx]
                 try:
-                    print(f"   🎨 Generating image via {img_model} (Key #{k_idx + 1}): {clean_prompt[:80]}...")
-                    response = img_client.models.generate_content(
-                        model=img_model,
-                        contents=clean_prompt,
-                        config=types.GenerateContentConfig(response_modalities=["TEXT", "IMAGE"]),
-                    )
-                    parts = []
-                    if getattr(response, "parts", None):
-                        parts = list(response.parts)
-                    elif getattr(response, "candidates", None):
-                        for cand in response.candidates:
-                            content = getattr(cand, "content", None)
-                            if content and getattr(content, "parts", None):
-                                parts.extend(content.parts)
-
-                    for part in parts:
-                        inline = getattr(part, "inline_data", None)
-                        if inline is None:
-                            continue
-                        raw_data = getattr(inline, "data", None)
-                        if not raw_data:
-                            continue
-                        if isinstance(raw_data, str):
-                            img_bytes = base64.b64decode(raw_data)
-                        else:
-                            img_bytes = bytes(raw_data)
-                        if not img_bytes:
-                            continue
-
-                        mime = str(getattr(inline, "mime_type", "") or "image/png").lower()
-                        ext = ".jpg" if ("jpeg" in mime or "jpg" in mime) else (".webp" if "webp" in mime else ".png")
-                        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-                        filepath = os.path.abspath(os.path.join(out_dir, f"udo_image_{ts}{ext}"))
-                        with open(filepath, "wb") as f:
-                            f.write(img_bytes)
-                        print(f"   ✅ Image generated ({len(img_bytes)} bytes) via {img_model}: {filepath}")
-                        return filepath, None
-
-                    last_err = f"{img_model} returned no image bytes."
+                    img_client = genai.Client(api_key=api_key)
                 except Exception as e:
-                    e_str = str(e)
-                    last_err = e_str[:220]
-                    low = e_str.lower()
-                    print(f"   ⚠️ Image model {img_model} failed on Key #{k_idx + 1}: {last_err}")
-                    if any(tok in low for tok in ("api_key_invalid", "api key not valid", "401", "unauthenticated")):
-                        break  # Try next API key immediately
+                    last_err = str(e)[:180]
                     continue
 
-        return None, last_err
+                for img_model in self.image_models:
+                    try:
+                        print(f"   🎨 Generating image via {img_model} (Key #{k_idx + 1}): {clean_prompt[:80]}...")
+                        response = img_client.models.generate_content(
+                            model=img_model,
+                            contents=clean_prompt,
+                            config=types.GenerateContentConfig(response_modalities=["TEXT", "IMAGE"]),
+                        )
+                        parts = []
+                        if getattr(response, "parts", None):
+                            parts = list(response.parts)
+                        elif getattr(response, "candidates", None):
+                            for cand in response.candidates:
+                                content = getattr(cand, "content", None)
+                                if content and getattr(content, "parts", None):
+                                    parts.extend(content.parts)
+
+                        for part in parts:
+                            inline = getattr(part, "inline_data", None)
+                            if inline is None:
+                                continue
+                            raw_data = getattr(inline, "data", None)
+                            if not raw_data:
+                                continue
+                            img_bytes = base64.b64decode(raw_data) if isinstance(raw_data, str) else bytes(raw_data)
+                            if not img_bytes:
+                                continue
+                            filepath = self._save_image_as_png(img_bytes, out_dir, prefix="udo_image")
+                            print(f"   ✅ Image generated ({len(img_bytes)} bytes) via {img_model}: {filepath}")
+                            return filepath, None
+
+                        last_err = f"{img_model} returned no image bytes."
+                    except Exception as e:
+                        e_str = str(e)
+                        last_err = e_str[:220]
+                        low = e_str.lower()
+                        print(f"   ⚠️ Image model {img_model} failed on Key #{k_idx + 1}: {last_err}")
+                        # Fast-skip rest of image models on this key if key is invalid or free-tier (billing required)
+                        if any(
+                            tok in low
+                            for tok in (
+                                "api_key_invalid", "api key not valid", "401", "unauthenticated",
+                                "billing", "limit: 0", "free_tier",
+                            )
+                        ):
+                            break
+                        continue
+
+        # --- TIER 2: OPTIONAL HUGGING FACE FLUX ---
+        hf_path, hf_err = self._generate_image_hf(clean_prompt, out_dir)
+        if hf_path:
+            return hf_path, None
+
+        # --- TIER 3: FREE KEYLESS AI HORDE ---
+        horde_path, horde_err = self._generate_image_aihorde(clean_prompt, out_dir)
+        if horde_path:
+            return horde_path, None
+
+        return None, (horde_err or last_err)
 
     def _safe_generate(self, prompt_text, image_data=None, document_path=None, audio_path=None):
         """
