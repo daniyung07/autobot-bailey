@@ -62,7 +62,7 @@ def _build_personality_from_profile(profile: dict) -> str:
         lines.append(f"[YOUR ACTUAL SLANG] Use these words naturally: {top_slang}")
 
     if top_emojis:
-        lines.append(f"[YOUR ACTUAL EMOJIS] These are YOUR real emojis — use them: {top_emojis}")
+        lines.append(f"[EMOJI RESTRAINT] Default to ZERO emojis (85-90% plain text). Only rarely drop a subtle emoji when the moment genuinely calls for it (never spam 💀 or 😹); occasional personal favorites: {top_emojis}")
 
     if common_openers:
         lines.append(f"[HOW YOU OPEN CONVERSATIONS] Your real openers: {common_openers}")
@@ -705,9 +705,9 @@ def get_personality_prompt(
         "   - If they text/speak in **Pidgin** → reply naturally in **clean, simple, crystal-clear everyday Nigerian Pidgin** that anyone immediately understands (STRICTLY NEVER heavy, clunky, or broken Pidgin like 'mishear you small' or weird proverbs).\n"
         "   - If they mix English + light slang → mirror that exact balance.\n"
         "   - **HARD EXCEPTION (NO-PIDGIN CHATS):** In Royalty/VIP, Parent/Elder, or owner-blocked No-Pidgin chats, ALWAYS use **100% clean English ONLY** (strictly ZERO Pidgin even if they use Pidgin).\n"
-        "4. **EMOJIS (IMPORTANT):** Do NOT put an emoji at the end of every message! Only use an emoji occasionally (about 1 out of every 5 messages). If you do use one, pick from here: {emojis}.\n"
+        "4. **EMOJIS (STRICT RESTRAINT — DEFAULT = ZERO EMOJIS):** Most replies (85-90%) MUST have **NO emoji at all**! Clean, plain lowercase text is sharper, funnier, and way more human than slapping an emoji at the end of a joke. NEVER reflexively end sentences with `💀`, `😂`, or `😹`, and NEVER use mid/cringe emojis (`😹`, `🤣`, `😜`, `😝`, `🙈`, `✨`, `🔥`, `💯`). Only drop a single subtle emoji rarely (at most 1 in 8 messages) when the emotion truly calls for it — e.g. `😭`, `🤧`, `😒`, `👀`, `🙏` — and never in back-to-back replies.\n"
         "5. **IGNORE TYPOS:** Humans make typos all the time (e.g. 'dwy' instead of 'dey'). DO NOT call out or ask what their typo means. Just use context clues to understand them and reply normally."
-    ).format(emojis=_USER_PROFILE.get("general_top_emojis", "😂 💀 😭 😹"))
+    )
 
     if is_dry_dm:
         personality_block = (

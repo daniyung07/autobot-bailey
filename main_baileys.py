@@ -234,11 +234,34 @@ class UdoBaileysProcessor:
         self._last_owner_reply_at = {}       # lookup key -> epoch seconds
         self._manual_takeover_until = {}     # lookup key -> epoch seconds
         self._recent_group_msgs = {}         # group jid -> list of recent {id, sender, text, raw_text, ts}
+        self._logged_activity_ids = deque(maxlen=400)
+        self._logged_activity_set = set()
         self.dm_burst_window = float(getattr(Config, "BAILEYS_DM_BURST_WAIT", 2.2))
         self.group_burst_window = float(getattr(Config, "BAILEYS_GROUP_BURST_WAIT", 1.2))
         self.owner_takeover_sec = float(getattr(Config, "OWNER_TAKEOVER_COOLDOWN_SEC", 35))
         self.max_typing_wait = 8.0
         self.bot.set_owner_abort_hook(self.owner_replied_since)
+
+    def _record_inbound_activity_once(self, msg_id: str, contact: str, sender_name: str, is_group: bool, text: str, media_seconds: int = 0):
+        txt = str(text or "").strip()
+        if not txt:
+            return
+        mid = str(msg_id or "").strip()
+        if mid:
+            with self._lock:
+                if mid in self._logged_activity_set:
+                    return
+                if len(self._logged_activity_ids) >= 400:
+                    oldest = self._logged_activity_ids.popleft()
+                    self._logged_activity_set.discard(oldest)
+                self._logged_activity_ids.append(mid)
+                self._logged_activity_set.add(mid)
+        display_txt = txt
+        secs = int(media_seconds or 0)
+        if secs > 0 and txt == "[Voice Note]":
+            display_txt = f"[Voice Note ({secs}s)]"
+        label = f"{contact} / {sender_name}" if is_group else contact
+        record_activity("in", label, display_txt)
 
     def _record_recent_group_msg(self, group_jid: str, msg_id: str, sender: str, text: str, raw_text: str = "", ts: float = 0.0):
         gid = str(group_jid or "").strip()
@@ -519,6 +542,27 @@ class UdoBaileysProcessor:
         is_group = bool(ev.get("is_group"))
         raw_text = str(ev.get("text") or "").strip()
 
+        # Surface incoming messages in Live Activity Feed immediately (never blocked behind Gemini/lock!)
+        if raw_text:
+            if is_group:
+                feed_contact = str(ev.get("contact") or chat_jid).strip()
+                feed_sender = _resolve_friendly_identity(
+                    self.brain, ev.get("sender") or ev.get("push_name") or "", ev.get("sender_phone") or ""
+                )
+            else:
+                feed_contact = _resolve_friendly_identity(
+                    self.brain, ev.get("contact") or ev.get("push_name") or "", ev.get("sender_phone") or ""
+                )
+                feed_sender = feed_contact
+            self._record_inbound_activity_once(
+                ev.get("msg_id") or "",
+                feed_contact,
+                feed_sender,
+                is_group,
+                raw_text,
+                media_seconds=int(ev.get("media_seconds") or 0),
+            )
+
         if is_group:
             db.record_group_activity(
                 resolved_chat_jid or chat_jid,
@@ -558,7 +602,14 @@ class UdoBaileysProcessor:
                         )
                     except Exception:
                         pass
-                    record_activity("in", f"{contact}" + (f" / {sender_name}" if is_group else ""), raw_text)
+                    self._record_inbound_activity_once(
+                        ev.get("msg_id") or "",
+                        contact,
+                        sender_name,
+                        is_group,
+                        raw_text,
+                        media_seconds=int(ev.get("media_seconds") or 0),
+                    )
                 print(f"   ✋ [Manual Cooldown] Stepping back in '{contact}' ({int(rem_takeover)}s left).")
                 return
             ev["_bypass_cooldown"] = True
@@ -716,7 +767,14 @@ class UdoBaileysProcessor:
                 "quote": quote_text,
                 "timestamp": ts_str,
             })
-            record_activity("in", f"{contact}" + (f" / {sender_name}" if is_group else ""), text)
+            self._record_inbound_activity_once(
+                msg_id,
+                contact,
+                sender_name,
+                is_group,
+                text,
+                media_seconds=int(ev.get("media_seconds") or 0),
+            )
 
         if not msgs_to_process:
             return

@@ -124,6 +124,44 @@ def _decide_group_media_curiosity(
     return False, "CURIOUS", f"curious_pass_{chance:.2f}"
 
 
+_OBVIOUS_GROUP_NOISE_PHRASES = {
+    "ok", "okay", "k", "kk", "lol", "lmao", "lmfao", "haha", "hahaha", "hehe", "dwl",
+    "omo", "chai", "eh", "ehn", "hmm", "hm", "uhm", "yeah", "yea", "yes", "yep",
+    "nah", "no", "nope", "true", "fr", "real", "same", "nice", "cool", "seen",
+    "alright", "aight", "bet", "abeg", "nawa", "na wa", "wow", "damn", "mad",
+    "wild", "crazy", "rip", "f", "w", "l", "bro", "guy", "man", "omo o", "na so",
+    "for real", "exact", "exactly", "sure", "word", "facts", "mood", "same here",
+}
+
+
+def _is_obvious_group_noise(message: str) -> bool:
+    """
+    Zero-cost fast filter for non-mentioned group messages that are purely emojis,
+    punctuation, or 1-2 word filler/laughter ('Omo', '😭😭', 'lol', 'ok').
+    Saves Gemini API quota and eliminates multi-second stalls on busy group noise.
+    """
+    txt = str(message or "").strip()
+    if not txt:
+        return True
+    low = txt.lower()
+    if "[sticker]" in low:
+        return True
+    if "?" in txt:
+        return False
+    alnum = re.sub(r"[^a-z0-9\s]", " ", low)
+    alnum = re.sub(r"\s+", " ", alnum).strip()
+    if not alnum:
+        return True
+    # Collapse stretched filler letters (e.g. 'omoooo' -> 'omo', 'lmaooo' -> 'lmao', 'hmmmm' -> 'hm')
+    collapsed = " ".join(re.sub(r"(.)\1{2,}", r"\1", w) for w in alnum.split())
+    if alnum in _OBVIOUS_GROUP_NOISE_PHRASES or collapsed in _OBVIOUS_GROUP_NOISE_PHRASES:
+        return True
+    # Pure repeated laughter like 'hahahahaha' or 'ahahah'
+    if re.fullmatch(r"(?:ha|he|ja|ah|lo)+h?", collapsed.replace(" ", "")):
+        return True
+    return False
+
+
 def get_ai_intent(brain, group_name, message, sender, quote_text=None):
     """
     Uses the Brain (LLM) to classify the message context purely by meaning.
@@ -559,7 +597,8 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
             if dl.get("ok") and dl.get("file_path"):
                 active_doc_path = dl["file_path"]
     else:
-        if "[sticker]" in msg_lower:
+        if _is_obvious_group_noise(message):
+            print(f"   ⏭️ [Fast Noise Skip] '{group_name}': '{message[:25]}' (0 API calls)")
             return None
         print(f"   🧠 Analyzing Intent for '{group_name}' (score={effective_score:.2f}, warm={warm_recent}, level={engagement_level}): '{message[:30]}...'")
         intent = get_ai_intent(brain, group_name, message, sender, quote_text)

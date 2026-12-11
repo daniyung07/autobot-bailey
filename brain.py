@@ -53,6 +53,9 @@ class AIBrain:
 
         self.using_paid_key = True
         self.backup_key_index = 0
+        self._pair_cooldown_until = {}   # (key_idx, model_idx) -> epoch seconds
+        self._model_overload_until = {}  # model_idx -> epoch seconds (short global 503 cooldown)
+        self._emoji_reply_gap = {}       # chat_name -> consecutive emoji-free replies
         self.image_analysis_cache = {}
         self.last_image_cache = {}
         self.last_link_cache = {}
@@ -563,6 +566,89 @@ class AIBrain:
         wants_image_rescan = bool((not is_fresh_image) and refers_to_recent_img)
         return wants_full_detail, wants_image_rescan
 
+    _EMOJI_CLUSTER_RE = re.compile(
+        r"(?:[\U0001F300-\U0001FAFF\u2600-\u27BF]"
+        r"(?:\ufe0f|[\U0001F3FB-\U0001F3FF])?"
+        r"(?:\u200d[\U0001F300-\U0001FAFF\u2600-\u27BF](?:\ufe0f|[\U0001F3FB-\U0001F3FF])?)*)"
+    )
+    _BANNED_MID_EMOJIS = frozenset({
+        "💀", "☠", "😹", "🤣", "😜", "😝", "🤪", "🙈", "🙉", "🙊",
+        "✨", "🔥", "💯", "😎", "😁", "😄", "😃", "😀", "😆", "😅",
+        "😉", "🥳", "🤩", "🙌", "👏", "🤗", "🤭", "🫢", "🤠", "🤡",
+        "🤖", "🫡", "🫶",
+    })
+    _EMOJI_MIN_CLEAN_GAP = 5
+
+    def _curate_reply_emojis(self, chat_name: str, reply_text: str, full_detail_mode: bool = False) -> str:
+        """
+        Enforces restrained, natural emoji usage:
+        - Never touches full-detail responses or system command tags.
+        - Always strips overused/mid/cringe emojis (💀, 😹, 🤣, 🔥, 💯, ✨, etc.) from text replies.
+        - Enforces a minimum clean-text gap (default 5 emoji-free replies per chat) before allowing
+          at most 1 subtle emoji through, preventing reflex emoji endings on every message.
+        """
+        txt = str(reply_text or "").strip()
+        if not txt or full_detail_mode:
+            return txt
+        if re.search(
+            r"\[(?:CREATE_PDF|GENERATE_IMAGE|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
+            txt,
+            re.IGNORECASE,
+        ):
+            return txt
+
+        gap_map = getattr(self, "_emoji_reply_gap", None)
+        if gap_map is None:
+            gap_map = {}
+            self._emoji_reply_gap = gap_map
+
+        chat_key = str(chat_name or "default").strip().lower()
+        clean_gap = int(gap_map.get(chat_key, 0))
+
+        matches = list(self._EMOJI_CLUSTER_RE.finditer(txt))
+        if not matches:
+            gap_map[chat_key] = clean_gap + 1
+            return txt
+
+        # Preserve pure-emoji reactions so we never wipe a reply down to empty string
+        non_emoji_text = self._EMOJI_CLUSTER_RE.sub("", txt).strip()
+        if not non_emoji_text:
+            gap_map[chat_key] = 0
+            for m in matches:
+                base = m.group(0).replace("\ufe0f", "")
+                if base not in self._BANNED_MID_EMOJIS:
+                    return m.group(0)
+            return "😭"
+
+        allow_one_subtle = clean_gap >= self._EMOJI_MIN_CLEAN_GAP
+        kept_emoji = False
+
+        def _replace_emoji(match):
+            nonlocal kept_emoji
+            tok = match.group(0)
+            base = tok.replace("\ufe0f", "")
+            if base in self._BANNED_MID_EMOJIS:
+                return ""
+            if allow_one_subtle and not kept_emoji:
+                kept_emoji = True
+                return tok
+            return ""
+
+        curated = self._EMOJI_CLUSTER_RE.sub(_replace_emoji, txt)
+        cleaned_lines = []
+        for line in curated.splitlines():
+            line = re.sub(r"[ \t]{2,}", " ", line)
+            line = re.sub(r"\s+([?!,;:])", r"\1", line)
+            line = line.strip()
+            if line:
+                cleaned_lines.append(line)
+        result = "\n".join(cleaned_lines).strip()
+        if not result:
+            return txt
+
+        gap_map[chat_key] = 0 if kept_emoji else (clean_gap + 1)
+        return result
+
     def configure_initial_key(self):
         """Initializes the genai.Client with the first key in the combined pool."""
         with self._key_lock:
@@ -628,6 +714,8 @@ class AIBrain:
                 self.backup_key_index = target_idx
                 self._active_key_value = new_key
                 self.last_error = ""
+                self._pair_cooldown_until.clear()
+                self._model_overload_until.clear()
                 if was_offline or preferred_index is not None:
                     self.current_model_idx = 0
                     self.model_name = self.available_models[0]
@@ -685,6 +773,123 @@ class AIBrain:
         except Exception:
             pass
 
+    def _switch_to_slot_locked(self, target_key_idx: int, target_model_idx: int) -> bool:
+        """Switches active client/model to (target_key_idx, target_model_idx) while holding _key_lock. Returns rotated_key."""
+        rotated_key = False
+        if Config.ALL_KEYS:
+            target_key_idx = int(target_key_idx) % len(Config.ALL_KEYS)
+            if target_key_idx != self.backup_key_index or self.client is None:
+                self.backup_key_index = target_key_idx
+                new_key = Config.ALL_KEYS[self.backup_key_index]
+                if genai is not None:
+                    try:
+                        self.client = genai.Client(api_key=new_key)
+                        self._active_key_value = new_key
+                        rotated_key = True
+                        print(f"   🔄 Rotated to Key #{self.backup_key_index + 1} of {len(Config.ALL_KEYS)}.")
+                    except Exception as e:
+                        print(f"   ❌ Key Rotation Failed: {e}")
+        target_model_idx = int(target_model_idx) % len(self.available_models)
+        self.current_model_idx = target_model_idx
+        self.model_name = self.available_models[self.current_model_idx]
+        if rotated_key:
+            print(f"   🔄 Using model {self.model_name} on Key #{self.backup_key_index + 1}.")
+        else:
+            print(f"   🔄 Switching model on Key #{self.backup_key_index + 1}: Now using {self.model_name}")
+        self._save_model_to_memory()
+        return rotated_key
+
+    def _slot_cooldown_remaining(self, key_idx: int, model_idx: int, now: float = None) -> float:
+        t = time.time() if now is None else now
+        pair_cd = max(0.0, float(self._pair_cooldown_until.get((key_idx, model_idx), 0.0)) - t)
+        model_cd = max(0.0, float(self._model_overload_until.get(model_idx, 0.0)) - t)
+        return max(pair_cd, model_cd)
+
+    def _mark_quota_or_overload(self, key_idx: int, model_idx: int, err_msg: str = ""):
+        """Records smart cooldown for daily 429s, RPM 429s, and transient 503 spikes so we skip doomed slots immediately."""
+        now = time.time()
+        low = str(err_msg or "").lower()
+        retry_sec = 0
+        m_retry = re.search(r"retrydelay['\"]?\s*[:=]\s*['\"]?(\d+)s", low)
+        if m_retry:
+            try:
+                retry_sec = int(m_retry.group(1))
+            except Exception:
+                retry_sec = 0
+
+        with self._key_lock:
+            if "429" in low or "resource_exhausted" in low or "quota" in low or "rate limit" in low:
+                if "perday" in low or "per_day" in low or "daily" in low or retry_sec > 300:
+                    cd = min(max(retry_sec or 1800, 1800), 21600)
+                else:
+                    cd = max(retry_sec or 45, 30)
+                self._pair_cooldown_until[(key_idx, model_idx)] = now + cd
+            elif "503" in low or "unavailable" in low or "overloaded" in low:
+                # 503 spikes are global per model; brief 20s cooldown avoids hitting the same overloaded model across 4 keys
+                self._model_overload_until[model_idx] = now + 20.0
+                self._pair_cooldown_until[(key_idx, model_idx)] = now + 20.0
+            elif "403" in low or "permission_denied" in low or "404" in low or "not found" in low:
+                self._pair_cooldown_until[(key_idx, model_idx)] = now + 3600.0
+
+    def _select_next_available_slot(self, excluded_pairs=None, invalid_keys=None, include_current=False):
+        """
+        Finds the next healthy (key_idx, model_idx) in step-down order (models on current key first, then next keys),
+        automatically skipping daily-429 and currently-503 cooled-down slots.
+        Returns (found: bool, rotated_key: bool).
+        """
+        excl = excluded_pairs or set()
+        bad_keys = invalid_keys or set()
+        now = time.time()
+
+        with self._key_lock:
+            n_keys = max(1, len(Config.ALL_KEYS))
+            n_models = len(self.available_models)
+            cur_k = self.backup_key_index % n_keys
+            cur_m = self.current_model_idx % n_models
+
+            ordered = []
+            if include_current:
+                ordered.append((cur_k, cur_m))
+            for m in range(cur_m + 1, n_models):
+                ordered.append((cur_k, m))
+            for k_off in range(1, n_keys):
+                k = (cur_k + k_off) % n_keys
+                for m in range(0, n_models):
+                    ordered.append((k, m))
+            for m in range(0, cur_m):
+                ordered.append((cur_k, m))
+
+            # Pass 1: pick first completely healthy slot (cooldown == 0)
+            for k, m in ordered:
+                if k in bad_keys or (k, m) in excl:
+                    continue
+                if self._slot_cooldown_remaining(k, m, now=now) <= 0.0:
+                    if k == cur_k and m == cur_m:
+                        return True, False
+                    return True, self._switch_to_slot_locked(k, m)
+
+            # Pass 2: if all remaining slots are on a short transient cooldown (<120s, e.g. 503 spike),
+            # pick the one with the shortest cooldown (never retry daily-exhausted >=300s 429 pairs!)
+            best_cand = None
+            best_rem = float("inf")
+            for k, m in ordered:
+                if k in bad_keys or (k, m) in excl:
+                    continue
+                pair_rem = max(0.0, float(self._pair_cooldown_until.get((k, m), 0.0)) - now)
+                if pair_rem >= 300.0:
+                    continue
+                rem = self._slot_cooldown_remaining(k, m, now=now)
+                if rem < best_rem:
+                    best_rem = rem
+                    best_cand = (k, m)
+            if best_cand is not None:
+                k, m = best_cand
+                if k == cur_k and m == cur_m:
+                    return True, False
+                return True, self._switch_to_slot_locked(k, m)
+
+            return False, False
+
     def rotate_key(self):
         """Rotates to the next key in the combined pool."""
         with self._key_lock:
@@ -705,15 +910,32 @@ class AIBrain:
             except Exception as e:
                 print(f"   ❌ Key Rotation Failed: {e}")
 
-    def handle_quota_or_capacity_error(self, err_msg=""):
+    def handle_quota_or_capacity_error(self, err_msg="", excluded_pairs=None, invalid_keys=None):
         """
-        Step-down rotation strategy:
-        1. Switch to the next model in self.available_models on the CURRENT key.
-        2. Only after the last model in the failover chain has reached quota on the current key,
-           rotate to the next API key and reset back to the primary model (self.available_models[0]).
+        Smart step-down rotation strategy with cooldown awareness:
+        1. Records cooldown for daily 429 / RPM 429 / 503 spikes on the failed (key, model).
+        2. Steps down to the next healthy model on the CURRENT key first, then rotates to the next key,
+           skipping slots already known to be daily-exhausted or overloaded.
 
         Returns True if the API key rotated, False if only the model switched on the same key.
         """
+        with self._key_lock:
+            failed_k = self.backup_key_index
+            failed_m = self.current_model_idx
+        if err_msg:
+            self._mark_quota_or_overload(failed_k, failed_m, err_msg)
+
+        excl = set(excluded_pairs or ())
+        excl.add((failed_k, failed_m))
+        found, rotated_key = self._select_next_available_slot(
+            excluded_pairs=excl,
+            invalid_keys=invalid_keys,
+            include_current=False,
+        )
+        if found:
+            return rotated_key
+
+        # Fallback: standard step-down rotation
         with self._key_lock:
             if self.current_model_idx + 1 < len(self.available_models):
                 self.current_model_idx += 1
@@ -1106,6 +1328,16 @@ class AIBrain:
         invalid_keys = set()
         network_retries = 0
 
+        # Immediately skip past any currently daily-429'd or 503-overloaded slot before sending HTTP request
+        found_slot, _ = self._select_next_available_slot(
+            excluded_pairs=exhausted_pairs,
+            invalid_keys=invalid_keys,
+            include_current=True,
+        )
+        if not found_slot:
+            print("   ❌ All models across all configured API keys are currently on daily quota cooldown.")
+            return None
+
         for _ in range(max_attempts):
             try:
                 with self._key_lock:
@@ -1117,6 +1349,10 @@ class AIBrain:
                     return None
                 if key_idx in invalid_keys or (key_idx, model_idx) in exhausted_pairs:
                     print("   ❌ All models across all configured API keys are currently exhausted.")
+                    return None
+                pair_cd = max(0.0, float(self._pair_cooldown_until.get((key_idx, model_idx), 0.0)) - time.time())
+                if pair_cd >= 300.0:
+                    print("   ❌ All remaining models across all API keys are on daily quota cooldown.")
                     return None
 
                 contents = [active_prompt]
@@ -1189,7 +1425,9 @@ class AIBrain:
                         continue
                     print(f"   ⚠️ Audio model mismatch on {model_name} ({str(e)[:120]}). Stepping to next model...")
                     exhausted_pairs.add((key_idx, model_idx))
-                    rotated_key = self.handle_quota_or_capacity_error(e_str)
+                    rotated_key = self.handle_quota_or_capacity_error(
+                        e_str, excluded_pairs=exhausted_pairs, invalid_keys=invalid_keys
+                    )
                     if rotated_key:
                         uploaded_doc = None
                         uploaded_audio = None
@@ -1220,11 +1458,13 @@ class AIBrain:
                     uploaded_audio = None
                     if len(invalid_keys) >= max(1, len(Config.ALL_KEYS)):
                         return None
-                    with self._key_lock:
-                        self.rotate_key()
-                        self.current_model_idx = 0
-                        self.model_name = self.available_models[0]
-                        self._save_model_to_memory()
+                    found_next, _ = self._select_next_available_slot(
+                        excluded_pairs=exhausted_pairs,
+                        invalid_keys=invalid_keys,
+                        include_current=False,
+                    )
+                    if not found_next:
+                        return None
                     continue
 
                 # Quota, rate limit, capacity spike, or model unavailable
@@ -1234,18 +1474,22 @@ class AIBrain:
                         "503" in e_str or "unavailable" in e_str or "overloaded" in e_str):
                     print(f"   ⚠️ Quota/Capacity Notice ({e}). Initiating Step-Down Model Rotation...")
                     exhausted_pairs.add((key_idx, model_idx))
-                    rotated_key = self.handle_quota_or_capacity_error(e_str)
+                    rotated_key = self.handle_quota_or_capacity_error(
+                        e_str, excluded_pairs=exhausted_pairs, invalid_keys=invalid_keys
+                    )
                     if rotated_key or "403" in e_str or "permission_denied" in e_str:
                         uploaded_doc = None
                         uploaded_audio = None
-                    time.sleep(1.0 if rotated_key else 0.5)
+                    time.sleep(0.35 if rotated_key else 0.15)
                     continue
 
                 if ("404" in e_str or "not found" in e_str or "not supported" in e_str or
                         "deprecated" in e_str or "no longer available" in e_str):
                     print(f"   ⚠️ Model Unavailable ({e}). Switching to next available model...")
                     exhausted_pairs.add((key_idx, model_idx))
-                    rotated_key = self.handle_quota_or_capacity_error(e_str)
+                    rotated_key = self.handle_quota_or_capacity_error(
+                        e_str, excluded_pairs=exhausted_pairs, invalid_keys=invalid_keys
+                    )
                     if rotated_key:
                         uploaded_doc = None
                         uploaded_audio = None
@@ -2685,13 +2929,16 @@ class AIBrain:
             if not reply_text:
                 return "[IGNORE]"
 
+            # --- EMOJI RESTRAINT & CURATION (zero-emoji default, strip mid/spam emojis) ---
+            reply_text = self._curate_reply_emojis(chat_name, reply_text, full_detail_mode=wants_full_detail)
+
             # --- STRICT NO-FULL-STOP ENFORCEMENT ---
             if not wants_full_detail:
                 while reply_text.endswith('.'):
                     reply_text = reply_text[:-1].strip()
 
             # --- ASYNC BACKGROUND MEMORY COMPRESSION (AFTER REPLY) ---
-            if random.random() < 0.1:
+            if random.random() < 0.03:
                 import threading
                 threading.Thread(target=self.compress_chat_history, args=(chat_name,), daemon=True).start()
 
