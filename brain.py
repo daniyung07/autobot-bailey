@@ -2937,8 +2937,8 @@ class AIBrain:
                 while reply_text.endswith('.'):
                     reply_text = reply_text[:-1].strip()
 
-            # --- ASYNC BACKGROUND MEMORY COMPRESSION (AFTER REPLY) ---
-            if random.random() < 0.03:
+            # --- ASYNC BACKGROUND MEMORY COMPRESSION (AFTER REPLY — DMs ONLY TO SAVE QUOTA) ---
+            if (not is_group) and random.random() < 0.03:
                 import threading
                 threading.Thread(target=self.compress_chat_history, args=(chat_name,), daemon=True).start()
 
