@@ -783,6 +783,10 @@ class UdoBaileysProcessor:
                     first_msg["document_path"] = m["document_path"]
                 if m.get("audio_path"):
                     first_msg["audio_path"] = m["audio_path"]
+                if int(m.get("media_seconds") or 0) > 0:
+                    first_msg["media_seconds"] = int(m["media_seconds"])
+                if m.get("media_type"):
+                    first_msg["media_type"] = m["media_type"]
                 if m.get("id"):
                     first_msg["id"] = m["id"]
                     first_msg["element"] = m["id"]
@@ -1015,6 +1019,7 @@ class UdoBaileysProcessor:
                     quote_id=m["id"],
                     quote_text=m.get("quote"),
                     should_quote=should_quote,
+                    media_seconds=int(m.get("media_seconds") or 0),
                 )
                 if reply == "[FINANCIAL_MANUAL_HOLD]":
                     record_activity("sys", contact, "💰 Held financial/account message unread for manual reply")

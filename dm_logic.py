@@ -392,7 +392,7 @@ def _passes_dm_security(bot, sender, message):
 
 
 def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=None, document_path=None, audio_path=None,
-              quote_id=None, quote_text=None, should_quote=False):
+              quote_id=None, quote_text=None, should_quote=False, media_seconds=0):
     print(f"   👤 Processing DM Logic for: {contact}")
 
     # --- CONTACT LIST AUTO-INGESTION & LEARNING ---
@@ -561,13 +561,28 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
     # --- 2. SPECIAL MEDIA HANDLING ---
     if "[Voice Note]" in message or audio_path:
         audio_enabled = bool(getattr(Config, "ENABLE_AUDIO_ANALYSIS_DM", True))
-        has_valid_audio = bool(audio_path and os.path.exists(audio_path) and os.path.getsize(audio_path) > 0)
+        max_vn_sec = int(getattr(Config, "MAX_VOICE_NOTE_SECONDS", 60) or 60)
+        vn_secs = int(media_seconds or 0)
+        vn_too_long = vn_secs > max_vn_sec
+        has_valid_audio = (not vn_too_long) and bool(audio_path and os.path.exists(audio_path) and os.path.getsize(audio_path) > 0)
         if audio_enabled and has_valid_audio:
             size_kb = os.path.getsize(audio_path) / 1024.0
             print(f"   🎤 [DM Audio] Voice note ready for AI analysis: {os.path.basename(audio_path)} ({size_kb:.1f} KB)")
             if not message or not message.strip():
                 message = "[Voice Note]"
         else:
+            if vn_too_long:
+                dur_fmt = f"{vn_secs // 60}:{vn_secs % 60:02d}"
+                print(f"   🎤 [DM Audio] Voice note is {dur_fmt} (> {max_vn_sec}s limit) — skipped download.")
+                reply = random.choice([
+                    "cant listen to a long vn rn, ill check it later",
+                    "busy rn, ill listen to this later",
+                    "ill listen in a bit, cant play this rn",
+                ])
+                bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
+                AdminNotifier.queue_notification(
+                    f"🎤 *Long Voice Note ({dur_fmt})* from *{sender}*\nChat: {contact}\nSkipped auto-download (> 1 min limit).\n\n👆 Listen and reply on your phone.")
+                return f"VOICENOTE::{sender}"
             reason = "Disabled in Config" if not audio_enabled else "Audio file unavailable/download failed"
             print(f"   🎤 Voice Note fallback ({reason}). Skipping Brain.")
             reply = random.choice([

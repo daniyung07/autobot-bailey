@@ -50,12 +50,13 @@ def _decide_group_media_curiosity(
     Returns (want_download: bool, priority: str ['MUST'|'CURIOUS'|'SKIP'], reason: str).
     Zero downloads happen when Udo decides SKIP!
     """
+    max_vn_sec = int(getattr(Config, "MAX_VOICE_NOTE_SECONDS", 60) or 60)
+    # Never download voice notes longer than 1 minute (60s)
+    if media_type == "audio" and int(media_seconds or 0) > max_vn_sec:
+        return False, "SKIP", f"audio_too_long_{int(media_seconds)}s"
+
     if is_mentioned:
         return True, "MUST", "direct_mention"
-
-    # Skip giant forwarded audio (> 5 min) unless directly tagged
-    if media_type == "audio" and int(media_seconds or 0) > 300:
-        return False, "SKIP", f"audio_too_long_{int(media_seconds)}s"
 
     recent_history = ""
     try:

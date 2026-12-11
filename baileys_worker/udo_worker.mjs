@@ -208,6 +208,7 @@ function sanitizeFilename(name, fallback = "file") {
 // --- BOUNDED CACHES + PERSISTENT JID DIRECTORY ---
 const MAX_RAW_MSGS = 3000;
 const MAX_DOWNLOADED_MEDIA = 500;
+const MAX_AUDIO_SECONDS = Math.max(1, Number(process.env.MAX_VOICE_NOTE_SECONDS || "60"));
 const rawMessageById = new Map();       // msgId -> full WAMessage
 const downloadedMediaById = new Map();  // msgId -> { file_path, media_type, bytes, mime }
 const lastMessageByChat = new Map();    // chatJid -> latest incoming WAMessage
@@ -257,6 +258,15 @@ async function downloadMessageMediaToDisk(sock, msg, expectedType = "") {
   let explicitName = "";
 
   if (content.audioMessage) {
+    const audioSecs = Number(content.audioMessage.seconds || 0);
+    if (audioSecs > MAX_AUDIO_SECONDS) {
+      return {
+        ok: false,
+        error: "audio_too_long",
+        seconds: audioSecs,
+        max_seconds: MAX_AUDIO_SECONDS,
+      };
+    }
     detectedType = "audio";
     mime = String(content.audioMessage.mimetype || "audio/ogg");
     maxBytes = 15 * 1024 * 1024;
@@ -2214,15 +2224,19 @@ async function startSocket() {
             mediaSeconds = Number(content.audioMessage.seconds || 0);
             mediaBytes = Number(content.audioMessage.fileLength?.low ?? content.audioMessage.fileLength ?? 0);
             if (!isGroup) {
-              try {
-                const dl = await downloadMessageMediaToDisk(sock, msg, "audio");
-                if (dl.ok && dl.file_path) {
-                  audioPath = dl.file_path;
-                  mediaBytes = dl.bytes || mediaBytes;
-                  log("Downloaded DM audio (%s KB, mime=%s): %s", (dl.bytes / 1024).toFixed(1), dl.mime || "audio/ogg", path.basename(audioPath));
+              if (mediaSeconds > MAX_AUDIO_SECONDS) {
+                log("Skipping DM audio download (%ds > %ds limit).", mediaSeconds, MAX_AUDIO_SECONDS);
+              } else {
+                try {
+                  const dl = await downloadMessageMediaToDisk(sock, msg, "audio");
+                  if (dl.ok && dl.file_path) {
+                    audioPath = dl.file_path;
+                    mediaBytes = dl.bytes || mediaBytes;
+                    log("Downloaded DM audio (%s KB, mime=%s): %s", (dl.bytes / 1024).toFixed(1), dl.mime || "audio/ogg", path.basename(audioPath));
+                  }
+                } catch (err) {
+                  logWarn("Audio download skipped: %s", err?.message || err);
                 }
-              } catch (err) {
-                logWarn("Audio download skipped: %s", err?.message || err);
               }
             }
             text = text || "[Voice Note]";
