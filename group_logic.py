@@ -35,14 +35,14 @@ def _safe_brain_call(brain, prompt: str, temperature=None, use_search=True):
         return brain._safe_generate(prompt)
 
 
-# --- PER-GROUP ORGANIC PACER (Zero API cost; direct mentions/replies to Udo ALWAYS bypass!) ---
+# --- PER-GROUP ORGANIC PACER (Zero API cost; explicit @tags/name mentions ALWAYS bypass!) ---
 _GROUP_PACER_LOCK = threading.Lock()
-_GROUP_PACER_STATE = {}  # clean_group_key -> {last_reply_at, last_ai_call_at, last_media_dl_at, msgs_since_reply, reply_times}
+_GROUP_PACER_STATE = {}  # clean_group_key -> {last_reply_at, last_any_reply_at, consecutive_turns, last_ai_call_at, last_media_dl_at, msgs_since_reply, reply_times}
 
 _GROUP_PACER_LIMITS = {
-    "chill":    {"cooldown_sec": 180.0, "min_msgs": 2, "max_per_hour": 6,  "ai_gap_sec": 25.0},
-    "balanced": {"cooldown_sec": 75.0,  "min_msgs": 1, "max_per_hour": 12, "ai_gap_sec": 12.0},
-    "active":   {"cooldown_sec": 35.0,  "min_msgs": 0, "max_per_hour": 20, "ai_gap_sec": 6.0},
+    "chill":    {"cooldown_sec": 360.0, "min_msgs": 5, "max_per_hour": 3,  "ai_gap_sec": 45.0},
+    "balanced": {"cooldown_sec": 180.0, "min_msgs": 3, "max_per_hour": 5,  "ai_gap_sec": 25.0},
+    "active":   {"cooldown_sec": 90.0,  "min_msgs": 2, "max_per_hour": 10, "ai_gap_sec": 15.0},
 }
 
 
@@ -52,6 +52,8 @@ def _get_group_pacer_entry(group_name: str) -> dict:
     if entry is None:
         entry = {
             "last_reply_at": 0.0,
+            "last_any_reply_at": 0.0,
+            "consecutive_turns": 0,
             "last_ai_call_at": 0.0,
             "last_media_dl_at": 0.0,
             "msgs_since_reply": 0,
@@ -71,6 +73,20 @@ def _note_group_message_seen(group_name: str):
     with _GROUP_PACER_LOCK:
         entry = _get_group_pacer_entry(group_name)
         entry["msgs_since_reply"] = int(entry.get("msgs_since_reply", 0)) + 1
+        # Once 3+ other messages pass without Udo talking, reset consecutive turn streak
+        if entry["msgs_since_reply"] >= 3:
+            entry["consecutive_turns"] = 0
+
+
+def _get_consecutive_bot_turns(group_name: str, window_sec: float = 240.0, now: float = None) -> int:
+    """Returns how many consecutive replies Udo sent in this group within the recent window."""
+    t = time.time() if now is None else float(now)
+    with _GROUP_PACER_LOCK:
+        entry = _get_group_pacer_entry(group_name)
+        last_any = float(entry.get("last_any_reply_at", 0.0))
+        if last_any <= 0.0 or (t - last_any) > float(window_sec):
+            return 0
+        return int(entry.get("consecutive_turns", 0))
 
 
 def _check_group_organic_budget(group_name: str, level: str = "balanced", now: float = None):
@@ -119,14 +135,30 @@ def _mark_group_media_download(group_name: str, now: float = None):
         entry["last_media_dl_at"] = t
 
 
-def _record_group_organic_reply(group_name: str, now: float = None):
+def _record_group_any_reply(group_name: str, is_organic: bool = False, now: float = None):
+    """
+    Records ANY reply Udo sends in a group (organic, mention, or quote-reply) so:
+    1. Consecutive turn streak updates cleanly (breaks quote-reply ping-pong loops).
+    2. Organic cooldown resets even after Udo answered a mention/quote-reply.
+    """
     t = time.time() if now is None else float(now)
     with _GROUP_PACER_LOCK:
         entry = _get_group_pacer_entry(group_name)
+        prev_any = float(entry.get("last_any_reply_at", 0.0))
+        if prev_any > 0.0 and (t - prev_any) <= 240.0:
+            entry["consecutive_turns"] = int(entry.get("consecutive_turns", 0)) + 1
+        else:
+            entry["consecutive_turns"] = 1
+        entry["last_any_reply_at"] = t
         entry["last_reply_at"] = t
         entry["last_ai_call_at"] = t
         entry["msgs_since_reply"] = 0
-        entry["reply_times"].append(t)
+        if is_organic:
+            entry["reply_times"].append(t)
+
+
+def _record_group_organic_reply(group_name: str, now: float = None):
+    _record_group_any_reply(group_name, is_organic=True, now=now)
 
 
 _SPAM_MEDIA_CAPTION_RE = re.compile(
@@ -373,11 +405,34 @@ def analyze_group_intent_local(group_name, message, sender, quote_text=None):
     return "BANTER"
 
 
+def _is_recent_unseen_media_reaction(recent_history: str, message: str) -> bool:
+    """
+    Detects short reactions right after an unseen [Video Attached] or [View Once Detected] in recent
+    group history so Udo never organically chimes into video reactions he didn't watch (0 API calls).
+    """
+    hist_lines = [ln.strip().lower() for ln in str(recent_history or "").splitlines() if ln.strip()]
+    if not hist_lines:
+        return False
+    tail = hist_lines[-2:]
+    if not any(("[video attached]" in ln or "[view once" in ln) for ln in tail):
+        return False
+
+    low = str(message or "").lower().strip()
+    if _GAMING_CHALLENGE_RE.search(low) or _ACADEMIC_TOPIC_RE.search(low) or _REQUEST_GROUP_RE.search(low):
+        return False
+    words = re.findall(r"[a-zA-Z0-9']+", low)
+    if len(words) <= 9:
+        return True
+    if any(k in low for k in ("this video", "the video", "that video", "this clip", "that clip", "view once", "he would", "she would", "watch this")):
+        return True
+    return False
+
+
 def get_ai_intent(brain, group_name, message, sender, quote_text=None):
     """
-    Uses the SEPARATE Gemini Flash Message Analysis lane (brain.analyze_message_flash)
-    with its own Flash model + API key rotation to accurately distinguish RELEVANT
-    group messages from IRRELEVANT noise/private side-chats/spam.
+    Uses the SEPARATE Gemini Flash-Lite Message Analysis lane (brain.analyze_message_flash)
+    with its own Flash-Lite model + API key rotation to accurately distinguish RELEVANT
+    group messages from IRRELEVANT noise/side-chats/video reactions/spam.
     Falls back to analyze_group_intent_local() only if the Flash lane is unavailable.
     """
     txt = str(message or "").strip()
@@ -394,6 +449,9 @@ def get_ai_intent(brain, group_name, message, sender, quote_text=None):
     except Exception:
         recent_history = ""
 
+    if _is_recent_unseen_media_reaction(recent_history, txt):
+        return "IRRELEVANT"
+
     extra_context = ""
     if recent_history.strip():
         extra_context += f"\n[Recent Group History:\n{recent_history.strip()}]\n"
@@ -401,18 +459,23 @@ def get_ai_intent(brain, group_name, message, sender, quote_text=None):
         extra_context += f"\n[User is quote-replying to: \"{str(quote_text)[:160]}\"]"
 
     prompt = (
-        f"You are a fast relevance classifier for {Config.MY_NAME} (aka {', '.join(Config.MY_NICKNAMES)}) "
+        f"You are a STRICT relevance filter for {Config.MY_NAME} (aka {', '.join(Config.MY_NICKNAMES)}) "
         f"in the WhatsApp group \"{group_name}\".\n"
         f"Message from {sender}: \"{txt[:350]}\"{extra_context}\n\n"
-        "Classify whether this message is RELEVANT for Udo to naturally interact with or IRRELEVANT:\n"
-        "1. ACADEMIC - School/exam/assignment/timetable/coding/IT/SIWES question or useful discussion.\n"
+        "IMPORTANT: A real human in a WhatsApp group stays SILENT on ~80-85% of messages. "
+        "DEFAULT to IRRELEVANT unless there is a clear, worthwhile reason for Udo to speak!\n\n"
+        "Classify into ONE category:\n"
+        "1. ACADEMIC - Genuine school/exam/assignment/timetable/coding/IT/SIWES question or helpful discussion.\n"
         "2. CHALLENGE - Gaming (eFootball/FIFA/CODM), 1v1, squad talk, or room code.\n"
-        "3. REQUEST - Someone asking the group for help, info, notes, or a favor.\n"
-        "4. QUESTION - An open question to the group that Udo can naturally answer or weigh in on.\n"
-        "5. ROAST_BOT - Teasing, joking about, or calling out Udo.\n"
-        "6. BANTER - Engaging group gist, funny joke, relatable story, football/campus/Nigeria debate, or lively banter Udo can naturally chime into (even if they quoted someone else as part of an open group discussion).\n"
-        "7. IRRELEVANT - Strictly private 1-on-1 question directed ONLY at one other named person (e.g. 'my question to you is...' to someone else), boring logistics/attendance/admin notices, greetings/blessings ('God bless you', 'Happy Sunday', 'HBD'), promos/ads/broadcasts, or low-value filler that Udo should ignore.\n\n"
-        "Output ONLY ONE word: ACADEMIC, CHALLENGE, REQUEST, QUESTION, ROAST_BOT, BANTER, or IRRELEVANT."
+        "3. REQUEST - Someone asking the whole group for help, info, notes, or a favor.\n"
+        "4. QUESTION - An open question to the whole group that Udo can sensibly answer.\n"
+        "5. ROAST_BOT - Directly teasing, joking about, or calling out Udo.\n"
+        "6. BANTER - Standout whole-group joke, hot football/campus debate, or open topic where Udo genuinely has something sharp to add (NOT a 2-person side comment or reaction to an unseen video).\n"
+        "7. IRRELEVANT (STRONG DEFAULT) - Output IRRELEVANT for ALL of these:\n"
+        "   - 2-person side exchanges or someone quoting another member's story/comment (e.g. 'I'm sure he would', 'oh how i wish it was 7k', 'I go wait for moviebox', 'you know where me come from').\n"
+        "   - ANY reaction or comment about an unseen [Video Attached] or [View Once Detected] (Udo CANNOT watch videos and must NEVER chime in or ask what a video is about!).\n"
+        "   - Agreements, closing remarks, passing reactions, politics rants, generic greetings/blessings ('God bless you', 'Happy Sunday', 'HBD'), attendance/admin notices, promos/ads/broadcasts, or low-value filler.\n\n"
+        "Output ONLY ONE word: IRRELEVANT, ACADEMIC, CHALLENGE, REQUEST, QUESTION, ROAST_BOT, or BANTER."
     )
 
     try:
@@ -423,7 +486,7 @@ def get_ai_intent(brain, group_name, message, sender, quote_text=None):
                 for label in ("IRRELEVANT", "ACADEMIC", "CHALLENGE", "REQUEST", "ROAST_BOT", "QUESTION", "BANTER"):
                     if label in cleaned:
                         return label
-                if "NOISE" in cleaned or "IGNORE" in cleaned or "SKIP" in cleaned:
+                if "NOISE" in cleaned or "IGNORE" in cleaned or "SKIP" in cleaned or "CLOSER" in cleaned:
                     return "IRRELEVANT"
                 if "STORY" in cleaned or "ROAST" in cleaned:
                     return "BANTER"
@@ -433,17 +496,17 @@ def get_ai_intent(brain, group_name, message, sender, quote_text=None):
     return analyze_group_intent_local(group_name, message, sender, quote_text=quote_text)
 
 
-def _is_bot_mentioned(message, is_quote_reply_to_me):
-    """Checks if the bot was explicitly tagged, mentioned, or replied to."""
-    if is_quote_reply_to_me:
-        return True, "Quote Reply"
-
-    msg_lower = message.lower()
+def _is_explicit_bot_mention(message, is_explicit_tag=False):
+    """Checks ONLY for explicit WhatsApp @tag or nickname mention (excludes passive quote-replies)."""
+    msg_lower = str(message or "").lower()
 
     # Check Explicit @Tag
     for nick in Config.MY_NICKNAMES:
         if re.search(rf"@\s*{re.escape(nick.lower())}\b", msg_lower):
             return True, f"@Tag ({nick})"
+
+    if is_explicit_tag:
+        return True, "@Tag (WhatsApp)"
 
     # Check Plain Name
     for nick in Config.MY_NICKNAMES:
@@ -451,6 +514,69 @@ def _is_bot_mentioned(message, is_quote_reply_to_me):
             return True, f"Nickname ({nick})"
 
     return False, None
+
+
+def _is_bot_mentioned(message, is_quote_reply_to_me, is_explicit_tag=False):
+    """Checks if the bot was explicitly tagged, mentioned, or quote-replied to."""
+    explicit, reason = _is_explicit_bot_mention(message, is_explicit_tag=is_explicit_tag)
+    if explicit:
+        return True, reason
+
+    if is_quote_reply_to_me:
+        return True, "Quote Reply"
+
+    return False, None
+
+
+def _should_reply_to_quote_of_me(brain, group_name, sender, message, quote_text=None, now=None):
+    """
+    Decides whether a PASSIVE quote-reply to Udo's previous group message (with no explicit @tag/name)
+    actually deserves another reply, or if Udo should let the thread end naturally like a normal human.
+    Returns (should_reply: bool, reason: str).
+    """
+    txt = str(message or "").strip()
+    if not txt or _is_obvious_group_noise(txt):
+        return False, "short_closer_skip"
+
+    has_question = "?" in txt
+    words = re.findall(r"[a-zA-Z0-9']+", txt.lower())
+    if len(words) <= 2 and not has_question:
+        return False, "short_closer_skip"
+
+    # Cap consecutive back-and-forth turns at 2 within 4 minutes unless they ask a direct question (?)
+    consec = _get_consecutive_bot_turns(group_name, window_sec=240.0, now=now)
+    if consec >= 2 and not has_question:
+        return False, "thread_turn_cap_2"
+
+    # Direct question quoting Udo -> answer it!
+    if has_question:
+        return True, "direct_question_to_me"
+
+    # Statement/comment quoting Udo without '?': ask Flash-Lite lane whether a human would reply or leave it
+    q_preview = str(quote_text or "").strip()[:160]
+    prompt = (
+        f"You are judging whether {Config.MY_NAME} needs to reply again in the WhatsApp group \"{group_name}\".\n"
+        f"{sender} quote-replied to Udo's previous message"
+        + (f" (\"{q_preview}\")" if q_preview else "")
+        + f" with: \"{txt[:260]}\"\n\n"
+        "Should a chill, normal human reply again, or let the thread end cleanly?\n"
+        "- NEEDS_REPLY: They are directly asking Udo for something, requesting info, or teasing/challenging Udo in a way that clearly expects a response.\n"
+        "- CLOSER (DEFAULT WHEN UNSURE): They are just agreeing ('yeah', 'true', 'fr'), giving a passing reaction ('broo i shock', 'lmaoo'), "
+        "stating a closing plan ('i go wait for moviebox'), adding a closing fact/wrap-up ('but normally 10k na the highest price'), "
+        "or ending the back-and-forth where forcing another last-word reply would feel annoying or robotic.\n\n"
+        "Output ONLY ONE word: NEEDS_REPLY or CLOSER."
+    )
+    try:
+        if hasattr(brain, "analyze_message_flash"):
+            raw = brain.analyze_message_flash(prompt, task_label="Quote-Reply Check")
+            verdict = str(raw or "").strip().upper()
+            if "NEEDS_REPLY" in verdict:
+                return True, "flash_needs_reply"
+            return False, "flash_closer_skip"
+    except Exception:
+        pass
+
+    return False, "closer_default_skip"
 
 
 def _passes_security_and_bans(bot, group_name, sender, message, is_mentioned):
@@ -477,19 +603,19 @@ def _passes_security_and_bans(bot, group_name, sender, message, is_mentioned):
 
 def _decide_reply_from_intent(intent, engagement_score=0.5, level="balanced", warm_recent=False):
     """
-    Determines if Udo should chime in organically once Flash Message Analysis has confirmed
+    Determines if Udo should chime in organically once Flash-Lite Message Analysis has confirmed
     the message is relevant (IRRELEVANT / NOISE always returns False).
     """
     probabilities = {
-        "ROAST_BOT": 0.90,
-        "CHALLENGE": 0.85,
-        "ACADEMIC": 0.60,
-        "REQUEST": 0.60,
-        "QUESTION": 0.55,
-        "BANTER": 0.45,
-        "TOPIC_BANTER": 0.40,
-        "STORY": 0.40,
-        "ROAST_OTHER": 0.35,
+        "ROAST_BOT": 0.85,
+        "CHALLENGE": 0.80,
+        "ACADEMIC": 0.55,
+        "REQUEST": 0.50,
+        "QUESTION": 0.45,
+        "BANTER": 0.25,
+        "TOPIC_BANTER": 0.20,
+        "STORY": 0.20,
+        "ROAST_OTHER": 0.15,
         "IRRELEVANT": 0.0,
         "SIDE_CHAT": 0.0,
         "NOISE": 0.0,
@@ -500,9 +626,9 @@ def _decide_reply_from_intent(intent, engagement_score=0.5, level="balanced", wa
 
     level_mult = {"chill": 0.65, "balanced": 1.0, "active": 1.35}.get(str(level or "balanced").lower(), 1.0)
     score_mult = 0.75 + (0.35 * min(1.0, max(0.0, float(engagement_score or 0.0))))
-    warm_bonus = 0.08 if warm_recent else 0.0
+    warm_bonus = 0.04 if warm_recent else 0.0
 
-    chance = min(0.90, max(0.08, (base * level_mult * score_mult) + warm_bonus))
+    chance = min(0.85, max(0.06, (base * level_mult * score_mult) + warm_bonus))
     return random.random() < chance
 
 
@@ -645,8 +771,56 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
     if manual_mode == "muted":
         return None
 
-    # --- 1. MENTION CHECK ---
-    is_mentioned, trigger_reason = _is_bot_mentioned(message, is_quote_reply_to_me)
+    meta = media_meta if isinstance(media_meta, dict) else {}
+    media_type = str(meta.get("media_type") or "").strip().lower()
+    if not media_type:
+        if "[view once" in msg_lower:
+            media_type = "viewonce"
+        elif "[video attached]" in msg_lower:
+            media_type = "video"
+        elif audio_path or "[voice note]" in msg_lower:
+            media_type = "audio"
+        elif vip_image is not None or "[image attached]" in msg_lower:
+            media_type = "image"
+        elif document_path or "[document attached" in msg_lower:
+            media_type = "document"
+
+    media_msg_id = str(meta.get("msg_id") or locked_quote["msg_id"] or "").strip()
+    media_seconds = int(meta.get("media_seconds") or 0)
+    quoted_msg_id = str(meta.get("quoted_msg_id") or "").strip()
+    quoted_media_type = str(meta.get("quoted_media_type") or "").strip().lower()
+
+    # --- 1. EXPLICIT MENTION vs PASSIVE QUOTE-REPLY CHECK ---
+    is_explicit_mention, explicit_reason = _is_explicit_bot_mention(
+        message, is_explicit_tag=bool(meta.get("mentioned_bot"))
+    )
+    is_passive_quote_reply = bool(is_quote_reply_to_me and not is_explicit_mention)
+    is_mentioned = bool(is_explicit_mention or is_passive_quote_reply)
+    trigger_reason = explicit_reason if is_explicit_mention else ("Quote Reply" if is_passive_quote_reply else None)
+
+    # --- 1B. UNSEEN MEDIA GUARD (VIDEO & VIEW ONCE — ZERO EXCUSES, ZERO UNSEEN REACTIONS!) ---
+    q_low = str(quote_text or "").lower()
+    is_view_once_msg = (media_type == "viewonce") or ("[view once" in msg_lower)
+    is_video_msg = (media_type == "video") or ("[video attached]" in msg_lower)
+    is_quoting_view_once = (quoted_media_type == "viewonce") or ("[view once" in q_low)
+    is_quoting_video = (quoted_media_type == "video") or ("[video attached]" in q_low)
+
+    if is_view_once_msg or is_video_msg or is_quoting_view_once or is_quoting_video:
+        unseen_kind = "viewonce" if (is_view_once_msg or is_quoting_view_once) else "video"
+        if is_explicit_mention:
+            from admin_notifier import AdminNotifier
+            icon = "🙈" if unseen_kind == "viewonce" else "🎥"
+            label = "View Once" if unseen_kind == "viewonce" else "Video"
+            print(f"   {icon} [Group {label}] Explicitly tagged in '{group_name}' by {sender} — holding silently (no excuse) & notifying Admin.")
+            AdminNotifier.queue_notification(
+                f"{icon} *{label} Mention in '{group_name}'*\n"
+                f"From: *{sender}*\n"
+                f"Msg: \"{message[:140]}\"\n\n"
+                f"👆 *Udo held silently (no excuse sent).* Open WhatsApp to view and reply."
+            )
+            return "[VIEWONCE_ADMIN_HOLD]" if unseen_kind == "viewonce" else "[VIDEO_ADMIN_HOLD]"
+        print(f"   ⏭️ [Unseen Media Skip] '{group_name}': skipping unseen {unseen_kind} message/reaction (0 API calls)")
+        return "[QUOTE_CLOSER_SKIP]" if is_passive_quote_reply else None
 
     # --- 2. LEARNED / CONFIGURED GROUP ENGAGEMENT FILTER ---
     if manual_mode == "active":
@@ -668,6 +842,20 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
     if not _passes_security_and_bans(bot, group_name, sender, message, is_mentioned):
         return None
 
+    # --- 3B. PASSIVE QUOTE-REPLY RESTRAINT (Break ping-pong loops & skip closing filler!) ---
+    if is_passive_quote_reply and media_type not in ("audio", "image"):
+        keep_reply, qr_reason = _should_reply_to_quote_of_me(
+            brain=brain,
+            group_name=group_name,
+            sender=sender,
+            message=message,
+            quote_text=quote_text,
+        )
+        if not keep_reply:
+            print(f"   ⏭️ [Quote-Reply Skip] '{group_name}' ({qr_reason}) — letting thread end naturally.")
+            return "[QUOTE_CLOSER_SKIP]"
+        trigger_reason = f"Quote Reply ({qr_reason})"
+
     # Track non-mentioned group message count locally (0 API cost) for organic pacing
     if not is_mentioned:
         _note_group_message_seen(group_name)
@@ -686,21 +874,6 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                 pass
 
     # --- 4. ON-DEMAND GROUP MEDIA CURIOSITY & DEDICATED FLASH MESSAGE ANALYSIS ---
-    meta = media_meta if isinstance(media_meta, dict) else {}
-    media_type = str(meta.get("media_type") or "").strip().lower()
-    if not media_type:
-        if audio_path or "[voice note]" in msg_lower:
-            media_type = "audio"
-        elif vip_image is not None or "[image attached]" in msg_lower:
-            media_type = "image"
-        elif document_path or "[document attached" in msg_lower:
-            media_type = "document"
-
-    media_msg_id = str(meta.get("msg_id") or locked_quote["msg_id"] or "").strip()
-    media_seconds = int(meta.get("media_seconds") or 0)
-    quoted_msg_id = str(meta.get("quoted_msg_id") or "").strip()
-    quoted_media_type = str(meta.get("quoted_media_type") or "").strip().lower()
-
     should_reply = False
     intent = None
     media_priority = ""
@@ -929,7 +1102,15 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
         elif not is_mentioned and intent:
             full_context += (
                 f" [System Note: Message Analysis flagged this group message as {intent}. "
-                "Reply naturally, briefly, and sharply if you have a good response — output [IGNORE] ONLY if it genuinely doesn't make sense to reply.]"
+                "Keep your group reply brief, grounded in real Nigerian life (never suggest impossible things like streaming a brand-new cinema movie in Nigeria), "
+                "and self-contained — do NOT ask needless follow-up questions that drag out back-and-forth chatter. "
+                "Output [IGNORE] if the thread already ended or you have nothing genuinely sharp/sensible to add.]"
+            )
+        elif is_mentioned:
+            full_context += (
+                " [System Note: Keep your group reply brief, grounded in real-world Nigerian reality, and self-contained — "
+                "do NOT ask unnecessary follow-up questions that bait endless back-and-forth chatter unless genuinely needed. "
+                "Output [IGNORE] if the thread already reached a natural ending.]"
             )
 
         full_context += (
@@ -1011,8 +1192,7 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                 is_admin=False,
             )
             if media_handled:
-                if not is_mentioned:
-                    _record_group_organic_reply(group_name)
+                _record_group_any_reply(group_name, is_organic=(not is_mentioned))
                 return media_result
             reply = media_result
             if not reply or "[IGNORE]" in reply:
@@ -1036,8 +1216,7 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                         require_quote=bool(final_quote_id),
                     )
                     if sent_pdf:
-                        if not is_mentioned:
-                            _record_group_organic_reply(group_name)
+                        _record_group_any_reply(group_name, is_organic=(not is_mentioned))
                         return f"[PDF Sent: {os.path.basename(pdf_path)}]"
                     else:
                         print("   ⚠️ PDF delivery failed. Falling back to sending original text response.")
@@ -1058,8 +1237,8 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                 is_group=True,
                 expected_quote_text=final_quote_text,
             )
-            if sent_ok and not is_mentioned:
-                _record_group_organic_reply(group_name)
+            if sent_ok:
+                _record_group_any_reply(group_name, is_organic=(not is_mentioned))
             return reply if sent_ok else None
 
     return None

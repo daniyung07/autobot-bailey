@@ -753,6 +753,7 @@ class UdoBaileysProcessor:
                 "quoted_media_type": str(ev.get("quoted_media_type") or "").strip().lower(),
                 "location": ev.get("location"),
                 "is_reply_to_me": is_reply_to_me or mentioned_bot,
+                "mentioned_bot": mentioned_bot,
                 "image_path": img_path,
                 "image_data": img_obj,
                 "document_path": doc_path,
@@ -1049,6 +1050,7 @@ class UdoBaileysProcessor:
                     "media_filename": m.get("media_filename") or "",
                     "quoted_msg_id": m.get("quoted_msg_id") or "",
                     "quoted_media_type": m.get("quoted_media_type") or "",
+                    "mentioned_bot": bool(m.get("mentioned_bot")),
                 }
 
                 rec_at = float(m.get("received_at") or time.time())
@@ -1082,11 +1084,17 @@ class UdoBaileysProcessor:
                     media_meta=group_media_meta,
                     freshness_probe=_freshness_probe,
                 )
-                if reply is None:
+                if reply == "[VIDEO_ADMIN_HOLD]":
+                    record_activity("sys", contact, f"🎥 Held group video mention from {m['sender']} silently & notified Admin")
+                elif reply == "[VIEWONCE_ADMIN_HOLD]":
+                    record_activity("sys", contact, f"🙈 Held group View Once mention from {m['sender']} silently & notified Admin")
+                elif reply == "[QUOTE_CLOSER_SKIP]":
+                    print("        (Silent - Quote Closer Skipped)")
+                elif reply is None:
                     print("        (Silent - No Trigger)")
                     is_admin_sender = any(admin.lower() in m["sender"].lower() for admin in Config.ADMINS)
-                    is_name_mentioned = self._has_nickname_mention(m.get("text", ""))
-                    if not is_admin_sender and (m.get("is_reply_to_me") or is_name_mentioned):
+                    is_explicit_mention_m = bool(m.get("mentioned_bot")) or self._has_nickname_mention(m.get("text", ""))
+                    if not is_admin_sender and is_explicit_mention_m:
                         AdminNotifier.queue_notification(
                             f"📢 *Mentioned in '{contact}' by {m['sender']}*:\n\"{m['text'][:140]}\""
                         )
@@ -1118,6 +1126,10 @@ class UdoBaileysProcessor:
                 )
                 if reply == "[FINANCIAL_MANUAL_HOLD]":
                     record_activity("sys", contact, "💰 Held financial/account message unread for manual reply")
+                elif reply == "[VIDEO_ADMIN_HOLD]":
+                    record_activity("sys", contact, "🎥 Held video silently unread (no excuse) & notified Admin")
+                elif reply == "[VIEWONCE_ADMIN_HOLD]":
+                    record_activity("sys", contact, "🙈 Held View Once silently unread (no excuse) & notified Admin")
                 elif reply == "[SILENT_ALARM]":
                     record_activity("sys", contact, "🚨 Held sensitive/financial DM unread for manual reply")
                 elif reply is None and not Config.ALL_KEYS:

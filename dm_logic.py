@@ -597,20 +597,29 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             return f"VOICENOTE::{sender}"
 
     if "[Video Attached]" in message:
-        print("   🎥 Video detected! Skipping Brain.")
-        reply = random.choice(["cant open this video right now", "ill watch it later", "video isnt loading on my side"])
-        bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
+        print("   🎥 Video detected in DM! Holding silently (no excuse) & notifying Admin.")
+        try:
+            bot.mark_as_unread()
+        except Exception:
+            pass
         AdminNotifier.queue_notification(
-            f"🎥 *Video* from *{sender}*\nChat: {contact}\nContext: {message[:80] or '(no caption)'}\n\n👆 You may need to watch and reply.")
-        return f"VIDEO::{sender}"
+            f"🎥 *Video* from *{sender}* ({contact})\n"
+            f"Context: {message[:100] or '(no caption)'}\n\n"
+            f"👆 *Udo held silently unread (no excuse sent).* Watch and reply on your phone."
+        )
+        return "[VIDEO_ADMIN_HOLD]"
 
     if "[View Once Detected]" in message:
-        print("   🙈 View Once detected! Skipping Brain.")
-        reply = random.choice(["view once doesnt open on my side, send it normally", "cant open view once here", "send it as a normal pic, view once isnt opening"])
-        bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
+        print("   🙈 View Once detected in DM! Holding silently (no excuse) & notifying Admin.")
+        try:
+            bot.mark_as_unread()
+        except Exception:
+            pass
         AdminNotifier.queue_notification(
-            f"🙈 *View Once* from *{sender}*\nChat: {contact}\n\n👆 They sent a View Once. You'll need to check on your phone.")
-        return f"VIEWONCE::{sender}"
+            f"🙈 *View Once* from *{sender}* ({contact})\n\n"
+            f"👆 *Udo held silently unread (no excuse sent).* Open on your phone to view and reply."
+        )
+        return "[VIEWONCE_ADMIN_HOLD]"
 
     if "[Document Attached" in message and not Config.ENABLE_DOCUMENT_ANALYSIS_DM:
         print("   📄 Document detected (Analysis Disabled).")

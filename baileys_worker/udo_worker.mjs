@@ -2155,6 +2155,7 @@ async function startSocket() {
 
         // Privacy-safe View Once detection (never unwraps/extracts View Once media)
         if (isViewOnceWrapper(msg.message)) {
+          mediaType = "viewonce";
           text = "[View Once Detected]";
         } else {
           const content = unwrapNormalMessage(msg.message);
@@ -2180,10 +2181,22 @@ async function startSocket() {
             }
             if (ctx.quotedMessage) {
               const qInner = unwrapNormalMessage(ctx.quotedMessage);
-              if (qInner.audioMessage) quotedMediaType = "audio";
+              if (isViewOnceWrapper(ctx.quotedMessage)) quotedMediaType = "viewonce";
+              else if (qInner.videoMessage) quotedMediaType = "video";
+              else if (qInner.audioMessage) quotedMediaType = "audio";
               else if (qInner.imageMessage) quotedMediaType = "image";
               else if (qInner.documentMessage) quotedMediaType = "document";
-              const qTxt = extractTextFromContent(qInner) || (qInner.imageMessage ? "[Image]" : qInner.audioMessage ? "[Voice Note]" : "");
+              const qTxt =
+                extractTextFromContent(qInner) ||
+                (quotedMediaType === "viewonce"
+                  ? "[View Once Detected]"
+                  : quotedMediaType === "video"
+                    ? "[Video Attached]"
+                    : qInner.imageMessage
+                      ? "[Image]"
+                      : qInner.audioMessage
+                        ? "[Voice Note]"
+                        : "");
               const qPartRaw = ctx.participant || "";
               const qPartResolved = await resolveLidToPhoneJid(sock, qPartRaw);
               if (
@@ -2217,6 +2230,7 @@ async function startSocket() {
           if (content.stickerMessage) {
             text = text || "[Sticker]";
           } else if (content.videoMessage) {
+            mediaType = "video";
             text = text ? `[Video Attached] ${text}` : "[Video Attached]";
           } else if (content.audioMessage) {
             mediaType = "audio";

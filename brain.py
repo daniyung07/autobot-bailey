@@ -33,18 +33,16 @@ class AIBrain:
         # then rotate to the next API key and reset back to the primary model.
         self.available_models = [
             "gemini-4-hydrogen",
-            "gemini-3.8-flash",
             "gemini-3.6-flash",
+            "gemini-3.8-flash",
         ]
-        # Dedicated Flash-only rotation lane strictly for lightweight "Message Analysis"
-        # (relevance & media curiosity classification — separate keys/models/cooldowns so it never
-        # interferes with main replies, Pidgin audio transcription, or vision).
+        # Dedicated Flash-Lite rotation lane strictly for lightweight "Message Analysis"
+        # (relevance, quote-closer & media curiosity classification — separate keys/models/cooldowns
+        # so 100% of gemini-4-hydrogen / gemini-3.6-flash / gemini-3.8-flash quota stays for Main Replies).
         self.analysis_models = [
             "gemini-3.5-flash-lite",
             "gemini-3.1-flash-lite",
             "gemini-2.5-flash-lite",
-            "gemini-3.6-flash",
-            "gemini-3.8-flash",
         ]
         self.image_models = [
             "gemini-nano-banana-2.1",
@@ -809,19 +807,20 @@ class AIBrain:
             }
 
     def _restore_model_from_memory(self):
-        """Loads the last working model from the DB so we don't restart from scratch."""
+        """Loads the last working fast primary model from DB (resets to primary if last saved was slow fallback)."""
         try:
             from database import UdoDB
             db = UdoDB()
             saved_name = db.get_state("last_model_name")
-            if saved_name and saved_name in self.available_models:
+            preferred_boot = tuple(self.available_models[:2])
+            if saved_name and saved_name in preferred_boot:
                 idx = self.available_models.index(saved_name)
                 self.current_model_idx = idx
                 self.model_name = saved_name
                 print(f"   🧠 Resumed last model: {self.model_name}")
                 return
 
-            # Reset cleanly to primary model if saved model was deprecated/removed or absent
+            # Reset cleanly to primary fast model if saved model was deprecated, slow fallback, or absent
             self.current_model_idx = 0
             self.model_name = self.available_models[0]
             self._save_model_to_memory()
@@ -2975,7 +2974,7 @@ class AIBrain:
                 "2. **IMAGES & LINKS (INTENT-FIRST):** When asked for full details/answers/PDF (in caption or recent HISTORY), inspect thoroughly and deliver (use `[CREATE_PDF: ...]` if PDF was requested). On a bare eFootball squad, react hyped to ONE standout card + ask ('crazy squad, is that van der sar in goal?'). On a bare link/image whose goal isn't clear, briefly show you saw it and ask what they want you to do ('whats this for?', 'want me to like and sub?').\n"
                 "3. **DOCUMENTS/AUDIO:** For DM voice notes/audio, follow the voice note audit instructions above — if anything was unclear or lacked context, ask casually instead of guessing! For documents, check caption & recent HISTORY first — if they requested answers/summary/PDF, fulfill thoroughly; if dropped with no context, ask casually what they need done with it.\n"
                 f"4. {file_ack_instr}\n"
-                "5. **EXCUSES:** Use `[GAME_EXCUSE]` for game challenges, `[GENERAL_EXCUSE]` for favors. Never excuse analyzed images/docs/audio.\n"
+                "5. **EXCUSES & UNSUPPORTED MEDIA:** Use `[GAME_EXCUSE]` for game challenges, `[GENERAL_EXCUSE]` for favors. Never excuse analyzed images/docs/audio. **STRICTLY NEVER** send excuses for videos or View Once ('cant watch the video', 'cant open video', 'cant see view once') — output ONLY `[SILENT_ALARM]` so the owner gets notified silently!\n"
                 f"{unknown_number_instruction}\n"
                 f"{audio_instr}"
             )
@@ -2984,7 +2983,7 @@ class AIBrain:
                 group_tone_line = (
                     "4. **Tone:** Clear, thorough, and exhaustive because the user asked for full details — do NOT truncate to 5 words.\n"
                     if wants_full_detail
-                    else "4. **Tone:** Casual, extremely short (max 5 words). Do not act like a customer service bot.\n"
+                    else "4. **Tone:** Casual, brief, and self-contained (max 8 words). Do NOT ask needless follow-up questions that drag out chatter.\n"
                 )
                 instr = (
                     f"**MODE: GROUP (ACTIVE/ENGAGED).**\n"
@@ -2993,9 +2992,9 @@ class AIBrain:
                     f"{know_instr}\n"
                     f"{media_gen_instr}\n"
                     f"{clarity_instr}\n"
-                    "1. **Context:** You have been triggered (Dice Rolled or Mentioned).\n"
-                    "2. **Action:** Reply naturally (or give a complete detailed breakdown if asked for full details).\n"
-                    "3. **Exception:** If the message is truly boring, dry, or unintelligible, you MUST output `[IGNORE]`. Do not force a weird reply.\n"
+                    "1. **Context:** You have been triggered (Mentioned or Relevant Group Moment).\n"
+                    "2. **Action:** Reply naturally, briefly, and grounded in real-world Nigerian reality (NEVER suggest impossible things like streaming a brand-new cinema-only movie in Nigeria!).\n"
+                    "3. **Exception (KNOW WHEN TO STAY SILENT):** If the message is an agreement/closer, a reaction to an unseen video/View Once, boring, or you have nothing genuinely sensible to add, output `[IGNORE]`! NEVER send excuses like 'cant watch the video' or 'cant see view once' (if directly @tagged on one, output ONLY `[SILENT_ALARM]`).\n"
                     f"{group_tone_line}"
                     f"{audio_instr}"
                 )
