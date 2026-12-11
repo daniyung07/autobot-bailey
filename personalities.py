@@ -554,7 +554,10 @@ def get_personality_prompt(
         "u dey lodge", "you dey school", "u dey school", "you dey campus",
         "u dey campus", "you dey around", "u dey around", "you dey house",
         "u dey house", "you dey home", "u dey home", "you still dey school",
-        "u still dey school", "are you in lodge", "are you at lodge",
+        "u still dey school", "you still dey lodge", "u still dey lodge",
+        "still in lodge", "still at lodge", "still in school", "still at school",
+        "still at home", "still in campus", "still in nsukka", "still in orba",
+        "are you in lodge", "are you at lodge",
         "are you in school", "are you at school", "are you home",
         "are you at home", "are you in your house", "you don go home",
     ]

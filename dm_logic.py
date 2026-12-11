@@ -589,13 +589,51 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         )
         return "[FINANCIAL_MANUAL_HOLD]"
 
-    # --- NEW: SELF-CORRECTION (TYPO) DETECTION ---
-    # If the user is quoting their OWN message and sending a short text (1-3 words) or starting with *
+    # --- SELF-CORRECTION (EXPLICIT * TYPO ONLY) & SELF-QUOTE FOLLOW-UP NUDGE UNWRAPPING ---
+    # NEVER ignore follow-up nudges like '???', '?', 'hello?', 'reply' when a user quotes their own unanswered message!
+    self_quoted_nudge_body = ""
     if quote_text and not str(quote_text).startswith("You|") and quote_text != "You (Quote Fallback)":
-        word_count = len(message.split())
-        if word_count <= 3 or message.startswith("*"):
-            print(f"   ✍️ Self-correction/Typo detected from {sender}. Silently ignoring to let them finish.")
+        msg_stripped = str(message or "").strip()
+        msg_words = msg_stripped.split()
+        is_explicit_typo_fix = (
+            bool(msg_stripped)
+            and (msg_stripped.startswith("*") or msg_stripped.endswith("*"))
+            and ("?" not in msg_stripped)
+            and len(msg_words) <= 3
+        )
+        if is_explicit_typo_fix:
+            print(f"   ✍️ Explicit typo correction ('{msg_stripped}') from {sender}. Silently ignoring.")
             return None
+
+        # Detect follow-up nudge quoting their OWN earlier message (e.g. '???', '?', 'hello?', 'answer me', 'bro?')
+        raw_q = str(quote_text).strip()
+        q_body = raw_q.split("|", 1)[1].strip() if "|" in raw_q else raw_q
+        alnum_nudge = re.sub(r"[^a-z0-9\s]", "", msg_stripped.lower()).strip()
+        nudge_phrases = {
+            "", "hello", "hey", "hi", "bro", "guy", "udo", "daniel", "dani",
+            "answer", "answer me", "reply", "reply me", "reply na", "you there",
+            "u there", "are you there", "bump", "waiting", "still waiting", "abeg",
+        }
+        is_self_nudge = bool(q_body) and (
+            re.fullmatch(r"[?؟!.…]+", msg_stripped)
+            or (alnum_nudge in nudge_phrases and len(msg_words) <= 3)
+        )
+        if is_self_nudge:
+            self_quoted_nudge_body = q_body
+            should_quote = True
+            print(f"   🔔 [DM Self-Quote Nudge] {sender} nudged ('{msg_stripped}') on unanswered msg: '{q_body[:60]}'")
+            if not is_super_admin and is_financial_or_payment_request(q_body):
+                try:
+                    bot.mark_as_unread()
+                except Exception:
+                    pass
+                AdminNotifier.queue_notification(
+                    f"💰 *Money / Account / Payment Nudge Held Unread!*\n"
+                    f"From: *{sender}* ({contact})\n"
+                    f"Quoted: \"{q_body[:140]}\" (Nudge: \"{msg_stripped}\")\n\n"
+                    f"👆 *Udo suppressed auto-reply* for your manual response."
+                )
+                return "[FINANCIAL_MANUAL_HOLD]"
 
     # --- 2. SPECIAL MEDIA HANDLING ---
     if "[Voice Note]" in message or audio_path:
@@ -680,7 +718,10 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             return None
 
     # --- 3. BUILD CONTEXT ---
-    full_msg_context = message
+    if self_quoted_nudge_body:
+        full_msg_context = f'{message} (Follow-up on: "{self_quoted_nudge_body}")'
+    else:
+        full_msg_context = message
     img_to_analyze = None
 
     # --- ORIGINAL (COMMENTED OUT) ---

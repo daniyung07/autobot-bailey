@@ -1967,8 +1967,11 @@ async function startSocket() {
 
         // Offline caught-up incoming messages ('append') or stale backlog bursts (>15m old):
         // cache them & backfill silently into chat history without firing stale auto-replies!
+        // Exception: a brand-new DM sent <= 60s ago during a brief deploy/reconnect blip still gets answered
+        // (Python's persistent id:{msg_id} dedup guarantees already-answered DMs are never replied to twice).
+        const isFreshDmCatchup = type === "append" && !fromMe && !isGroup && msgTs > 0 && msgTs >= nowSec - 60;
         const isStaleNotify = type === "notify" && !fromMe && msgTs > 0 && msgTs < nowSec - 900;
-        if ((type === "append" && !fromMe) || isStaleNotify) {
+        if ((type === "append" && !fromMe && !isFreshDmCatchup) || isStaleNotify) {
           cacheRawMessage(msg);
           if (!isViewOnceWrapper(msg.message) && msgTs >= nowSec - HISTORY_HOURS * 3600) {
             const content = unwrapNormalMessage(msg.message);
@@ -1997,7 +2000,7 @@ async function startSocket() {
         }
 
         // For "append" fromMe events, ONLY process fresh live echoes from the owner's primary phone
-        if (type === "append") {
+        if (type === "append" && fromMe) {
           if (!socketOnlineSinceMs || Date.now() - socketOnlineSinceMs < 4000) continue;
           if (msgTs < nowSec - 25) continue;
         }
@@ -2095,7 +2098,7 @@ async function startSocket() {
           continue;
         }
 
-        if (type !== "notify") continue;
+        if (type !== "notify" && !isFreshDmCatchup) continue;
 
         cacheRawMessage(msg);
 
