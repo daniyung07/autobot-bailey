@@ -106,11 +106,11 @@ def deliver_generated_media(bot, brain, sender, reply, quote_id=None, is_admin=F
                 print(f"   ❌ [Media] Image generation failed: {err}")
                 err_low = str(err or "").lower()
                 if "timed out" in err_low or "worker" in err_low:
-                    remaining = "free image queue dey busy right now, try again in a minute"
+                    remaining = "free image queue is busy right now, try again in a minute"
                 elif "quota" in err_low or "429" in err_low or "resource_exhausted" in err_low:
-                    remaining = "image model quota don full on the current api key, try again small time or add a paid key"
+                    remaining = "image model quota is full on the current api key, try again in a bit or add a paid key"
                 else:
-                    remaining = "image generation no gree work right now, i fit send pdf instead if you want"
+                    remaining = "image generation isnt working right now, i can send a pdf instead if you want"
 
     # 2. Handle [CREATE_PDF: <title> | <content>]
     raw_spec, pdf_span = _extract_balanced_tag(remaining, "CREATE_PDF")
@@ -571,10 +571,10 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             reason = "Disabled in Config" if not audio_enabled else "Audio file unavailable/download failed"
             print(f"   🎤 Voice Note fallback ({reason}). Skipping Brain.")
             reply = random.choice([
-                "i no fit play this vn now",
-                "later abeg i go listen",
-                "i dey do something give me small time",
-                "my network no gree download this vn",
+                "cant play this voice note right now",
+                "busy rn, ill listen in a bit",
+                "voice note isnt loading on my side",
+                "cant listen right now, ill check it later",
             ])
             bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
             AdminNotifier.queue_notification(
@@ -583,7 +583,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
 
     if "[Video Attached]" in message:
         print("   🎥 Video detected! Skipping Brain.")
-        reply = random.choice(["i no fit open video now", "later abeg", "send am another time"])
+        reply = random.choice(["cant open this video right now", "ill watch it later", "video isnt loading on my side"])
         bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
         AdminNotifier.queue_notification(
             f"🎥 *Video* from *{sender}*\nChat: {contact}\nContext: {message[:80] or '(no caption)'}\n\n👆 You may need to watch and reply.")
@@ -591,7 +591,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
 
     if "[View Once Detected]" in message:
         print("   🙈 View Once detected! Skipping Brain.")
-        reply = random.choice(["View Once no dey show for PC", "i no see am, send am normal", "my browser no fit open View Once"])
+        reply = random.choice(["view once doesnt open on my side, send it normally", "cant open view once here", "send it as a normal pic, view once isnt opening"])
         bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
         AdminNotifier.queue_notification(
             f"🙈 *View Once* from *{sender}*\nChat: {contact}\n\n👆 They sent a View Once. You'll need to check on your phone.")
@@ -599,7 +599,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
 
     if "[Document Attached" in message and not Config.ENABLE_DOCUMENT_ANALYSIS_DM:
         print("   📄 Document detected (Analysis Disabled).")
-        reply = random.choice(["i no fit open this file on pc", "send screenshot?", "wetin dey inside?"])
+        reply = random.choice(["cant open this file rn", "send a screenshot?", "whats inside the file?"])
         bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
         AdminNotifier.queue_notification(
             f"📄 *Document* from *{sender}*\nChat: {contact}\nFile: {message[:80]}\n\n👆 They sent a file. You may need to open and respond.")

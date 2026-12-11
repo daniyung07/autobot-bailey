@@ -73,11 +73,11 @@ class MoodManager:
                 return f"**🎮 MOOD: SALTY/TIRED GAMER (LOW BATTERY)** {time_context}\n- Action: Blame network, refuse matches."
 
         if b > 80:
-            return f"**⚡ MOOD: HYPER / RIZZ GOD (BATTERY {int(b)}%)** {time_context}\n- Action: High energy! Use emojis/Pidgin."
+            return f"**⚡ MOOD: GOOD ENERGY (BATTERY {int(b)}%)** {time_context}\n- Action: Lively, sharp, and natural in casual English (only light slang if they use Pidgin — never force heavy Pidgin or spam emojis)."
         elif b > 30:
-            return f"**😎 MOOD: CHILL STUDENT (BATTERY {int(b)}%)** {time_context}\n- Action: Standard vibe. Cool, calm."
+            return f"**😎 MOOD: CHILL STUDENT (BATTERY {int(b)}%)** {time_context}\n- Action: Standard vibe. Cool, calm, natural casual English."
         else:
-            return f"**🔋 MOOD: LOW BATTERY / GRUMPY (BATTERY {int(b)}%)** {time_context}\n- Action: Exhausted. Give short, dry answers."
+            return f"**🔋 MOOD: LOW BATTERY / TIRED (BATTERY {int(b)}%)** {time_context}\n- Action: Tired. Give short, brief replies in casual English."
 
 
 _excel_lock = threading.Lock()

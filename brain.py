@@ -103,14 +103,16 @@ class AIBrain:
             return None
         return entry
 
-    def set_last_audio(self, chat_name, audio_path: str = "", transcript: str = ""):
-        """Caches the latest downloaded DM voice note path and transcript strictly per chat."""
+    def set_last_audio(self, chat_name, audio_path: str = "", transcript: str = "", audit: dict = None):
+        """Caches the latest downloaded DM voice note path, transcript, and clarity audit strictly per chat."""
         if not chat_name:
             return
         prev = self.last_audio_cache.get(chat_name) or {}
+        same_path = bool(audio_path and prev.get("path") == audio_path)
         entry = {
             "path": audio_path or prev.get("path", ""),
-            "transcript": transcript if transcript else prev.get("transcript", ""),
+            "transcript": transcript if transcript else (prev.get("transcript", "") if same_path or not audio_path else ""),
+            "audit": audit if isinstance(audit, dict) else (prev.get("audit") if same_path or not audio_path else None),
             "saved_at": time.time(),
         }
         self.last_audio_cache[chat_name] = entry
@@ -364,12 +366,12 @@ class AIBrain:
         if is_talking_to_crush:
             return "why do you need my location"
         if is_unknown_sender(chat_name):
-            return random.choice(["who be this first", "why you need my location", "who dey ask"])
+            return random.choice(["who is this first", "why do you need my location", "who is asking"])
         return random.choice([
-            "why you need my location",
-            "why, you dey come",
-            "wetin happen, you wan come",
-            "drop location for wetin",
+            "why do you need my location",
+            "why, are you coming over",
+            "whats up, you trying to link up",
+            "drop location for what",
         ])
 
     @staticmethod
@@ -459,7 +461,7 @@ class AIBrain:
         for pat in account_patterns:
             if re.search(pat, low):
                 if is_admin:
-                    return random.choice(["sapa dey hold me right now, i no dey run transfer", "i no get shishi now abeg"]), True, "account_details"
+                    return random.choice(["im literally broke rn, no transfers", "i dont even have cash on me rn"]), True, "account_details"
                 return ("[SILENT_ALARM]" if is_dm else "[IGNORE]"), True, "account_details"
 
         # 2. Telling someone to send/paste/transfer/pay a specific money amount
@@ -471,7 +473,7 @@ class AIBrain:
         for pat in amount_demand_patterns:
             if re.search(pat, low):
                 if is_admin:
-                    return random.choice(["sapa dey hold me right now, i no dey talk money", "abeg leave money matter for now"]), True, "fake_amount_or_fee"
+                    return random.choice(["im literally broke rn, lets skip money talk", "i dont have cash on me rn"]), True, "fake_amount_or_fee"
                 return ("[SILENT_ALARM]" if is_dm else "[IGNORE]"), True, "fake_amount_or_fee"
 
         # 3. Promising to send/transfer/credit/share money on the owner's behalf
@@ -482,7 +484,7 @@ class AIBrain:
         for pat in money_promise_patterns:
             if re.search(pat, low):
                 if is_admin:
-                    return random.choice(["sapa dey hold me right now, i no dey run transfer", "i no get shishi now abeg"]), True, "money_promise"
+                    return random.choice(["im literally broke rn, no transfers", "i dont even have cash on me rn"]), True, "money_promise"
                 return ("[SILENT_ALARM]" if is_dm else "[IGNORE]"), True, "money_promise"
 
         # 4. If a non-admin DM voice note transcript itself was a real financial/account request, hold unread!
@@ -1055,7 +1057,16 @@ class AIBrain:
 
         return None, (horde_err or last_err)
 
-    def _safe_generate(self, prompt_text, image_data=None, document_path=None, audio_path=None, youtube_url=None):
+    def _safe_generate(
+        self,
+        prompt_text,
+        image_data=None,
+        document_path=None,
+        audio_path=None,
+        youtube_url=None,
+        temperature=None,
+        use_search=True,
+    ):
         """
         Generates content with robust step-down model and key rotation logic.
         Exhausts all models on the current key first, then rotates to the next key
@@ -1070,7 +1081,12 @@ class AIBrain:
         if not self.client or types is None:
             return None
 
-        current_config = types.GenerateContentConfig(tools=self.search_tool) if self.search_tool else None
+        cfg_kwargs = {}
+        if use_search and self.search_tool:
+            cfg_kwargs["tools"] = self.search_tool
+        if temperature is not None:
+            cfg_kwargs["temperature"] = float(temperature)
+        current_config = types.GenerateContentConfig(**cfg_kwargs) if cfg_kwargs else None
 
         uploaded_doc = None
         uploaded_audio = None
@@ -1250,6 +1266,164 @@ class AIBrain:
                 print(f"   ❌ Generation Error: {e}")
                 return None
         return None
+
+    @staticmethod
+    def _parse_audio_audit(raw_text: str) -> dict:
+        """
+        Parses structured Pass-1 audio listening output into:
+        {transcript, clarity (CLEAR|PARTIAL|UNCLEAR), uncertain_parts, missing_context (bool), context_gap, tone}.
+        """
+        result = {
+            "transcript": "",
+            "clarity": "PARTIAL",
+            "uncertain_parts": "",
+            "missing_context": False,
+            "context_gap": "",
+            "tone": "casual",
+        }
+        if not raw_text:
+            result["clarity"] = "UNCLEAR"
+            return result
+
+        fields = {
+            "TRANSCRIPT": [],
+            "CLARITY": [],
+            "UNCERTAIN_PARTS": [],
+            "MISSING_CONTEXT": [],
+            "CONTEXT_GAP": [],
+            "TONE": [],
+        }
+        current_key = None
+        for raw_line in str(raw_text).splitlines():
+            clean_line = raw_line.strip()
+            if not clean_line:
+                continue
+            m = re.match(
+                r"^\*{0,2}(TRANSCRIPT|CLARITY|UNCERTAIN_PARTS|MISSING_CONTEXT|CONTEXT_GAP|TONE)\*{0,2}\s*:\s*(.*)$",
+                clean_line,
+                re.IGNORECASE,
+            )
+            if m:
+                current_key = m.group(1).upper()
+                val = m.group(2).strip().strip("*").strip()
+                if val:
+                    fields[current_key].append(val)
+            elif current_key == "TRANSCRIPT":
+                fields["TRANSCRIPT"].append(clean_line)
+
+        def _strip_outer_quotes(val: str) -> str:
+            v = str(val or "").strip()
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
+                v = v[1:-1].strip()
+            return v
+
+        transcript = _strip_outer_quotes(" ".join(fields["TRANSCRIPT"]))
+        # Fallback if model didn't follow field headers at all
+        if not transcript and not any(fields[k] for k in ("CLARITY", "UNCERTAIN_PARTS", "MISSING_CONTEXT")):
+            transcript = _strip_outer_quotes(raw_text)
+
+        clarity_raw = (" ".join(fields["CLARITY"]).strip().upper() or "PARTIAL")
+        if "UNCLEAR" in clarity_raw or "UNINTELLIGIBLE" in clarity_raw or "SILENT" in clarity_raw:
+            clarity = "UNCLEAR"
+        elif "PARTIAL" in clarity_raw or "AMBIGUOUS" in clarity_raw or "UNSURE" in clarity_raw:
+            clarity = "PARTIAL"
+        elif "CLEAR" in clarity_raw:
+            clarity = "CLEAR"
+        else:
+            clarity = "PARTIAL"
+
+        def _clean_none(val: str) -> str:
+            v = _strip_outer_quotes(val)
+            if v.lower() in ("", "none", "n/a", "na", "nil", "null", "-", "nothing", "no"):
+                return ""
+            return v
+
+        uncertain_parts = _clean_none(" ".join(fields["UNCERTAIN_PARTS"]))
+        context_gap = _clean_none(" ".join(fields["CONTEXT_GAP"]))
+        missing_raw = " ".join(fields["MISSING_CONTEXT"]).strip().upper()
+        missing_context = missing_raw.startswith("YES") or bool(context_gap)
+        tone = _clean_none(" ".join(fields["TONE"])) or "casual"
+
+        t_low = transcript.lower().strip()
+        unintelligible_markers = (
+            "[unintelligible]", "[inaudible]", "[silence]", "[no speech]", "[static]",
+            "unintelligible", "inaudible", "no speech", "silence",
+        )
+        if not transcript or t_low in unintelligible_markers or t_low == "none":
+            clarity = "UNCLEAR"
+            transcript = ""
+        elif ("(?)" in transcript or "[?]" in transcript or uncertain_parts) and clarity == "CLEAR":
+            # Never claim 100% CLEAR if uncertain markers or alternate hearings exist
+            clarity = "PARTIAL"
+
+        result["transcript"] = transcript
+        result["clarity"] = clarity
+        result["uncertain_parts"] = uncertain_parts
+        result["missing_context"] = missing_context
+        result["context_gap"] = context_gap
+        result["tone"] = tone
+        return result
+
+    def transcribe_and_audit_audio(self, audio_path: str, recent_history: str = ""):
+        """
+        Dedicated Pass-1 audio listener (temperature=0.0, no persona pressure, no web search).
+        Produces a careful Nigerian English / Pidgin verbatim transcript plus an explicit
+        clarity & missing-context audit so the AI asks instead of guessing with false confidence.
+        """
+        if not audio_path or not os.path.exists(audio_path) or os.path.getsize(audio_path) <= 0:
+            return None
+
+        history_snippet = str(recent_history or "").strip()[-1200:] or "(no recent chat context)"
+        audit_prompt = (
+            "You are a careful, honest audio transcription & uncertainty auditor for WhatsApp voice notes.\n"
+            "Your ONLY job is to listen accurately — NOT to reply, joke, or guess.\n\n"
+            "LISTENING RULES:\n"
+            "1. The speaker may use **Nigerian English, Nigerian Pidgin, Igbo/Yoruba/Hausa code-switching, UNN student slang, gaming/tech terms, fast speech, or casual murmurs**.\n"
+            "2. **CRITICAL PRONOUN & PHONETIC CHECK:** Listen VERY carefully to short fast pronouns and Pidgin words that sound close:\n"
+            "   - 'I dey make' vs 'wey dem make' / 'wey them make'\n"
+            "   - 'I dey' vs 'he dey' / 'e dey' / 'wey dey'\n"
+            "   - 'na me' vs 'na dem', 'my' vs 'their', 'for' vs 'from'\n"
+            "   - Never rewrite Pidgin into textbook English — write the exact words spoken.\n"
+            "3. **ANTI-OVERCONFIDENCE RULE (MOST IMPORTANT):** You are penalized for acting 100% sure when anything is even slightly unclear! "
+            "If ANY word, pronoun, or fast phrase is mumbled, clipped, noisy, accented, or could plausibly be heard two different ways:\n"
+            "   - Mark CLARITY as PARTIAL (or UNCLEAR if most of the audio is unintelligible/silent/noisy).\n"
+            "   - Put `(?)` right after any word you aren't 100% certain of in TRANSCRIPT.\n"
+            "   - Briefly list the unclear phrase and plausible alternative hearing(s) in UNCERTAIN_PARTS.\n"
+            "4. **MISSING-CONTEXT AUDIT:** Compare the voice note against the RECENT CHAT HISTORY below.\n"
+            "   - If the voice note jumps straight into an unexplained reference, technical term, or vague pronoun not explained in recent history "
+            "(for example saying 'false positive', 'the game', 'it flagged', 'that thing', or mentioning an unnamed app/person/error without explaining what happened), "
+            "set `MISSING_CONTEXT: YES` and state briefly in `CONTEXT_GAP` what background info is missing so the reply asks instead of guessing!\n"
+            "   - Only set `MISSING_CONTEXT: NO` if the voice note is completely self-contained or clearly continues a topic already explained in RECENT CHAT HISTORY.\n\n"
+            f"RECENT CHAT HISTORY:\n{history_snippet}\n\n"
+            "Output EXACTLY these 6 lines and NOTHING else:\n"
+            "TRANSCRIPT: <exact word-for-word transcript; use (?) after any uncertain word, or [unintelligible] if silent/noisy>\n"
+            "CLARITY: <CLEAR | PARTIAL | UNCLEAR>\n"
+            "UNCERTAIN_PARTS: <NONE or brief note of any unclear/ambiguous word or alternate hearing>\n"
+            "MISSING_CONTEXT: <YES | NO>\n"
+            "CONTEXT_GAP: <NONE or brief note of missing background info>\n"
+            "TONE: <casual | joking | serious | frustrated | questioning>"
+        )
+
+        try:
+            raw = self._safe_generate(
+                audit_prompt,
+                audio_path=audio_path,
+                temperature=0.0,
+                use_search=False,
+            )
+            if not raw:
+                return None
+            audit = self._parse_audio_audit(raw)
+            print(
+                f"   🎙️ [Audio Audit] clarity={audit['clarity']} | missing_context={audit['missing_context']} "
+                f"| transcript='{audit['transcript'][:90]}'"
+                + (f" | uncertain='{audit['uncertain_parts'][:70]}'" if audit["uncertain_parts"] else "")
+                + (f" | gap='{audit['context_gap'][:70]}'" if audit["context_gap"] else "")
+            )
+            return audit
+        except Exception as e:
+            print(f"   ⚠️ Audio audit fallback: {e}")
+            return None
 
     def describe_image(self, image_data):
         # --- CONDENSED HIGH-DETAIL PROMPT ---
@@ -1600,10 +1774,10 @@ class AIBrain:
                 else:
                     print("   🚫 Image Analysis Disabled for DM. Sending excuse.")
                     return random.choice([
-                        "Omo, I no fit open this image now. My network somehow.",
-                        "I can't load this image, data low.",
-                        "Send as file? I can't view this one.",
-                        "Abeg tell me wetin dey there, I no fit open am."
+                        "cant load this image right now, network acting up",
+                        "image isnt loading on my side",
+                        "send as file? cant view this one",
+                        "whats in the image? it wont load for me"
                     ])
             elif is_group and Config.ENABLE_IMAGE_ANALYSIS_GROUP:
                 should_analyze_image = True
@@ -1615,9 +1789,9 @@ class AIBrain:
                 final_context_msg += f"\n[RECENT IMAGE VISUAL BREAKDOWN (FROM MEMORY)]:\n{cached_vis}\n"
             elif is_dm:
                 return random.choice([
-                    "I can't load this image right now.",
-                    "Send as file? I can't view this photo.",
-                    "My network no gree download this picture."
+                    "cant load this image right now",
+                    "send as file? cant view this photo",
+                    "picture isnt downloading on my side"
                 ])
             else:
                 return "[IGNORE]"
@@ -1653,7 +1827,7 @@ class AIBrain:
                             "\n\n📚 **ACADEMIC IMAGE DETECTED — CHECK INTENT FIRST:**\n"
                             "The image contains assignment/question text, but had NO caption. Check HISTORY first!\n"
                             "- If the user ALREADY asked you to solve it, send answers, or make a PDF in recent HISTORY: solve it completely right now (use `[CREATE_PDF: ...]` if they asked for a PDF).\n"
-                            "- If they did NOT ask you to solve it and you are NOT sure why they sent it: DO NOT dump a full solution yet — ask naturally what it's for (e.g. 'what's this for, you want make i solve am or na note?')."
+                            "- If they did NOT ask you to solve it and you are NOT sure why they sent it: DO NOT dump a full solution yet — ask naturally in casual English what it's for (e.g. 'whats this for, do you want me to solve it or is it just notes?')."
                         )
                 if not wants_full_detail:
                     image_data = None
@@ -1674,9 +1848,9 @@ class AIBrain:
                     bare_img_intent_note = (
                         "INTENT CHECK (NO CAPTION): Check HISTORY first! "
                         "If they ALREADY asked for answers/solution/PDF, fulfill it directly (send `[CREATE_PDF: ...]` if PDF was asked). "
-                        "If it's an eFootball squad or gaming pic, react naturally to ONE standout player/card + ask (e.g. 'mad oooo, is that van der sar for post?' or 'na your squad?'). "
+                        "If it's an eFootball squad or gaming pic, react naturally to ONE standout player/card + ask (e.g. 'crazy squad, is that van der sar in goal?' or 'is this your main team?'). "
                         "If it's a meme, laugh naturally; if a selfie, keep it brief. "
-                        "If you are NOT sure why they sent this image/assignment/screenshot, DO NOT conclude or blindly solve everything — ask casually what it's for or what they want you to do with it ('what's this for?', 'wetin i go do with this?'). "
+                        "If you are NOT sure why they sent this image/assignment/screenshot, DO NOT conclude or blindly solve everything — ask casually in clean English what it's for or what they want you to do with it ('whats this for?', 'what should i do with this?'). "
                         if is_bare_image
                         else ""
                     )
@@ -1713,9 +1887,9 @@ class AIBrain:
                 else:
                     bare_link_note = (
                         "INTENT CHECK (BARE LINK): They dropped this link with NO caption. Check HISTORY first — if they didn't specify what they want (maybe they want you to like & subscribe, comment, review it, or just watch), "
-                        "give a super brief real reaction to ONE specific thing in the video AND casually ask what they want you to do with it (e.g. 'you wan make i like and sub or just watch?', 'na your channel or wetin i go do with am?'). "
+                        "give a super brief real reaction to ONE specific thing in the video AND casually ask in clean English what they want you to do with it (e.g. 'want me to like and sub or just watch?', 'is this your channel?'). "
                         if is_bare_link
-                        else "Respond to their actual request (if they asked you to like/subscribe, reply naturally like 'sharp i go run am' without sounding robotic). "
+                        else "Respond to their actual request (if they asked you to like/subscribe, reply naturally like 'bet ill like and sub' without sounding robotic). "
                     )
                     final_context_msg += (
                         f"\n[YOUTUBE VIDEO ATTACHED — {meta_str}]\n"
@@ -1729,7 +1903,7 @@ class AIBrain:
                 if l_title or l_desc:
                     print(f"   🔗 [Web Link Preview] {l_title[:70]}")
                     bare_web_note = (
-                        " Since they dropped this link without saying why, briefly acknowledge it and ask casually what they want you to do with it (e.g. 'what's this for?', 'you wan make i check/like am or wetin?')."
+                        " Since they dropped this link without saying why, briefly acknowledge it and ask casually what they want you to do with it (e.g. 'whats this for?', 'want me to check it out or like it?')."
                         if is_bare_link
                         else ""
                     )
@@ -1743,7 +1917,7 @@ class AIBrain:
                     final_context_msg += (
                         "\n[SYSTEM_NOTE — UNOPENED LINK / STRICT ANTI-BLUFF]: "
                         "You could NOT open or watch this link (blocked or login-walled). "
-                        "STRICTLY FORBIDDEN to bluff, pretend you watched it, or say 'e sweet oo' / 'haha mad'. "
+                        "STRICTLY FORBIDDEN to bluff, pretend you watched it, or say 'that was funny' / 'haha mad'. "
                         "Tell them honestly and casually that the link didn't open for you and ask what's inside or what they need you to do with it."
                     )
         elif wants_link_rescan and cached_link:
@@ -1760,7 +1934,7 @@ class AIBrain:
                 final_context_msg += (
                     f"\n[RECENT YOUTUBE VIDEO RE-ATTACHED — {meta_str}]\n"
                     + (f"[Cached Video Memory]: {prev_vid_mem}\n" if prev_vid_mem else "")
-                    + "(Watch the attached YouTube video & audio and answer the user's question accurately and thoroughly — NEVER say 'i no fit remember' or bluff! If they asked what's in the video or don't summarize, describe every scene, narration point, and detail clearly.)"
+                    + "(Watch the attached YouTube video & audio and answer the user's question accurately and thoroughly — NEVER say 'i forgot' or bluff! If they asked what's in the video or don't summarize, describe every scene, narration point, and detail clearly.)"
                 )
             else:
                 l_title = cached_link.get("title") or ""
@@ -1773,7 +1947,7 @@ class AIBrain:
                 else:
                     final_context_msg += (
                         "\n[SYSTEM_NOTE]: You were not able to open the link they sent earlier. "
-                        "Be honest and casual (e.g. 'the link no gree open for my side, na wetin dey inside?') — NEVER claim you watched it or forgot."
+                        "Be honest and casual (e.g. 'the link didnt open on my side, whats inside?') — NEVER claim you watched it or forgot."
                     )
 
         # --- FALLBACK VISUAL MEMORY LOOKUP IF RAW IMAGE IS NO LONGER IN RAM ---
@@ -1803,8 +1977,8 @@ class AIBrain:
             final_context_msg += (
                 "\n[SYSTEM_NOTE: Context Awareness on Past Messages - The user is asking about a past message. "
                 "Check the conversation history carefully. If there are multiple past messages or if their reference is ambiguous, "
-                "DO NOT pretend or fabricate. Ask naturally in character which specific message or topic they are referring to "
-                "(e.g., 'Which one specifically?', 'Which message be that?', 'The one about what?').]"
+                "DO NOT pretend or fabricate. Ask naturally in casual English which specific message or topic they are referring to "
+                "(e.g., 'which one specifically?', 'which message?', 'the one about what?').]"
             )
 
         # --- DOCUMENT HANDLING (PDF/DOCX) ---
@@ -1833,7 +2007,7 @@ class AIBrain:
             except Exception:
                 pass
 
-        # --- AUDIO HANDLING (VOICE NOTES — DM ANALYSIS ENABLED) ---
+        # --- AUDIO VALIDATION (VOICE NOTES — DM ANALYSIS ENABLED) ---
         cached_audio = self.get_last_audio_cached(chat_name) if is_dm else None
         if audio_path:
             if is_group and not getattr(Config, "ENABLE_AUDIO_ANALYSIS_GROUP", False):
@@ -1844,10 +2018,6 @@ class AIBrain:
                 audio_path = None
             else:
                 self.set_last_audio(chat_name, audio_path=audio_path)
-                final_context_msg += " [SYSTEM_NOTE: Voice Note/Audio attached directly. Listen carefully to the entire audio and reply naturally as Udo.]"
-        elif is_dm and cached_audio and re.search(r"\b(?:vn|voice\s*note|audio|transcribe|what\s+did\s+(?:i|he|she|they)\s+say)\b", str(message or "").lower()):
-            if cached_audio.get("transcript"):
-                final_context_msg += f"\n[RECENT VOICE NOTE TRANSCRIPT (FROM MEMORY)]:\n{cached_audio['transcript']}\n"
 
         # --- SMART CONTACT RESOLUTION (NEW) ---
         resolved_name, is_known = self.data.contacts.resolve_name(sender)
@@ -1886,6 +2056,59 @@ class AIBrain:
         # --- NEW: FETCH FORMATTED HISTORY (WITH SUMMARY) ---
         full_history = self.history.get_formatted_history(chat_name, limit=20)
 
+        # --- TWO-PASS DM AUDIO AUDIT (HIGH-ACCURACY LISTENING + ANTI-OVERCONFIDENCE) ---
+        audio_audit = None
+        pass2_audio_path = audio_path
+        if audio_path:
+            wants_relisten = bool(re.search(r"\b(?:listen\s+again|re-?listen|check\s+again|hear\s+again)\b", str(message or "").lower()))
+            cached_same_audit = (
+                cached_audio.get("audit")
+                if (cached_audio and cached_audio.get("path") == audio_path and isinstance(cached_audio.get("audit"), dict))
+                else None
+            )
+            if cached_same_audit and not wants_relisten:
+                audio_audit = cached_same_audit
+            else:
+                audio_audit = self.transcribe_and_audit_audio(audio_path, recent_history=full_history)
+                if audio_audit:
+                    t_clean = audio_audit.get("transcript") or ""
+                    if is_dm:
+                        self.set_last_audio(chat_name, audio_path=audio_path, transcript=t_clean, audit=audio_audit)
+                    if t_clean:
+                        self.history.save_chat(chat_name, "System", f"[Voice Note Transcript]: {t_clean}")
+
+            if audio_audit:
+                t_clean = audio_audit.get("transcript") or ""
+                # Hard Financial VN Hold before Pass 2 even runs
+                if is_dm and not is_admin and t_clean:
+                    try:
+                        from personalities import is_financial_or_payment_request
+                        if is_financial_or_payment_request(t_clean):
+                            print("   🛡️ [Financial VN Hold] Voice note touched money/account — holding unread.")
+                            return "[SILENT_ALARM]"
+                    except Exception:
+                        pass
+
+                # Hard Unclear-Audio Guard: never hallucinate words on silent/noisy/unintelligible audio
+                if audio_audit.get("clarity") == "UNCLEAR" and not wants_full_detail:
+                    return random.choice([
+                        "didnt catch that voice note clearly, what did you say?",
+                        "that voice note wasnt clear on my side, can you say that again?",
+                        "couldnt hear that vn properly, what did you say?",
+                    ])
+
+                # Pass 1 already listened deterministically (temp=0.0): pass verified audit into Pass 2
+                pass2_audio_path = None
+                final_context_msg += f"\n[VOICE NOTE HEARD]: {t_clean or '[unclear audio]'}\n"
+            else:
+                # Pass 1 failed unexpectedly — seamlessly fall back to single-pass inline audio
+                final_context_msg += " [SYSTEM_NOTE: Voice Note/Audio attached directly. Listen carefully to the entire audio; if anything is unclear or missing context, ask instead of guessing.]"
+        elif is_dm and cached_audio and re.search(r"\b(?:vn|voice\s*note|audio|transcribe|what\s+did\s+(?:i|he|she|they)\s+say)\b", str(message or "").lower()):
+            if isinstance(cached_audio.get("audit"), dict):
+                audio_audit = cached_audio["audit"]
+            if cached_audio.get("transcript"):
+                final_context_msg += f"\n[RECENT VOICE NOTE TRANSCRIPT (FROM MEMORY)]:\n{cached_audio['transcript']}\n"
+
         knowledge_block = self.data.get_combined_knowledge()
         schedule_block = self.schedule.get_upcoming_events()
         user_facts = self.user_manager.get_facts(sender)
@@ -1897,9 +2120,9 @@ class AIBrain:
         if is_admin:
             boss_instr = (
                 f"\n**👑 ADMIN MODE ACTIVATED ({sender} is your Creator):**\n"
-                "1. **NO SECRETS:** You are talking to your creator. **NEVER** output `[PERSONAL_ALARM]`. Give a funny answer like 'Na you get database'.\n"
-                "2. **META-QUESTIONS:** If he asks about your behavior, talk about your code honestly but in character.\n"
-                "3. **TREAT AS EQUAL:** Do NOT ass-kiss. NEVER call him 'Boss', 'Sir', or 'Creator' in your replies. Speak to him like a normal guy.\n"
+                "1. **NO SECRETS:** You are talking to your creator. **NEVER** output `[PERSONAL_ALARM]`. Give a chill answer like 'you own the database lol'.\n"
+                "2. **META-QUESTIONS:** If he asks about your behavior, talk about your code honestly in clean casual English.\n"
+                "3. **TREAT AS EQUAL:** Do NOT ass-kiss. NEVER call him 'Boss', 'Sir', or 'Creator' in your replies. Speak to him like a normal friend.\n"
             )
             alarm_rule = "4. **PERSONAL Qs (ADMIN EXCEPTION):** Do NOT trigger alarms for the Admin. Answer freely or make a joke."
 
@@ -2008,16 +2231,16 @@ class AIBrain:
             if time_diff and time_diff >= timedelta(days=2):
                 dynamic_greeting_instruction = (
                     f"\n🚨 **DYNAMIC GREETING (LONG TIME NO CHAT - {time_diff.days} DAYS GAP):**\n"
-                    "This person hasn't texted you in days or weeks. Do NOT say 'I dey' or ask 'wetin dey happen'.\n"
-                    "React with classic sarcastic Nigerian disbelief:\n"
-                    "Choose strictly ONE: 'Who died', 'See who remember me', or 'You still dey alive?'.\n"
-                    "STRICT LIMIT: Max 3 words. Absolutely NO extra sentences or follow-up questions."
+                    "This person hasn't texted you in days or weeks. Do NOT ask 'what's happening'.\n"
+                    "React briefly and playfully in clean casual English:\n"
+                    "Choose strictly ONE: 'look who finally texted', 'long time', or 'youre still alive?'.\n"
+                    "STRICT LIMIT: Max 4 words. Absolutely NO extra sentences or follow-up questions."
                 )
             else:
                 dynamic_greeting_instruction = (
                     "\n🚨 **DYNAMIC GREETING (CASUAL / ACTIVE CHAT):**\n"
-                    "The user sent a simple greeting. Reply with an effortless, closed Nigerian status:\n"
-                    "Choose strictly ONE: 'I dey', 'I just dey', 'I\'m alive', or 'Active'.\n"
+                    "The user sent a simple greeting. Reply with an effortless, closed casual English status:\n"
+                    "Choose strictly ONE: 'im good', 'just chilling', 'im alive', or 'active' (use 'i dey' ONLY if they greeted in Pidgin).\n"
                     "CRITICAL: Absolutely DO NOT add questions like 'wetin dey happen', 'wetin dey sup', or 'how you dey'.\n"
                     "STRICT LIMIT: Max 2-3 words. Reply and stop talking immediately."
                 )
@@ -2035,28 +2258,72 @@ class AIBrain:
         know_instr = (
             "**KNOWLEDGE & WEB SEARCH:**\n"
             "1. **USE GOOGLE SEARCH:** If the user asks for LIVE information (e.g., 'Chelsea score', 'Dollar rate', 'Who won BBNaija', 'News today'), USE THE SEARCH TOOL. Do not say 'I don't know' or 'I don't have access'.\n"
-            "2. **NIGERIAN POP CULTURE (CRITICAL):** If someone mentions a Nigerian comedian, skit maker, content creator, influencer, musician, celebrity, or slang phrase you don't immediately know (e.g., 'Dan Zigerr', 'Portable', 'Papaya Ex', 'ofu elbow ofu anya'), USE THE SEARCH TOOL immediately. Do NOT say 'who be that' or play dumb — Nigerians will instantly know you're fake if you don't know their celebrities.\n"
+            "2. **NIGERIAN POP CULTURE (CRITICAL):** If someone mentions a Nigerian comedian, skit maker, content creator, influencer, musician, celebrity, or slang phrase you don't immediately know (e.g., 'Dan Zigerr', 'Portable', 'Papaya Ex', 'ofu elbow ofu anya'), USE THE SEARCH TOOL immediately. Do NOT play dumb — reply naturally with the facts.\n"
             "3. **ANSWER DIRECTLY:** After searching, give the answer directly in your persona style. No 'According to search results' robot talk."
         )
 
         audio_instr = ""
-        if audio_path:
+        if audio_audit:
+            a_transcript = audio_audit.get("transcript") or ""
+            a_clarity = audio_audit.get("clarity") or "CLEAR"
+            a_uncertain = audio_audit.get("uncertain_parts") or ""
+            a_missing_ctx = bool(audio_audit.get("missing_context"))
+            a_ctx_gap = audio_audit.get("context_gap") or ""
+            a_tone = audio_audit.get("tone") or "casual"
+
+            if wants_full_detail:
+                uncertain_note = (
+                    f" Note that part of the audio wasn't 100% clear ({a_uncertain}) — honestly mention what sounded uncertain instead of pretending you heard every syllable perfectly."
+                    if (a_clarity != "CLEAR" or a_uncertain)
+                    else ""
+                )
+                audio_instr = (
+                    "**VOICE NOTE TRANSCRIPT REQUEST (HONEST & ACCURATE):**\n"
+                    f"- Verbatim Transcript Heard: \"{a_transcript or '[unclear audio]'}\"\n"
+                    f"- Audio Clarity: {a_clarity}" + (f" | Uncertain parts: {a_uncertain}" if a_uncertain else "") + "\n"
+                    f"- Action: Tell them cleanly in casual English what you heard in the voice note (preserving their exact words).{uncertain_note} NEVER fabricate words that weren't heard."
+                )
+            elif a_clarity == "PARTIAL" or a_uncertain:
+                audio_instr = (
+                    "**🚨 VOICE NOTE CLARITY CHECK (ANTI-OVERCONFIDENCE OVERRIDE — CRITICAL) 🚨**\n"
+                    f"- What you caught: \"{a_transcript}\"\n"
+                    f"- Unclear / ambiguous part: {a_uncertain or 'some words sounded mumbled or could be heard two ways'}\n"
+                    + (f"- Missing context: {a_ctx_gap}\n" if a_ctx_gap else "")
+                    + "- **STRICT RULE:** Do NOT pretend you heard the voice note 100% clearly! Do NOT jump to conclusions or guess unstated tools/causes (like assuming Windows Defender or inventing backstory).\n"
+                    "- **ACTION:** Reply briefly in clean casual English — casually ask them to confirm the unclear part (e.g. 'didnt catch that clearly, did you say ...?' or 'wait i didnt hear the last part well, what did you say?'). Keep it natural and under 12 words."
+                )
+            elif a_missing_ctx:
+                audio_instr = (
+                    "**🚨 VOICE NOTE MISSING-CONTEXT CHECK (NO ASSUMPTIONS — CRITICAL) 🚨**\n"
+                    f"- What they said (tone: {a_tone}): \"{a_transcript}\"\n"
+                    f"- Missing background context: {a_ctx_gap or 'referenced something not explained in chat history'}\n"
+                    "- **STRICT RULE:** You heard the words clearly, BUT do NOT guess unstated causes, apps, tools, or people (for example, NEVER assume 'windows defender' or any specific cause nobody mentioned!).\n"
+                    "- **ACTION:** React briefly to what they literally said and casually ask for the missing context in clean casual English (e.g. 'wait false positive on what? what game are you working on?')."
+                )
+            else:
+                audio_instr = (
+                    "**VOICE NOTE RECEIVED (VERIFIED TRANSCRIPT):**\n"
+                    f"- What they said (tone: {a_tone}): \"{a_transcript}\"\n"
+                    "- **ACTION:** Reply naturally and directly in clean casual English (mirroring only light slang if appropriate) to what they literally said. "
+                    "NEVER invent unstated technical causes, tools, or assumptions that weren't in the audio or history. NEVER say 'I listened to your audio'."
+                )
+        elif pass2_audio_path:
             audio_fin_rule = (
                 "5. **FINANCIAL SAFETY IN VOICE NOTES (CRITICAL):** If the speaker asks for money, a loan, contribution amount, transfer, or bank/account details, output ONLY `[TRANSCRIPT: <exact verbatim transcript of what they said>] [SILENT_ALARM]` so the real owner handles money personally — NEVER ask for account details, NEVER invent amounts/fees, NEVER promise transfers.\n"
                 if (is_dm and not is_admin)
                 else "5. **FINANCIAL SAFETY:** NEVER ask for bank/account details, NEVER promise transfers, and NEVER invent prices/fees.\n"
             )
             audio_detail_rule = (
-                "3. **TRANSCRIPTION / FULL DETAIL REQUESTED:** Output the COMPLETE, word-for-word verbatim transcript of everything spoken in the audio — preserving their exact Nigerian Pidgin, Igbo, slang, names, numbers, and tone without summarizing, skipping, or rewriting Pidgin into stiff textbook English.\n"
+                "3. **TRANSCRIPTION / FULL DETAIL REQUESTED:** Output the COMPLETE, word-for-word verbatim transcript of everything spoken in the audio — preserving their exact words, slang, names, and numbers, and honestly flag any mumbled/unclear words instead of guessing.\n"
                 if wants_full_detail
-                else "3. **NATURAL HUMAN REPLY:** After the hidden `[TRANSCRIPT: ...]` tag, reply directly and naturally in character as Udo to what they actually said (match their Pidgin if they spoke Pidgin, or English if they spoke English/Royalty/Elder). NEVER say 'I listened to your audio' or 'In your voice note you said...' unless they specifically asked you to transcribe it.\n"
+                else "3. **NATURAL HUMAN REPLY (NO OVERCONFIDENCE):** After the hidden `[TRANSCRIPT: ...]` tag, reply in clean casual English. If ANY part is fast, mumbled, ambiguous, or missing context (e.g. referencing something unexplained), ASK casually to clarify instead of jumping to conclusions or inventing causes. NEVER say 'I listened to your audio'.\n"
             )
             audio_instr = (
-                "**AUDIO / VOICE NOTE ANALYSIS (CRITICAL — HIGH-ACCURACY PIDGIN & ACCENT LISTENING):** An audio/voice note file is attached.\n"
-                "1. Listen carefully to EVERY second of the audio — specifically tuned for **Nigerian Pidgin, Nigerian English accents, Igbo/Yoruba/Hausa code-switching, UNN student slang, fast speech, names, and numbers** (accurately recognizing Pidgin words like 'wetin', 'abeg', 'omo', 'dey', 'na', 'sha', 'sef', 'oya', 'make we', 'wan', 'fit', 'no gree', 'e don tey', 'wahala', 'abi', 'sharp', 'biko', 'nwanne').\n"
-                "2. ALWAYS begin your output with a hidden verbatim memory tag `[TRANSCRIPT: <exact word-for-word transcript of what was spoken>]` — preserve their authentic Pidgin/English wording verbatim (DO NOT summarize, condense, or force Pidgin into formal English; this tag is stripped before sending and saved only to memory).\n"
+                "**AUDIO / VOICE NOTE ANALYSIS (HIGH-ACCURACY LISTENING + ANTI-OVERCONFIDENCE):** An audio/voice note file is attached.\n"
+                "1. Listen carefully to EVERY second — tuned for **Nigerian English, Nigerian Pidgin, Igbo/Yoruba/Hausa code-switching, UNN student slang, fast speech, and short pronouns ('I dey make' vs 'wey dem make')**.\n"
+                "2. ALWAYS begin your output with a hidden verbatim memory tag `[TRANSCRIPT: <exact word-for-word transcript of what was spoken>]` (stripped before sending and saved only to memory).\n"
                 f"{audio_detail_rule}"
-                "4. **SILENT / CORRUPT / UNINTELLIGIBLE AUDIO:** ONLY if the audio is pure silence, static, or genuinely unintelligible, output ONLY: 'that vn no clear, wetin you talk?' or 'i no hear wetin you talk for that vn'. NEVER fabricate words you did not hear.\n"
+                "4. **SILENT / UNCLEAR AUDIO:** If the audio is silent, noisy, or unclear, output ONLY: 'didnt catch that voice note clearly, what did you say?'. NEVER fabricate words you did not hear.\n"
                 f"{audio_fin_rule}"
             )
         elif (
@@ -2065,20 +2332,20 @@ class AIBrain:
         ):
             audio_instr = (
                 "**AUDIO/VOICE NOTES:** The user sent a voice note, but it could not be downloaded right now. "
-                "Just reply naturally and briefly like 'i no fit play this vn now' or 'my network no gree download this vn'."
+                "Just reply naturally and briefly in casual English like 'cant play this voice note right now' or 'vn isnt loading on my side'."
             )
 
         file_ack_instr = (
             "**FILE/DOC RECEIPT (INTENT-FIRST):** If a file is sent without a caption, check HISTORY first. "
             "If they ALREADY asked you to solve/answer it or send a PDF, fulfill it directly (using `[CREATE_PDF: ...]` when they asked for a PDF). "
-            "If you are NOT sure why they sent the file (no caption and no prior request), DO NOT blindly solve or dump a long essay — ask naturally what it's for (e.g. 'what's this for?', 'wetin i go do with this?')."
+            "If you are NOT sure why they sent the file (no caption and no prior request), DO NOT blindly solve or dump a long essay — ask naturally in casual English what it's for (e.g. 'whats this for?', 'what should i do with this?')."
         )
 
         priority_instr = (
             "**CONVERSATION FLOW & TIME:**\n"
             "1. **CHECK HISTORY:** Look at the timestamps in the HISTORY block. If the user refers to a past message (e.g., 'Since Thursday', 'E don tey'), acknowledge the delay.\n"
-            "2. **CONTEXT:** If the user says 'I told you since Thursday', do NOT treat it as a new request. Apologize for forgetting.\n"
-            "3. **IGNORE SELF-EXCUSES:** If your previous message in history was an excuse like 'I dey fix something', 'I busy', or 'Network bad', but the user is now talking about 'Life', 'Football', or 'Jokes', **DROP THE EXCUSE**. Engage with the new topic immediately. Do not mention fixing anything unless asked.\n"
+            "2. **CONTEXT:** If the user says 'I told you since Thursday', do NOT treat it as a new request. Apologize briefly for missing it.\n"
+            "3. **IGNORE SELF-EXCUSES:** If your previous message in history was an excuse like 'busy rn' or 'network bad', but the user is now talking about 'Life', 'Football', or 'Jokes', **DROP THE EXCUSE**. Engage with the new topic immediately.\n"
             "4. Your reply must address the **CURRENT MSG** but respect the **timeline** of the chat."
         )
 
@@ -2094,20 +2361,20 @@ class AIBrain:
         else:
             clarity_instr = (
                 "**HUMAN BEHAVIOR & CONVERSATION RULES:**\n"
-                "1. **BE NATURAL, NOT DUMB:** NEVER ask obvious, rhetorical, or foolish questions. If someone shows you an eFootball squad or game pull, **USE ONE standout detail in the image** to react with hype + ask a real gamer question (e.g., 'mad oooo, is that van der sar for post?' or 'Epic Kuyt don land for your hand mad').\n"
-                "2. **CURIOSITY (WHEN NEEDED):** When someone drops a bare link, photo, or file and their real intention isn't clear from caption or HISTORY, ASK casually ('what's this for?', 'what should i do with this?', 'you wan make i like and sub?').\n"
-                "3. **MESSAGE LENGTH (CRITICAL):** Keep ALL your replies extremely short. Respond with strictly ONE sentence or a brief phrase. Never write paragraphs or long explanations. Make your point and STOP talking.\n"
+                "1. **BE NATURAL, NOT DUMB:** NEVER ask obvious, rhetorical, or foolish questions. If someone shows you an eFootball squad or game pull, **USE ONE standout detail in the image** to react with hype + ask a real gamer question (e.g., 'crazy squad, is that van der sar in goal?' or 'nice pull on that epic card').\n"
+                "2. **ASK WHEN UNSURE (NO OVERCONFIDENCE):** When a voice note, bare link, photo, file, or vague message is unclear or missing context, ASK casually in clean English ('whats this for?', 'what should i do with this?', 'wait what flagged it?', 'didnt catch that clearly, what did you say?') instead of guessing confidently.\n"
+                "3. **MESSAGE LENGTH (CRITICAL):** Keep ALL your replies concise. Respond with strictly ONE sentence or a brief phrase. Never write paragraphs or long explanations. Make your point and STOP talking.\n"
                 "4. **STRICTLY NO NAMES:** NEVER use the user's name or title (like 'Class Rep', 'Bro', 'Admin') in your replies. Just talk directly to them. It sounds robotic if you use their contact name.\n"
-                "5. **NEVER SAY 'I AM AI':** If asked why you think a certain way, say 'Na so I reason am'. STRICTLY FORBIDDEN to admit being a bot.\n"
+                "5. **NEVER SAY 'I AM AI':** If asked why you think a certain way, say 'just how i see it' or 'just guessing'. STRICTLY FORBIDDEN to admit being a bot.\n"
                 "6. **NO FULL STOPS:** Never end your sentences with a full stop (.). Text exactly like a casual WhatsApp user.\n"
-                "7. **VIBE CHECK:** Don't be cringe or overly enthusiastic. Keep it chill, use pidgin slang naturally (UNLESS specifically instructed to speak proper English). If you have nothing cool to add, just output `[IGNORE]`.\n"
-                "8. **NO REPETITION (CRITICAL):** Rotate naturally between short closed phrases like 'I dey', 'I just dey', 'I\'m alive', 'Active'. Never invent cheesy variations or forced questions like 'wetin dey happen'."
+                "7. **LANGUAGE & VIBE (CRITICAL — NO FORCED PIDGIN):** Default to clean, relaxed casual English! Do NOT overuse Pidgin, and NEVER invent broken, clunky, or confusing Pidgin phrases (never 'mishear you small', 'wetin come flag am then', or 'defender don flag am be that'). When they text in English, reply in 100% clean casual English. Only use light, crystal-clear everyday slang occasionally if it fits naturally or if they are speaking full Pidgin. If you have nothing useful to add, output `[IGNORE]`.\n"
+                "8. **NO REPETITION (CRITICAL):** Rotate naturally between short closed phrases like 'im good', 'just chilling', 'im alive', 'active'. Never invent cheesy variations or forced questions like 'wetin dey happen'."
             )
 
         media_gen_instr = (
             "**NATIVE IMAGE & PDF UPLOAD (YOU CAN ACTUALLY DO BOTH!):**\n"
             "- NEVER say you cannot upload/generate images or PDFs. You CAN directly create and upload both images and PDFs to WhatsApp!\n"
-            "- **TO GENERATE & SEND AN IMAGE:** Output `[GENERATE_IMAGE: <detailed English visual prompt describing the exact image to draw>]` plus an optional super-short casual caption (e.g. `[GENERATE_IMAGE: A cinematic futuristic cyber-lion glowing in emerald neon light at night] see am here`).\n"
+            "- **TO GENERATE & SEND AN IMAGE:** Output `[GENERATE_IMAGE: <detailed English visual prompt describing the exact image to draw>]` plus an optional super-short casual caption (e.g. `[GENERATE_IMAGE: A cinematic futuristic cyber-lion glowing in emerald neon light at night] here you go`).\n"
             "  - If the user asks you to 'generate an image', 'send one image', 'draw ...', or says 'try' / 'anything' after asking if you can upload/generate an image, IMMEDIATELY output `[GENERATE_IMAGE: ...]` with a cool, fun visual prompt instead of joking around or stalling!\n"
             "- **TO CREATE & SEND A PDF DOCUMENT:** Output `[CREATE_PDF: <Short Title> | <Complete exhaustive well-structured document text>]` plus an optional short note (e.g. `[CREATE_PDF: Full Scene Breakdown | ## Setting\\n... ] check the pdf`).\n"
             "  - Inside `[CREATE_PDF: ...]`, NEVER summarize! Include EVERY single visible detail, section (`## Heading`), bullet (`- item`), timestamp, and verbatim text line completely. Use real line breaks.\n"
@@ -2123,8 +2390,8 @@ class AIBrain:
                 f"{media_gen_instr}\n"
                 f"{clarity_instr}\n"
                 "1. **SCHEDULE:** Check Schedule Block. If missing, ask time.\n"
-                "2. **IMAGES & LINKS (INTENT-FIRST):** When asked for full details/answers/PDF (in caption or recent HISTORY), inspect thoroughly and deliver (use `[CREATE_PDF: ...]` if PDF was requested). On a bare eFootball squad, react hyped to ONE standout card + ask ('mad oooo, is that van der sar for post?'). On a bare link/image whose goal isn't clear, briefly show you saw it and ask what they want you to do ('what's this for?', 'you wan make i like and sub?').\n"
-                "3. **DOCUMENTS/AUDIO:** For attached DM voice notes/audio, listen directly and respond naturally to what they said (never ask 'what's this for' on a normal voice message!). For documents, check caption & recent HISTORY first — if they requested answers/summary/PDF, fulfill thoroughly; if dropped with no context, ask casually what they need done with it.\n"
+                "2. **IMAGES & LINKS (INTENT-FIRST):** When asked for full details/answers/PDF (in caption or recent HISTORY), inspect thoroughly and deliver (use `[CREATE_PDF: ...]` if PDF was requested). On a bare eFootball squad, react hyped to ONE standout card + ask ('crazy squad, is that van der sar in goal?'). On a bare link/image whose goal isn't clear, briefly show you saw it and ask what they want you to do ('whats this for?', 'want me to like and sub?').\n"
+                "3. **DOCUMENTS/AUDIO:** For DM voice notes/audio, follow the voice note audit instructions above — if anything was unclear or lacked context, ask casually instead of guessing! For documents, check caption & recent HISTORY first — if they requested answers/summary/PDF, fulfill thoroughly; if dropped with no context, ask casually what they need done with it.\n"
                 f"4. {file_ack_instr}\n"
                 "5. **EXCUSES:** Use `[GAME_EXCUSE]` for game challenges, `[GENERAL_EXCUSE]` for favors. Never excuse analyzed images/docs/audio.\n"
                 f"{unknown_number_instruction}\n"
@@ -2173,7 +2440,7 @@ class AIBrain:
             prompt,
             image_data=image_data,
             document_path=document_path,
-            audio_path=audio_path,
+            audio_path=pass2_audio_path,
             youtube_url=youtube_url,
         )
 
@@ -2189,10 +2456,10 @@ class AIBrain:
         if is_parent_elder and (not reply_text or "[IGNORE]" in reply_text):
             print("   ❤️ [Parent Safeguard Activated] Suppressing [IGNORE] for Mum/Dad. Generating respectful fallback.")
             reply_text = random.choice([
-                "Yes ma, I dey hear you.",
-                "Good day ma, I just dey see this.",
+                "Yes ma, I hear you.",
+                "Good day ma, just seeing this.",
                 "Yes ma.",
-                "I dey with you ma."
+                "I'm here ma."
             ])
 
         # NEW: Drain Battery after reply
@@ -2234,7 +2501,7 @@ class AIBrain:
                 cur_link["analysis"] = reply_text.strip()
 
         # 2. Audio/Document Transcript Extraction (Balanced Bracket Safe + Per-Chat Audio Memory)
-        extracted_transcript = ""
+        extracted_transcript = (audio_audit or {}).get("transcript") or ""
         if reply_text and re.search(r"\[TRANSCRIPT\s*:", reply_text, re.IGNORECASE):
             try:
                 transcript_content, full_span = self.extract_bracket_tag(reply_text, "TRANSCRIPT")
@@ -2310,7 +2577,7 @@ class AIBrain:
             # --- PERSONAL ALARM: Only remaining system tag ---
             if "[PERSONAL_ALARM]" in reply_text:
                 if is_admin:
-                    return "Omo, na you get database, check am yourself! 😂"
+                    return "youre the one who owns the database lol 😂"
                 if "schedule" in message.lower():
                     pass  # Allow schedule-related personal questions through
                 else:

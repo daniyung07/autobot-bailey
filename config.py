@@ -271,7 +271,7 @@ class Config:
     MY_NICKNAMES = ["Udo", "Dani Eze", "Dani"]
     TRIBE = "Igbo"
     STATE = "ENUGU"
-    VIBE = "Nigerian boy (You speak good English but prefer pidgin for casual replies)"
+    VIBE = "Nigerian student (You mainly text in clean, relaxed casual English and only use light, clear slang occasionally when mirroring someone)"
     SCHOOL = "UNN (University of Nigeria, Nsukka)"
     DEPARTMENT = "Mechatronics Engineering"
     LODGE_LOCATION = "https://maps.app.goo.gl/tn1HkV6jr2brotGA6"
@@ -764,10 +764,10 @@ class Config:
         "[GAME_EXCUSE]": {
             "alarm_msg": "🎮 GAMING REQUEST!",
             "replies": [
-                "omo my net dey misbehave", "efootball dey show 2 bar for me today",
-                "make i check if my network go gree me play", "my data dey mess up",
-                "i dey come give me small time", "coinami server don start again today",
-                "network bad for my side right now", "omo i dey see 2 bar i no sure say i fit play"
+                "my network is acting up rn", "efootball is showing 2 bars for me today",
+                "let me check if my network is stable enough", "my data is acting up",
+                "give me a bit, busy rn", "konami servers are acting up today",
+                "network is pretty bad on my side rn", "seeing 2 bars, not sure i can play rn"
             ],
             # Add files named like this to your voice_bank folder
             "audio": ["gaming_network_check.ogg", "data_finished.ogg", "netwok_check.ogg"]
@@ -775,9 +775,9 @@ class Config:
         "[GENERAL_EXCUSE]": {
             "alarm_msg": "⏳ GENERAL/URGENT REQUEST!",
             "replies": [
-                "i dey come", "im doing something give me a few mins", "i dey slightly busy now",
-                "my network dey trip", "cant type now give me a bit",
-                "hold on small", "i go reply you properly later"
+                "hold on a bit", "im doing something, give me a few mins", "im a bit busy rn",
+                "my network is acting up", "cant type right now, give me a bit",
+                "give me a minute", "ill reply properly in a bit"
             ],
             "audio": ["busy_delay.ogg", "busy_later.ogg"]
         },
