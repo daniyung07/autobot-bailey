@@ -36,6 +36,16 @@ class AIBrain:
             "gemini-3.8-flash",
             "gemini-3.6-flash",
         ]
+        # Dedicated Flash-only rotation lane strictly for lightweight "Message Analysis"
+        # (relevance & media curiosity classification — separate keys/models/cooldowns so it never
+        # interferes with main replies, Pidgin audio transcription, or vision).
+        self.analysis_models = [
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-2.5-flash-lite",
+            "gemini-3.6-flash",
+            "gemini-3.8-flash",
+        ]
         self.image_models = [
             "gemini-nano-banana-2.1",
             "gemini-3.1-flash-image",
@@ -55,6 +65,17 @@ class AIBrain:
         self.backup_key_index = 0
         self._pair_cooldown_until = {}   # (key_idx, model_idx) -> epoch seconds
         self._model_overload_until = {}  # model_idx -> epoch seconds (short global 503 cooldown)
+
+        # Separate independent state for the "Message Analysis" Flash lane
+        self._analysis_lock = threading.RLock()
+        self.analysis_key_index = 0
+        self.analysis_model_idx = 0
+        self.analysis_model_name = self.analysis_models[0]
+        self.analysis_client = None
+        self._analysis_active_key_value = None
+        self._analysis_pair_cooldown_until = {}   # (key_idx, analysis_model_idx) -> epoch seconds
+        self._analysis_model_overload_until = {}  # analysis_model_idx -> epoch seconds
+
         self._emoji_reply_gap = {}       # chat_name -> consecutive emoji-free replies
         self.image_analysis_cache = {}
         self.last_image_cache = {}
@@ -649,6 +670,38 @@ class AIBrain:
         gap_map[chat_key] = 0 if kept_emoji else (clean_gap + 1)
         return result
 
+    def _configure_analysis_lane(self, reset_cooldowns: bool = False):
+        """Initializes the separate Message Analysis Flash lane at the opposite end of the key pool."""
+        with self._analysis_lock:
+            if reset_cooldowns:
+                self._analysis_pair_cooldown_until.clear()
+                self._analysis_model_overload_until.clear()
+            if not Config.ALL_KEYS or genai is None:
+                self.analysis_client = None
+                self._analysis_active_key_value = None
+                self.analysis_key_index = 0
+                return
+            # Start from the last API key so Message Analysis doesn't compete with Main Reply Brain (Key #1)
+            target_idx = len(Config.ALL_KEYS) - 1
+            if self._analysis_active_key_value in Config.ALL_KEYS and self.analysis_client is not None and not reset_cooldowns:
+                self.analysis_key_index = Config.ALL_KEYS.index(self._analysis_active_key_value)
+                return
+            api_key = Config.ALL_KEYS[target_idx]
+            try:
+                self.analysis_client = genai.Client(api_key=api_key)
+                self.analysis_key_index = target_idx
+                self._analysis_active_key_value = api_key
+                self.analysis_model_idx = 0
+                self.analysis_model_name = self.analysis_models[0]
+                print(
+                    f"   🔎 [Message Analysis] Dedicated Flash lane ready "
+                    f"({self.analysis_model_name} on Key #{self.analysis_key_index + 1} of {len(Config.ALL_KEYS)})"
+                )
+            except Exception as e:
+                self.analysis_client = None
+                self._analysis_active_key_value = None
+                print(f"   ⚠️ [Message Analysis] Lane init failed: {e}")
+
     def configure_initial_key(self):
         """Initializes the genai.Client with the first key in the combined pool."""
         with self._key_lock:
@@ -657,11 +710,13 @@ class AIBrain:
                 self._active_key_value = None
                 self.backup_key_index = 0
                 print("❌ ERROR: No API Keys found!")
+                self._configure_analysis_lane(reset_cooldowns=True)
                 return
             if genai is None:
                 self.client = None
                 self._active_key_value = None
                 self.last_error = "google-genai package not installed"
+                self._configure_analysis_lane(reset_cooldowns=True)
                 return
             if self.backup_key_index >= len(Config.ALL_KEYS):
                 self.backup_key_index = 0
@@ -676,6 +731,7 @@ class AIBrain:
                 self._active_key_value = None
                 self.last_error = str(e)[:200]
                 print(f"   ❌ Client Init Failed: {e}")
+        self._configure_analysis_lane(reset_cooldowns=True)
 
     def reload_keys(self, preferred_index=None, db=None):
         """Hot-reloads Gemini API keys from Config/DB without restarting WhatsApp."""
@@ -688,12 +744,14 @@ class AIBrain:
                 self.backup_key_index = 0
                 self.last_error = ""
                 print("   ⚠️ [API Keys] All Gemini API keys cleared. AI replies paused until a key is added.")
+                self._configure_analysis_lane(reset_cooldowns=True)
                 return self.get_key_status()
 
             if genai is None:
                 self.client = None
                 self._active_key_value = None
                 self.last_error = "google-genai package not installed"
+                self._configure_analysis_lane(reset_cooldowns=True)
                 return self.get_key_status()
 
             if preferred_index is not None and 0 <= int(preferred_index) < len(Config.ALL_KEYS):
@@ -704,6 +762,7 @@ class AIBrain:
                 and self.client is not None
             ):
                 self.backup_key_index = Config.ALL_KEYS.index(self._active_key_value)
+                self._configure_analysis_lane(reset_cooldowns=False)
                 return self.get_key_status()
             else:
                 target_idx = min(max(0, self.backup_key_index), len(Config.ALL_KEYS) - 1)
@@ -726,18 +785,25 @@ class AIBrain:
                 self._active_key_value = None
                 self.last_error = str(e)[:200]
                 print(f"   ❌ [API Keys] Client re-init failed: {e}")
-            return self.get_key_status()
+        self._configure_analysis_lane(reset_cooldowns=True)
+        return self.get_key_status()
 
     def get_key_status(self):
         with self._key_lock:
             count = len(Config.ALL_KEYS)
             active_idx = self.backup_key_index if (count > 0 and self.client is not None and 0 <= self.backup_key_index < count) else -1
+            with self._analysis_lock:
+                a_idx = self.analysis_key_index if (count > 0 and self.analysis_client is not None and 0 <= self.analysis_key_index < count) else -1
+                a_model = self.analysis_model_name
             return {
                 "configured": count > 0,
                 "count": count,
                 "active_index": active_idx,
                 "active_model": self.model_name,
                 "available_models": list(self.available_models),
+                "analysis_index": a_idx,
+                "analysis_model": a_model,
+                "analysis_models": list(self.analysis_models),
                 "client_ready": self.client is not None,
                 "last_error": self.last_error,
             }
@@ -955,6 +1021,220 @@ class AIBrain:
     def rotate_model(self):
         """Rotates the model if needed."""
         return self.handle_quota_or_capacity_error()
+
+    # =========================================================================
+    # DEDICATED "MESSAGE ANALYSIS" FLASH LANE (Separate Model + Key Rotation)
+    # =========================================================================
+    def _switch_analysis_slot_locked(self, target_key_idx: int, target_model_idx: int) -> bool:
+        """Switches the separate Message Analysis Flash client/model while holding _analysis_lock."""
+        rotated_key = False
+        if Config.ALL_KEYS:
+            target_key_idx = int(target_key_idx) % len(Config.ALL_KEYS)
+            if target_key_idx != self.analysis_key_index or self.analysis_client is None:
+                self.analysis_key_index = target_key_idx
+                new_key = Config.ALL_KEYS[self.analysis_key_index]
+                if genai is not None:
+                    try:
+                        self.analysis_client = genai.Client(api_key=new_key)
+                        self._analysis_active_key_value = new_key
+                        rotated_key = True
+                    except Exception as e:
+                        print(f"   ⚠️ [Message Analysis] Key Rotation Failed: {e}")
+        target_model_idx = int(target_model_idx) % len(self.analysis_models)
+        self.analysis_model_idx = target_model_idx
+        self.analysis_model_name = self.analysis_models[self.analysis_model_idx]
+        if rotated_key:
+            print(
+                f"   🔄 [Message Analysis] Rotated to Key #{self.analysis_key_index + 1} "
+                f"-> {self.analysis_model_name}"
+            )
+        else:
+            print(
+                f"   🔄 [Message Analysis] Switched Flash model on Key #{self.analysis_key_index + 1} "
+                f"-> {self.analysis_model_name}"
+            )
+        return rotated_key
+
+    def _analysis_slot_cooldown_remaining(self, key_idx: int, model_idx: int, now: float = None) -> float:
+        t = time.time() if now is None else now
+        pair_cd = max(0.0, float(self._analysis_pair_cooldown_until.get((key_idx, model_idx), 0.0)) - t)
+        model_cd = max(0.0, float(self._analysis_model_overload_until.get(model_idx, 0.0)) - t)
+        return max(pair_cd, model_cd)
+
+    def _mark_analysis_quota_or_overload(self, key_idx: int, model_idx: int, err_msg: str = ""):
+        now = time.time()
+        low = str(err_msg or "").lower()
+        retry_sec = 0
+        m_retry = re.search(r"retrydelay['\"]?\s*[:=]\s*['\"]?(\d+)s", low)
+        if m_retry:
+            try:
+                retry_sec = int(m_retry.group(1))
+            except Exception:
+                retry_sec = 0
+
+        with self._analysis_lock:
+            if "429" in low or "resource_exhausted" in low or "quota" in low or "rate limit" in low:
+                if "perday" in low or "per_day" in low or "daily" in low or retry_sec > 300:
+                    cd = min(max(retry_sec or 1800, 1800), 21600)
+                else:
+                    cd = max(retry_sec or 45, 30)
+                self._analysis_pair_cooldown_until[(key_idx, model_idx)] = now + cd
+            elif "503" in low or "unavailable" in low or "overloaded" in low:
+                self._analysis_model_overload_until[model_idx] = now + 20.0
+                self._analysis_pair_cooldown_until[(key_idx, model_idx)] = now + 20.0
+            elif "404" in low or "not found" in low or "deprecated" in low or "no longer available" in low:
+                # Retired/unknown model: cooldown globally for 1h so we skip it across all keys
+                self._analysis_model_overload_until[model_idx] = now + 3600.0
+                self._analysis_pair_cooldown_until[(key_idx, model_idx)] = now + 3600.0
+            elif "403" in low or "permission_denied" in low:
+                self._analysis_pair_cooldown_until[(key_idx, model_idx)] = now + 3600.0
+
+    def _select_next_analysis_slot(self, excluded_pairs=None, invalid_keys=None, include_current=False):
+        """
+        Finds the next healthy (key_idx, analysis_model_idx) for the Message Analysis Flash lane.
+        Steps through Flash models on the current analysis key first, then rotates API keys
+        in reverse order (Key #N -> Key #N-1 -> ... -> Key #1) to avoid colliding with Main Reply Brain.
+        """
+        excl = excluded_pairs or set()
+        bad_keys = invalid_keys or set()
+        now = time.time()
+
+        with self._analysis_lock:
+            n_keys = max(1, len(Config.ALL_KEYS))
+            n_models = len(self.analysis_models)
+            cur_k = self.analysis_key_index % n_keys
+            cur_m = self.analysis_model_idx % n_models
+
+            ordered = []
+            if include_current:
+                ordered.append((cur_k, cur_m))
+            for m in range(cur_m + 1, n_models):
+                ordered.append((cur_k, m))
+            for k_off in range(1, n_keys):
+                k = (cur_k - k_off) % n_keys
+                for m in range(0, n_models):
+                    ordered.append((k, m))
+            for m in range(0, cur_m):
+                ordered.append((cur_k, m))
+
+            # Pass 1: completely healthy Flash slot
+            for k, m in ordered:
+                if k in bad_keys or (k, m) in excl:
+                    continue
+                if self._analysis_slot_cooldown_remaining(k, m, now=now) <= 0.0:
+                    if k == cur_k and m == cur_m and self.analysis_client is not None:
+                        return True, False
+                    return True, self._switch_analysis_slot_locked(k, m)
+
+            # Pass 2: brief transient cooldown (<120s, e.g. 503 spike) — never retry daily-429/404 slots!
+            best_cand = None
+            best_rem = float("inf")
+            for k, m in ordered:
+                if k in bad_keys or (k, m) in excl:
+                    continue
+                rem = self._analysis_slot_cooldown_remaining(k, m, now=now)
+                if rem >= 300.0:
+                    continue
+                if rem < best_rem:
+                    best_rem = rem
+                    best_cand = (k, m)
+            if best_cand is not None:
+                k, m = best_cand
+                if k == cur_k and m == cur_m and self.analysis_client is not None:
+                    return True, False
+                return True, self._switch_analysis_slot_locked(k, m)
+
+            return False, False
+
+    def analyze_message_flash(self, prompt: str, task_label: str = "Message Analysis"):
+        """
+        Runs lightweight message relevance / media-curiosity classification on the separate
+        Gemini Flash rotation lane (independent Flash models + API key rotation + cooldowns).
+        Never alters or consumes the Main Reply Brain's active key/model state.
+        """
+        if not Config.ALL_KEYS or genai is None:
+            return None
+
+        with self._analysis_lock:
+            if self.analysis_client is None:
+                self._configure_analysis_lane(reset_cooldowns=False)
+
+        exhausted_pairs = set()
+        invalid_keys = set()
+        max_attempts = max(6, len(Config.ALL_KEYS) * len(self.analysis_models) + 2)
+
+        found_slot, _ = self._select_next_analysis_slot(
+            excluded_pairs=exhausted_pairs,
+            invalid_keys=invalid_keys,
+            include_current=True,
+        )
+        if not found_slot:
+            print(f"   ⚠️ [{task_label}] All Flash analysis models/keys currently on quota cooldown.")
+            return None
+
+        for _ in range(max_attempts):
+            with self._analysis_lock:
+                client = self.analysis_client
+                model_name = self.analysis_model_name
+                key_idx = self.analysis_key_index
+                model_idx = self.analysis_model_idx
+
+            if not client:
+                return None
+            if key_idx in invalid_keys or (key_idx, model_idx) in exhausted_pairs:
+                return None
+            if self._analysis_slot_cooldown_remaining(key_idx, model_idx) >= 300.0:
+                return None
+
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=[prompt],
+                )
+                txt = getattr(response, "text", None)
+                if txt is not None and str(txt).strip():
+                    return str(txt).strip()
+                return None
+            except Exception as e:
+                e_str = str(e).lower()
+                exhausted_pairs.add((key_idx, model_idx))
+
+                if ("api_key_invalid" in e_str or "api key not valid" in e_str or
+                        "access_token_type_unsupported" in e_str or "api_key_service_blocked" in e_str or
+                        "401" in e_str or "unauthenticated" in e_str):
+                    invalid_keys.add(key_idx)
+                    if len(invalid_keys) >= max(1, len(Config.ALL_KEYS)):
+                        return None
+                    found_next, _ = self._select_next_analysis_slot(
+                        excluded_pairs=exhausted_pairs,
+                        invalid_keys=invalid_keys,
+                        include_current=False,
+                    )
+                    if not found_next:
+                        return None
+                    continue
+
+                if ("429" in e_str or "resource_exhausted" in e_str or "quota" in e_str or
+                        "rate limit" in e_str or "exhausted" in e_str or
+                        "403" in e_str or "permission_denied" in e_str or
+                        "503" in e_str or "unavailable" in e_str or "overloaded" in e_str or
+                        "404" in e_str or "not found" in e_str or "deprecated" in e_str or
+                        "no longer available" in e_str):
+                    self._mark_analysis_quota_or_overload(key_idx, model_idx, e_str)
+                    found_next, rotated_key = self._select_next_analysis_slot(
+                        excluded_pairs=exhausted_pairs,
+                        invalid_keys=invalid_keys,
+                        include_current=False,
+                    )
+                    if not found_next:
+                        return None
+                    time.sleep(0.20 if rotated_key else 0.10)
+                    continue
+
+                print(f"   ⚠️ [{task_label}] Flash error on {model_name}: {str(e)[:120]}")
+                return None
+
+        return None
 
     def upload_file(self, file_path):
         """Uploads a file (PDF, Audio, etc.) to Gemini using the File API."""

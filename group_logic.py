@@ -40,9 +40,9 @@ _GROUP_PACER_LOCK = threading.Lock()
 _GROUP_PACER_STATE = {}  # clean_group_key -> {last_reply_at, last_ai_call_at, last_media_dl_at, msgs_since_reply, reply_times}
 
 _GROUP_PACER_LIMITS = {
-    "chill":    {"cooldown_sec": 600.0, "min_msgs": 6, "max_per_hour": 2, "ai_gap_sec": 90.0},
-    "balanced": {"cooldown_sec": 300.0, "min_msgs": 4, "max_per_hour": 4, "ai_gap_sec": 45.0},
-    "active":   {"cooldown_sec": 150.0, "min_msgs": 2, "max_per_hour": 7, "ai_gap_sec": 25.0},
+    "chill":    {"cooldown_sec": 180.0, "min_msgs": 2, "max_per_hour": 6,  "ai_gap_sec": 25.0},
+    "balanced": {"cooldown_sec": 75.0,  "min_msgs": 1, "max_per_hour": 12, "ai_gap_sec": 12.0},
+    "active":   {"cooldown_sec": 35.0,  "min_msgs": 0, "max_per_hour": 20, "ai_gap_sec": 6.0},
 }
 
 
@@ -199,10 +199,11 @@ def _decide_group_media_curiosity(
     media_seconds=0,
 ):
     """
-    100% LOCAL, ZERO-API-COST decision on whether Udo wants to download & inspect
-    a group voice note or image right now.
+    Decides whether Udo wants to download & inspect a group voice note or image right now.
+    Uses fast local guards first (hard 60s cap, direct mentions, active thread, spam flyers, pacer),
+    then uses the SEPARATE Gemini Flash Message Analysis lane (brain.analyze_message_flash) so
+    relevance is judged intelligently without touching the Main Reply Brain's quota!
     Returns (want_download: bool, priority: str ['MUST'|'CURIOUS'|'SKIP'], reason: str).
-    Zero downloads and ZERO Gemini API calls happen when Udo decides SKIP!
     """
     max_vn_sec = int(getattr(Config, "MAX_VOICE_NOTE_SECONDS", 60) or 60)
     # Hard 1-minute (60s) cap for voice note downloads
@@ -211,10 +212,6 @@ def _decide_group_media_curiosity(
 
     if is_mentioned:
         return True, "MUST", "direct_mention"
-
-    # Skip third-party quote-reply media (two other people exchanging VNs/photos)
-    if quote_text and str(quote_text).strip():
-        return False, "SKIP", "third_party_quote"
 
     caption = re.sub(
         r"\[(?:voice\s*note|image\s*attached|photo\s*attached|audio[^\]]*|document[^\]]*)\]",
@@ -226,51 +223,79 @@ def _decide_group_media_curiosity(
     if caption and (_SPAM_MEDIA_CAPTION_RE.search(caption) or _BROADCAST_GROUP_RE.search(caption)):
         return False, "SKIP", "local_spam_caption"
 
-    # Active thread continuation (LOCAL check — 0 API calls):
-    # If Udo ('Me:') spoke in the last 3 lines of this group, someone dropping a VN/photo right after
-    # is very likely answering/explaining to Udo. Guard against multi-file bursts (90s spacing).
     recent_history = ""
     try:
-        recent_history = brain.history.get_full_context(group_name, limit=4) or ""
+        recent_history = brain.history.get_full_context(group_name, limit=6) or ""
     except Exception:
         recent_history = ""
 
+    # Immediate active-thread continuation (Udo 'Me:' spoke in the last 3 lines -> expected explanation)
     recent_lines = [ln.strip() for ln in recent_history.splitlines() if ln.strip()]
     tail_3 = recent_lines[-3:] if recent_lines else []
     udo_just_spoke = any(("] Me:" in ln or ln.startswith("Me:")) for ln in tail_3)
-    if udo_just_spoke:
+    if udo_just_spoke and not (quote_text and str(quote_text).strip()):
         with _GROUP_PACER_LOCK:
             entry = _get_group_pacer_entry(group_name)
             last_dl = float(entry.get("last_media_dl_at", 0.0))
         if (time.time() - last_dl) >= 90.0:
             return True, "MUST", "local_active_thread"
-        return False, "SKIP", "active_thread_media_burst_guard"
 
-    # Check per-group organic pacing budget BEFORE downloading random non-mentioned media
+    # Check per-group organic pacing budget BEFORE analyzing or downloading random media
     budget_ok, budget_reason = _check_group_organic_budget(group_name, level=level)
     if not budget_ok:
         return False, "SKIP", f"pacer_{budget_reason}"
 
-    # Selective zero-API local curiosity (conservative to preserve quota & stay human)
-    base_by_level = {"chill": 0.08, "balanced": 0.14, "active": 0.25}
-    chance = base_by_level.get(str(level or "balanced").lower(), 0.14)
+    # Use dedicated Flash Message Analysis lane to judge if this group VN/image is relevant & worth checking
+    if media_type == "audio":
+        dur_tag = f" ({int(media_seconds)}s)" if int(media_seconds or 0) > 0 else ""
+        media_label = f"Voice Note{dur_tag}"
+        action_verb = "listen to"
+    else:
+        media_label = "Image/Photo"
+        action_verb = "look at"
 
-    if caption and (
-        _GAMING_CHALLENGE_RE.search(caption)
-        or _ACADEMIC_TOPIC_RE.search(caption)
-        or "?" in caption
-    ):
-        chance += 0.15
+    caption_note = f' with caption: "{caption[:160]}"' if caption else " (no caption)"
+    quote_note = f' replying to "{str(quote_text)[:120]}"' if quote_text else ""
 
-    sender_clean = clean_name(sender)
-    is_vip_sender = any(clean_name(vip) in sender_clean for vip in getattr(Config, "VIP_PEOPLE", []))
-    if is_vip_sender:
-        chance += 0.08
+    prompt = (
+        f"You are {Config.MY_NAME} (aka {', '.join(Config.MY_NICKNAMES)}), a student chatting casually in the WhatsApp group \"{group_name}\".\n"
+        f"{sender} just sent a {media_label}{caption_note}{quote_note}.\n\n"
+        f"Recent group chat history:\n{recent_history.strip() or '(no recent history)'}\n\n"
+        f"Decide if YOU (Udo) should download and {action_verb} this right now:\n"
+        "- MUST: You ('Me') were part of this conversation or waiting for an update/explanation, OR the caption/thread is an active topic you're engaged in.\n"
+        "- CURIOUS: It looks like lively banter, an interesting story/gist from a friend, a funny meme/screenshot, gaming squad, or campus/IT discussion worth checking out.\n"
+        "- SKIP: It looks like spam, a flyer/promo/ad, a forwarded broadcast, or irrelevant side noise that doesn't concern you.\n\n"
+        "Output ONLY ONE word: MUST, CURIOUS, or SKIP."
+    )
 
-    chance = min(0.40, max(0.05, chance))
-    if random.random() < chance:
-        return True, "CURIOUS", f"local_curious_yes_{chance:.2f}"
-    return False, "CURIOUS", f"local_curious_pass_{chance:.2f}"
+    verdict = ""
+    try:
+        if hasattr(brain, "analyze_message_flash"):
+            raw = brain.analyze_message_flash(prompt, task_label="Group Media Analysis")
+            verdict = str(raw or "").strip().upper()
+    except Exception:
+        verdict = ""
+
+    if "MUST" in verdict:
+        return True, "MUST", "flash_context_expected"
+    if "SKIP" in verdict:
+        return False, "SKIP", "flash_skip"
+
+    # CURIOUS (or lightweight fallback if Flash lane is temporarily unavailable)
+    if "CURIOUS" in verdict or (not verdict and (warm_recent or udo_just_spoke)):
+        base_by_level = {"chill": 0.25, "balanced": 0.45, "active": 0.65}
+        chance = base_by_level.get(str(level or "balanced").lower(), 0.45)
+        if caption and (_GAMING_CHALLENGE_RE.search(caption) or _ACADEMIC_TOPIC_RE.search(caption) or "?" in caption):
+            chance += 0.15
+        sender_clean = clean_name(sender)
+        if any(clean_name(vip) in sender_clean for vip in getattr(Config, "VIP_PEOPLE", [])):
+            chance += 0.10
+        chance = min(0.80, max(0.15, chance))
+        if random.random() < chance:
+            return True, "CURIOUS", f"flash_curious_yes_{chance:.2f}"
+        return False, "CURIOUS", f"flash_curious_pass_{chance:.2f}"
+
+    return False, "SKIP", "flash_fallback_skip"
 
 
 _OBVIOUS_GROUP_NOISE_PHRASES = {
@@ -282,14 +307,15 @@ _OBVIOUS_GROUP_NOISE_PHRASES = {
     "for real", "exact", "exactly", "sure", "word", "facts", "mood", "same here",
     "na true", "i swear", "no wahala", "e go be", "yes o", "true talk", "my bad",
     "thanks", "thank you", "noted", "roger", "sharp", "valid", "fair enough",
+    "amen", "hbd", "god bless", "god bless you", "happy birthday",
 }
 
 
 def _is_obvious_group_noise(message: str) -> bool:
     """
-    Zero-cost fast filter for non-mentioned group messages that are purely emojis,
-    punctuation, or 1-2 word filler/laughter ('Omo', '😭😭', 'lol', 'ok', '!!!!!!!').
-    Saves Gemini API quota and eliminates multi-second stalls on busy group noise.
+    Fast pre-filter for truly contentless group noise (empty strings, stickers,
+    pure emojis, pure punctuation like '!!!!!!!', and 1-2 word filler like 'ok'/'lol'/'God bless you').
+    Never blocks actual group conversation sentences or debates — those go to Flash Message Analysis!
     """
     txt = str(message or "").strip()
     if not txt:
@@ -303,11 +329,9 @@ def _is_obvious_group_noise(message: str) -> bool:
     alnum = re.sub(r"\s+", " ", alnum).strip()
     if not alnum:
         return True
-    # Collapse stretched filler letters (e.g. 'omoooo' -> 'omo', 'lmaooo' -> 'lmao', 'hmmmm' -> 'hm')
     collapsed = " ".join(re.sub(r"(.)\1{2,}", r"\1", w) for w in alnum.split())
     if alnum in _OBVIOUS_GROUP_NOISE_PHRASES or collapsed in _OBVIOUS_GROUP_NOISE_PHRASES:
         return True
-    # Pure repeated laughter like 'hahahahaha' or 'ahahah'
     if re.fullmatch(r"(?:ha|he|ja|ah|lo)+h?", collapsed.replace(" ", "")):
         return True
     return False
@@ -315,45 +339,27 @@ def _is_obvious_group_noise(message: str) -> bool:
 
 def analyze_group_intent_local(group_name, message, sender, quote_text=None):
     """
-    100% LOCAL, ZERO-API-COST group message relevance & intent classifier.
-    Filters out noise, greetings, broadcasts, short low-signal comments, and third-party
-    quoted side-conversations BEFORE touching any Gemini API key.
-    Returns one of:
-      CHALLENGE | ACADEMIC | REQUEST | QUESTION | TOPIC_BANTER | SIDE_CHAT | NOISE
+    Lightweight local fallback intent classifier used ONLY if the dedicated Flash
+    Message Analysis lane is unavailable or all Flash keys are temporarily exhausted.
     """
     txt = str(message or "").strip()
     if len(txt) < 2 or _is_obvious_group_noise(txt):
-        return "NOISE"
+        return "IRRELEVANT"
 
     low = txt.lower()
     if _IRRELEVANT_GROUP_START_RE.search(low) or _BROADCAST_GROUP_RE.search(low):
-        return "NOISE"
+        return "IRRELEVANT"
 
     words = re.findall(r"[a-zA-Z0-9']+", low)
     word_count = len(words)
     if word_count == 0:
-        return "NOISE"
+        return "IRRELEVANT"
 
     has_gaming = bool(_GAMING_CHALLENGE_RE.search(low))
     has_academic = bool(_ACADEMIC_TOPIC_RE.search(low))
     has_question = ("?" in txt) or bool(_OPEN_QUESTION_START_RE.search(low))
     has_request = bool(_REQUEST_GROUP_RE.search(low))
 
-    # Walls of text without a question/gaming/request signal are usually forwarded broadcasts/announcements
-    if word_count > 55 and not (has_question or has_gaming or has_request):
-        return "NOISE"
-
-    # --- THIRD-PARTY QUOTE-REPLY GUARD ---
-    # Direct quote-replies to Udo are already handled by is_mentioned BEFORE this function runs.
-    # Any quote_text here means Member A is explicitly replying to Member B (side-conversation).
-    if quote_text and str(quote_text).strip():
-        if has_gaming:
-            return "CHALLENGE"
-        if has_academic and (has_question or has_request):
-            return "ACADEMIC"
-        return "SIDE_CHAT"
-
-    # --- STANDALONE MESSAGES DIRECTED AT THE GROUP ---
     if has_gaming:
         return "CHALLENGE"
     if has_academic and (has_question or has_request):
@@ -362,19 +368,68 @@ def analyze_group_intent_local(group_name, message, sender, quote_text=None):
         return "REQUEST"
     if has_question and word_count >= 4:
         return "QUESTION"
-
-    # Short non-question comments (< 6 words) in groups rarely need an AI chime-in
-    if word_count < 6:
-        return "NOISE"
-
-    return "TOPIC_BANTER"
+    if word_count < 5:
+        return "IRRELEVANT"
+    return "BANTER"
 
 
 def get_ai_intent(brain, group_name, message, sender, quote_text=None):
     """
-    Backwards-compatible entry point for group intent classification.
-    Now runs 100% LOCALLY at ZERO Gemini API cost via analyze_group_intent_local().
+    Uses the SEPARATE Gemini Flash Message Analysis lane (brain.analyze_message_flash)
+    with its own Flash model + API key rotation to accurately distinguish RELEVANT
+    group messages from IRRELEVANT noise/private side-chats/spam.
+    Falls back to analyze_group_intent_local() only if the Flash lane is unavailable.
     """
+    txt = str(message or "").strip()
+    if len(txt) < 2 or _is_obvious_group_noise(txt):
+        return "IRRELEVANT"
+
+    low = txt.lower()
+    if _BROADCAST_GROUP_RE.search(low):
+        return "IRRELEVANT"
+
+    recent_history = ""
+    try:
+        recent_history = brain.history.get_full_context(group_name, limit=6) or ""
+    except Exception:
+        recent_history = ""
+
+    extra_context = ""
+    if recent_history.strip():
+        extra_context += f"\n[Recent Group History:\n{recent_history.strip()}]\n"
+    if quote_text:
+        extra_context += f"\n[User is quote-replying to: \"{str(quote_text)[:160]}\"]"
+
+    prompt = (
+        f"You are a fast relevance classifier for {Config.MY_NAME} (aka {', '.join(Config.MY_NICKNAMES)}) "
+        f"in the WhatsApp group \"{group_name}\".\n"
+        f"Message from {sender}: \"{txt[:350]}\"{extra_context}\n\n"
+        "Classify whether this message is RELEVANT for Udo to naturally interact with or IRRELEVANT:\n"
+        "1. ACADEMIC - School/exam/assignment/timetable/coding/IT/SIWES question or useful discussion.\n"
+        "2. CHALLENGE - Gaming (eFootball/FIFA/CODM), 1v1, squad talk, or room code.\n"
+        "3. REQUEST - Someone asking the group for help, info, notes, or a favor.\n"
+        "4. QUESTION - An open question to the group that Udo can naturally answer or weigh in on.\n"
+        "5. ROAST_BOT - Teasing, joking about, or calling out Udo.\n"
+        "6. BANTER - Engaging group gist, funny joke, relatable story, football/campus/Nigeria debate, or lively banter Udo can naturally chime into (even if they quoted someone else as part of an open group discussion).\n"
+        "7. IRRELEVANT - Strictly private 1-on-1 question directed ONLY at one other named person (e.g. 'my question to you is...' to someone else), boring logistics/attendance/admin notices, greetings/blessings ('God bless you', 'Happy Sunday', 'HBD'), promos/ads/broadcasts, or low-value filler that Udo should ignore.\n\n"
+        "Output ONLY ONE word: ACADEMIC, CHALLENGE, REQUEST, QUESTION, ROAST_BOT, BANTER, or IRRELEVANT."
+    )
+
+    try:
+        if hasattr(brain, "analyze_message_flash"):
+            raw = brain.analyze_message_flash(prompt, task_label="Group Relevance")
+            if raw:
+                cleaned = str(raw).strip().upper().replace(".", "")
+                for label in ("IRRELEVANT", "ACADEMIC", "CHALLENGE", "REQUEST", "ROAST_BOT", "QUESTION", "BANTER"):
+                    if label in cleaned:
+                        return label
+                if "NOISE" in cleaned or "IGNORE" in cleaned or "SKIP" in cleaned:
+                    return "IRRELEVANT"
+                if "STORY" in cleaned or "ROAST" in cleaned:
+                    return "BANTER"
+    except Exception:
+        pass
+
     return analyze_group_intent_local(group_name, message, sender, quote_text=quote_text)
 
 
@@ -422,18 +477,20 @@ def _passes_security_and_bans(bot, group_name, sender, message, is_mentioned):
 
 def _decide_reply_from_intent(intent, engagement_score=0.5, level="balanced", warm_recent=False):
     """
-    Determines if the bot should chime in organically based on local intent, learned group
-    engagement, and live settings. Deliberately selective so Udo acts human and preserves quota.
+    Determines if Udo should chime in organically once Flash Message Analysis has confirmed
+    the message is relevant (IRRELEVANT / NOISE always returns False).
     """
     probabilities = {
-        "CHALLENGE": 0.72,
-        "ROAST_BOT": 0.85,
-        "ACADEMIC": 0.40,
-        "REQUEST": 0.35,
-        "QUESTION": 0.28,
-        "TOPIC_BANTER": 0.10,
-        "STORY": 0.10,
-        "ROAST_OTHER": 0.08,
+        "ROAST_BOT": 0.90,
+        "CHALLENGE": 0.85,
+        "ACADEMIC": 0.60,
+        "REQUEST": 0.60,
+        "QUESTION": 0.55,
+        "BANTER": 0.45,
+        "TOPIC_BANTER": 0.40,
+        "STORY": 0.40,
+        "ROAST_OTHER": 0.35,
+        "IRRELEVANT": 0.0,
         "SIDE_CHAT": 0.0,
         "NOISE": 0.0,
     }
@@ -441,12 +498,11 @@ def _decide_reply_from_intent(intent, engagement_score=0.5, level="balanced", wa
     if base <= 0.0:
         return False
 
-    level_mult = {"chill": 0.55, "balanced": 1.0, "active": 1.45}.get(str(level or "balanced").lower(), 1.0)
-    # Gentle scaling with learned engagement (0.30 -> ~0.82x, 1.0 -> 1.10x)
-    score_mult = 0.70 + (0.40 * min(1.0, max(0.0, float(engagement_score or 0.0))))
-    warm_bonus = 0.04 if warm_recent else 0.0
+    level_mult = {"chill": 0.65, "balanced": 1.0, "active": 1.35}.get(str(level or "balanced").lower(), 1.0)
+    score_mult = 0.75 + (0.35 * min(1.0, max(0.0, float(engagement_score or 0.0))))
+    warm_bonus = 0.08 if warm_recent else 0.0
 
-    chance = min(0.85, max(0.03, (base * level_mult * score_mult) + warm_bonus))
+    chance = min(0.90, max(0.08, (base * level_mult * score_mult) + warm_bonus))
     return random.random() < chance
 
 
@@ -547,7 +603,8 @@ def _confirm_group_quote_target(brain, locked_quote: dict, reply_text: str, rece
 def handle_group(bot, brain, group_name, sender, message, vip_image, quote_element=None, quote_text=None,
                  is_quote_reply_to_me=False, is_target_group=False, document_path=None, audio_path=None,
                  quote_id=None, engagement_profile=None, bot_settings=None,
-                 recent_group_candidates=None, raw_quote_text=None, media_meta=None):
+                 recent_group_candidates=None, raw_quote_text=None, media_meta=None,
+                 freshness_probe=None):
     msg_lower = message.lower()
 
     # --- 0. IGNORE BOTS & MEDIA ARTIFACTS & @ALL PINGS ---
@@ -615,7 +672,20 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
     if not is_mentioned:
         _note_group_message_seen(group_name)
 
-    # --- 4. ON-DEMAND GROUP MEDIA CURIOSITY & ZERO-API LOCAL INTENT ANALYSIS ---
+        # --- FRESHNESS GUARD (Checkpoint 1: NEVER analyze or reply to older/stale group messages!) ---
+        if callable(freshness_probe):
+            try:
+                age_sec, newer_count = freshness_probe()
+                if age_sec > 75.0 or newer_count >= 2:
+                    print(
+                        f"   ⏭️ [Stale Skip] '{group_name}': msg is {int(age_sec)}s old / "
+                        f"{int(newer_count)} newer msgs arrived — skipping older message (0 API calls)"
+                    )
+                    return None
+            except Exception:
+                pass
+
+    # --- 4. ON-DEMAND GROUP MEDIA CURIOSITY & DEDICATED FLASH MESSAGE ANALYSIS ---
     meta = media_meta if isinstance(media_meta, dict) else {}
     media_type = str(meta.get("media_type") or "").strip().lower()
     if not media_type:
@@ -659,7 +729,7 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                 media_seconds=media_seconds,
             )
             dur_note = f", {media_seconds}s" if media_seconds > 0 else ""
-            print(f"   🎧 [Group Audio] '{group_name}' ({sender}{dur_note}) -> {media_priority} ({cur_reason}, 0 API filter)")
+            print(f"   🎧 [Group Audio] '{group_name}' ({sender}{dur_note}) -> {media_priority} ({cur_reason})")
             if not want_dl:
                 print("   ⏭️ [Group Audio] Skipping download (Udo passed on listening).")
                 return None
@@ -717,15 +787,15 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
     elif media_type == "image":
         if not group_image_enabled:
             if not is_mentioned:
+                caption_only = re.sub(r"\[image\s+attached\]", "", message, flags=re.IGNORECASE).strip()
+                if len(caption_only) < 3 or _is_obvious_group_noise(caption_only):
+                    return None
                 budget_ok, budget_reason = _check_group_organic_budget(group_name, level=engagement_level)
                 if not budget_ok:
-                    print(f"   ⏭️ [Group Pacer] '{group_name}' skipped image caption ({budget_reason}, 0 API calls)")
+                    print(f"   ⏭️ [Group Pacer] '{group_name}' skipped image caption ({budget_reason})")
                     return None
-                caption_only = re.sub(r"\[image\s+attached\]", "", message, flags=re.IGNORECASE).strip()
-                if len(caption_only) < 3:
-                    return None
-                intent = analyze_group_intent_local(group_name, caption_only, sender, quote_text=quote_text)
-                if intent in ("NOISE", "SIDE_CHAT"):
+                intent = get_ai_intent(brain, group_name, caption_only, sender, quote_text=quote_text)
+                if intent in ("IRRELEVANT", "NOISE", "SIDE_CHAT"):
                     return None
                 should_reply = _decide_reply_from_intent(
                     intent,
@@ -748,7 +818,7 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                 level=engagement_level,
                 warm_recent=warm_recent,
             )
-            print(f"   🖼️ [Group Image] '{group_name}' ({sender}) -> {media_priority} ({cur_reason}, 0 API filter)")
+            print(f"   🖼️ [Group Image] '{group_name}' ({sender}) -> {media_priority} ({cur_reason})")
             if not want_dl:
                 print("   ⏭️ [Group Image] Skipping download (Udo passed on inspecting).")
                 return None
@@ -795,18 +865,25 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
             if dl.get("ok") and dl.get("file_path"):
                 active_doc_path = dl["file_path"]
     else:
-        # 100% ZERO-API LOCAL FILTER + ORGANIC PACER (never burns Gemini quota on group chatter!)
-        intent = analyze_group_intent_local(group_name, message, sender, quote_text=quote_text)
-        if intent in ("NOISE", "SIDE_CHAT"):
-            print(f"   ⏭️ [Local Skip: {intent}] '{group_name}': '{message[:30]}' (0 API calls)")
+        # 1. Instant 0-API skip strictly for contentless noise (stickers, pure emojis, '!!!!!!!', 'ok', 'lol')
+        if _is_obvious_group_noise(message):
+            print(f"   ⏭️ [Noise Skip] '{group_name}': '{message[:30]}' (0 API calls)")
             return None
 
+        # 2. Check organic pacing budget BEFORE spending a Flash analysis call
         budget_ok, budget_reason = _check_group_organic_budget(group_name, level=engagement_level)
         if not budget_ok:
-            print(f"   ⏭️ [Group Pacer] '{group_name}' ({intent}) skipped -> {budget_reason} (0 API calls)")
+            print(f"   ⏭️ [Group Pacer] '{group_name}' skipped -> {budget_reason} (0 API calls)")
             return None
 
-        print(f"   🔍 [Local Filter] '{group_name}' (level={engagement_level}) -> {intent} (0 API calls)")
+        # 3. Dedicated Gemini Flash Message Analysis lane (separate Flash model + API key rotation!)
+        intent = get_ai_intent(brain, group_name, message, sender, quote_text=quote_text)
+        a_model = getattr(brain, "analysis_model_name", "flash")
+        a_key_num = int(getattr(brain, "analysis_key_index", 0)) + 1
+        print(f"   🔎 [Flash Analysis | {a_model} Key #{a_key_num}] '{group_name}' -> {intent}")
+        if intent in ("IRRELEVANT", "NOISE", "SIDE_CHAT"):
+            return None
+
         should_reply = _decide_reply_from_intent(
             intent,
             engagement_score=effective_score,
@@ -851,9 +928,8 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                 )
         elif not is_mentioned and intent:
             full_context += (
-                f" [System Note: You are lurking in this group chat and locally flagged this as {intent}. "
-                "RELEVANCE CHECK: Reply ONLY if this message is genuinely relevant and you have something sharp, witty, or helpful to add. "
-                "If it's irrelevant side-talk, another person's drama, or doesn't really need your input, output strictly [IGNORE].]"
+                f" [System Note: Message Analysis flagged this group message as {intent}. "
+                "Reply naturally, briefly, and sharply if you have a good response — output [IGNORE] ONLY if it genuinely doesn't make sense to reply.]"
             )
 
         full_context += (
@@ -888,6 +964,19 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                 if "[SILENT_ALARM]" in reply:
                     bot.mark_as_unread()
                 return reply
+
+            # --- FRESHNESS GUARD (Checkpoint 2: Never send an outdated organic reply if chat moved on!) ---
+            if not is_mentioned and callable(freshness_probe):
+                try:
+                    age_sec, newer_count = freshness_probe()
+                    if age_sec > 110.0 or newer_count >= 3:
+                        print(
+                            f"   ⏭️ [Stale Abort] '{group_name}': chat moved on ({int(age_sec)}s old, "
+                            f"{int(newer_count)} newer msgs) — dropping late organic reply."
+                        )
+                        return None
+                except Exception:
+                    pass
 
             # Enrich locked_quote["text"] (NOT raw_text!) with visual breakdown so quote verifier sees image contents
             if img_to_analyze is not None and hasattr(brain, "get_image_analysis"):

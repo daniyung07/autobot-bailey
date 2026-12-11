@@ -234,6 +234,7 @@ class UdoBaileysProcessor:
         self._last_owner_reply_at = {}       # lookup key -> epoch seconds
         self._manual_takeover_until = {}     # lookup key -> epoch seconds
         self._recent_group_msgs = {}         # group jid -> list of recent {id, sender, text, raw_text, ts}
+        self._group_msg_seq = {}             # group jid -> monotonic inbound sequence number
         self._logged_activity_ids = deque(maxlen=400)
         self._logged_activity_set = set()
         self.dm_burst_window = float(getattr(Config, "BAILEYS_DM_BURST_WAIT", 2.2))
@@ -241,6 +242,14 @@ class UdoBaileysProcessor:
         self.owner_takeover_sec = float(getattr(Config, "OWNER_TAKEOVER_COOLDOWN_SEC", 35))
         self.max_typing_wait = 8.0
         self.bot.set_owner_abort_hook(self.owner_replied_since)
+
+    def get_newer_group_msg_count(self, group_jid: str, msg_seq: int) -> int:
+        gid = str(group_jid or "").strip()
+        if not gid or int(msg_seq or 0) <= 0:
+            return 0
+        with self._lock:
+            cur = int(self._group_msg_seq.get(gid, 0))
+        return max(0, cur - int(msg_seq))
 
     def _record_inbound_activity_once(self, msg_id: str, contact: str, sender_name: str, is_group: bool, text: str, media_seconds: int = 0):
         txt = str(text or "").strip()
@@ -542,6 +551,12 @@ class UdoBaileysProcessor:
         is_group = bool(ev.get("is_group"))
         raw_text = str(ev.get("text") or "").strip()
 
+        if is_group:
+            with self._lock:
+                seq = int(self._group_msg_seq.get(chat_jid, 0)) + 1
+                self._group_msg_seq[chat_jid] = seq
+            ev["_group_seq"] = seq
+
         # Surface incoming messages in Live Activity Feed immediately (never blocked behind Gemini/lock!)
         if raw_text:
             if is_group:
@@ -747,6 +762,9 @@ class UdoBaileysProcessor:
                 "media_seconds": int(ev.get("media_seconds") or 0),
                 "media_bytes": int(ev.get("media_bytes") or 0),
                 "media_filename": str(ev.get("media_filename") or "").strip(),
+                "ts_epoch": float(ts_epoch or time.time()),
+                "received_at": float(ev.get("_received_at") or ts_epoch or time.time()),
+                "group_seq": int(ev.get("_group_seq") or 0),
                 "element": msg_id,
             }
             msgs_to_process.append(item)
@@ -1001,7 +1019,8 @@ class UdoBaileysProcessor:
         is_target_grp = _is_target_group(contact) if is_group else False
         live_settings = Config.get_bot_settings(db=db)
         group_profile = db.get_group_engagement(resolved_chat_jid or chat_jid, contact) if is_group else None
-        for m in msgs_to_process:
+        total_in_batch = len(msgs_to_process)
+        for batch_idx, m in enumerate(msgs_to_process):
             scheduled_event = extract_schedule_events(self.brain, m)
             if scheduled_event:
                 trigger_custom_alarm(self.bot, f"📅 Event: {scheduled_event}\nFrom: {m['sender']}")
@@ -1014,6 +1033,12 @@ class UdoBaileysProcessor:
 
             reply = None
             if is_group:
+                is_direct_ping_m = bool(m.get("is_reply_to_me")) or self._has_nickname_mention(m.get("text", ""))
+                # Never analyze or reply organically to older messages inside the same burst — only direct mentions + LATEST msg!
+                if total_in_batch > 1 and batch_idx < (total_in_batch - 1) and not is_direct_ping_m:
+                    print(f"   ⏭️ [Burst Skip] Skipping older message #{batch_idx + 1}/{total_in_batch} in '{contact}'")
+                    continue
+
                 recent_candidates = self._get_recent_group_candidates(resolved_chat_jid or chat_jid, max_age_sec=120.0)
                 group_media_meta = {
                     "msg_id": m.get("id") or "",
@@ -1025,6 +1050,17 @@ class UdoBaileysProcessor:
                     "quoted_msg_id": m.get("quoted_msg_id") or "",
                     "quoted_media_type": m.get("quoted_media_type") or "",
                 }
+
+                rec_at = float(m.get("received_at") or time.time())
+                ts_ep = float(m.get("ts_epoch") or rec_at)
+                delivery_lag = (rec_at - ts_ep) if (rec_at - ts_ep) > 180.0 else 0.0
+                msg_seq = int(m.get("group_seq") or 0)
+
+                def _freshness_probe(_rec=rec_at, _lag=delivery_lag, _seq=msg_seq, _jid=chat_jid):
+                    age_s = max(0.0, time.time() - _rec) + _lag
+                    newer_n = self.get_newer_group_msg_count(_jid, _seq)
+                    return age_s, newer_n
+
                 reply = group_logic.handle_group(
                     self.bot,
                     self.brain,
@@ -1044,6 +1080,7 @@ class UdoBaileysProcessor:
                     recent_group_candidates=recent_candidates,
                     raw_quote_text=m.get("raw_text", m["text"]),
                     media_meta=group_media_meta,
+                    freshness_probe=_freshness_probe,
                 )
                 if reply is None:
                     print("        (Silent - No Trigger)")
