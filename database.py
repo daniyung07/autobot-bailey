@@ -1565,6 +1565,8 @@ class UdoDB:
         "group_cooldown_sec": 15,
         "dm_cooldown_sec": 35,
         "always_reply_mentions": True,
+        "group_audio_analysis": True,
+        "group_image_analysis": True,
     }
 
     @classmethod
@@ -1606,6 +1608,10 @@ class UdoDB:
             out["auto_learn_groups"] = bool(raw.get("auto_learn_groups"))
         if "always_reply_mentions" in raw:
             out["always_reply_mentions"] = bool(raw.get("always_reply_mentions"))
+        if "group_audio_analysis" in raw:
+            out["group_audio_analysis"] = bool(raw.get("group_audio_analysis"))
+        if "group_image_analysis" in raw:
+            out["group_image_analysis"] = bool(raw.get("group_image_analysis"))
         for key, lo, hi in (("group_cooldown_sec", 0, 180), ("dm_cooldown_sec", 0, 180)):
             if key in raw and raw.get(key) is not None and str(raw.get(key)).strip() != "":
                 try:

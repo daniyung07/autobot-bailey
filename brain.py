@@ -1766,6 +1766,14 @@ class AIBrain:
             image_data = cached_raw_img
             print("   🔍 [Full-Detail Visual Re-Scan] Re-attaching original image so Udo sees every single detail.")
 
+        live_bot_settings = Config.get_bot_settings() if hasattr(Config, "get_bot_settings") else {}
+        group_img_enabled = bool(getattr(Config, "ENABLE_IMAGE_ANALYSIS_GROUP", True)) and bool(
+            live_bot_settings.get("group_image_analysis", True)
+        )
+        group_aud_enabled = bool(getattr(Config, "ENABLE_AUDIO_ANALYSIS_GROUP", True)) and bool(
+            live_bot_settings.get("group_audio_analysis", True)
+        )
+
         should_analyze_image = False
         if image_data:
             if is_dm:
@@ -1779,7 +1787,7 @@ class AIBrain:
                         "send as file? cant view this one",
                         "whats in the image? it wont load for me"
                     ])
-            elif is_group and Config.ENABLE_IMAGE_ANALYSIS_GROUP:
+            elif is_group and group_img_enabled:
                 should_analyze_image = True
             else:
                 image_data = None
@@ -1833,7 +1841,10 @@ class AIBrain:
                     image_data = None
 
             if image_data is not None:
-                is_bare_image = len(re.sub(r"\[(?:image|photo)\s+attached\]", "", str(message or ""), flags=re.IGNORECASE).strip()) < 4
+                clean_img_msg = re.sub(r"\[LOCKED\s+QUOTE\s+TARGET\s*:.*$", "", str(message or ""), flags=re.IGNORECASE | re.DOTALL)
+                clean_img_msg = re.sub(r"\[System\s+Note\s*:[^\]]*\]", "", clean_img_msg, flags=re.IGNORECASE)
+                clean_img_msg = re.sub(r"\[(?:image|photo)\s+attached\]", "", clean_img_msg, flags=re.IGNORECASE).strip()
+                is_bare_image = len(clean_img_msg) < 4
                 if wants_full_detail:
                     print("   🔎 [Exhaustive Vision Mode] Sending full image to Gemini with DO-NOT-SUMMARIZE directive.")
                     final_context_msg += (
@@ -1845,15 +1856,22 @@ class AIBrain:
                     )
                 else:
                     print("   👀 Visual photo detected. Feeding directly into unified multimodal reply (exhaustive hidden visual memory).")
-                    bare_img_intent_note = (
-                        "INTENT CHECK (NO CAPTION): Check HISTORY first! "
-                        "If they ALREADY asked for answers/solution/PDF, fulfill it directly (send `[CREATE_PDF: ...]` if PDF was asked). "
-                        "If it's an eFootball squad or gaming pic, react naturally to ONE standout player/card + ask (e.g. 'crazy squad, is that van der sar in goal?' or 'is this your main team?'). "
-                        "If it's a meme, laugh naturally; if a selfie, keep it brief. "
-                        "If you are NOT sure why they sent this image/assignment/screenshot, DO NOT conclude or blindly solve everything — ask casually in clean English what it's for or what they want you to do with it ('whats this for?', 'what should i do with this?'). "
-                        if is_bare_image
-                        else ""
-                    )
+                    if is_bare_image and is_group:
+                        bare_img_intent_note = (
+                            "GROUP IMAGE CONTEXT (NO CAPTION): Inspect what is actually shown in this image AND check recent HISTORY to see what the group is discussing. "
+                            "If it connects to the ongoing group thread (e.g. a funny meme, proof/screenshot, eFootball squad, or reaction), drop a short natural comment like one of the guys. "
+                            "If it is unrelated to you and nobody tagged you directly, output `[IGNORE]` — do NOT randomly ask 'whats this for?' in a group unless tagged. "
+                        )
+                    elif is_bare_image:
+                        bare_img_intent_note = (
+                            "INTENT CHECK (NO CAPTION): Check HISTORY first! "
+                            "If they ALREADY asked for answers/solution/PDF, fulfill it directly (send `[CREATE_PDF: ...]` if PDF was asked). "
+                            "If it's an eFootball squad or gaming pic, react naturally to ONE standout player/card + ask (e.g. 'crazy squad, is that van der sar in goal?' or 'is this your main team?'). "
+                            "If it's a meme, laugh naturally; if a selfie, keep it brief. "
+                            "If you are NOT sure why they sent this image/assignment/screenshot, DO NOT conclude or blindly solve everything — ask casually in clean English what it's for or what they want you to do with it ('whats this for?', 'what should i do with this?'). "
+                        )
+                    else:
+                        bare_img_intent_note = ""
                     final_context_msg += (
                         f" [Photo Attached - {bare_img_intent_note}Respond naturally in your reply as Udo. "
                         "CRITICAL: At the VERY END of your reply, ALWAYS include a hidden exhaustive visual memory tag: "
@@ -2007,10 +2025,10 @@ class AIBrain:
             except Exception:
                 pass
 
-        # --- AUDIO VALIDATION (VOICE NOTES — DM ANALYSIS ENABLED) ---
-        cached_audio = self.get_last_audio_cached(chat_name) if is_dm else None
+        # --- AUDIO VALIDATION (VOICE NOTES — DM & ON-DEMAND GROUP ANALYSIS) ---
+        cached_audio = self.get_last_audio_cached(chat_name)
         if audio_path:
-            if is_group and not getattr(Config, "ENABLE_AUDIO_ANALYSIS_GROUP", False):
+            if is_group and not group_aud_enabled:
                 audio_path = None
             elif is_dm and not getattr(Config, "ENABLE_AUDIO_ANALYSIS_DM", True):
                 audio_path = None
@@ -2040,7 +2058,7 @@ class AIBrain:
         # --- FETCH FORMATTED HISTORY BEFORE AUDIO AUDIT (SO PASS 1 SEES REAL CONTEXT) ---
         full_history = self.history.get_formatted_history(chat_name, limit=20)
 
-        # --- TWO-PASS DM AUDIO AUDIT (HIGH-ACCURACY LISTENING + ANTI-OVERCONFIDENCE) ---
+        # --- TWO-PASS AUDIO AUDIT (HIGH-ACCURACY LISTENING + ANTI-OVERCONFIDENCE) ---
         audio_audit = None
         pass2_audio_path = audio_path
         if audio_path:
@@ -2056,10 +2074,10 @@ class AIBrain:
                 audio_audit = self.transcribe_and_audit_audio(audio_path, recent_history=full_history)
                 if audio_audit:
                     t_clean = audio_audit.get("transcript") or ""
-                    if is_dm:
-                        self.set_last_audio(chat_name, audio_path=audio_path, transcript=t_clean, audit=audio_audit)
+                    self.set_last_audio(chat_name, audio_path=audio_path, transcript=t_clean, audit=audio_audit)
                     if t_clean:
-                        self.history.save_chat(chat_name, "System", f"[Voice Note Transcript]: {t_clean}")
+                        vn_label = f"[Voice Note Transcript ({sender})]: {t_clean}" if is_group else f"[Voice Note Transcript]: {t_clean}"
+                        self.history.save_chat(chat_name, "System", vn_label)
 
             if audio_audit:
                 t_clean = audio_audit.get("transcript") or ""
@@ -2087,14 +2105,16 @@ class AIBrain:
             else:
                 # Pass 1 failed unexpectedly — seamlessly fall back to single-pass inline audio
                 final_context_msg += " [SYSTEM_NOTE: Voice Note/Audio attached directly. Listen carefully to the entire audio; if anything is unclear or missing context, ask instead of guessing.]"
-        elif is_dm and cached_audio and re.search(r"\b(?:vn|voice\s*note|audio|transcribe|what\s+did\s+(?:i|he|she|they)\s+say)\b", str(message or "").lower()):
+        elif cached_audio and re.search(r"\b(?:vn|voice\s*note|audio|transcribe|what\s+did\s+(?:i|he|she|they)\s+say)\b", str(message or "").lower()):
             if isinstance(cached_audio.get("audit"), dict):
                 audio_audit = cached_audio["audit"]
             if cached_audio.get("transcript"):
                 final_context_msg += f"\n[RECENT VOICE NOTE TRANSCRIPT (FROM MEMORY)]:\n{cached_audio['transcript']}\n"
 
         # Use spoken VN transcript for mirroring ONLY on fresh VN turns (not English follow-ups like "What did I say in the voice note")
-        msg_without_vn_tag = re.sub(r"\[(?:voice\s*note|audio[^\]]*)\]", "", str(message or ""), flags=re.IGNORECASE).strip()
+        msg_without_sys = re.sub(r"\[LOCKED\s+QUOTE\s+TARGET\s*:.*$", "", str(message or ""), flags=re.IGNORECASE | re.DOTALL)
+        msg_without_sys = re.sub(r"\[System\s+Note\s*:[^\]]*\]", "", msg_without_sys, flags=re.IGNORECASE)
+        msg_without_vn_tag = re.sub(r"\[(?:voice\s*note|audio[^\]]*)\]", "", msg_without_sys, flags=re.IGNORECASE).strip()
         spoken_lang_transcript = ((audio_audit or {}).get("transcript") or "") if (audio_path and len(msg_without_vn_tag) < 4) else ""
 
         from personalities import resolve_turn_language_directive
@@ -2307,21 +2327,31 @@ class AIBrain:
                     f"- Action: Tell them {lang_style_hint} what you heard in the voice note (preserving the exact words they spoke).{uncertain_note} NEVER fabricate words that weren't heard."
                 )
             elif a_clarity == "PARTIAL" or a_uncertain:
+                group_partial_opt = (
+                    " (Or output `[IGNORE]` if you weren't directly tagged and it's not aimed at you.)"
+                    if is_group
+                    else ""
+                )
                 audio_instr = (
                     "**🚨 VOICE NOTE CLARITY CHECK (ANTI-OVERCONFIDENCE OVERRIDE — CRITICAL) 🚨**\n"
                     f"- What you caught: \"{a_transcript}\"\n"
                     f"- Unclear / ambiguous part: {a_uncertain or 'some words sounded mumbled or could be heard two ways'}\n"
                     + (f"- Missing context: {a_ctx_gap}\n" if a_ctx_gap else "")
                     + "- **STRICT RULE:** Do NOT pretend you heard the voice note 100% clearly! Do NOT jump to conclusions or guess unstated tools/causes (like assuming Windows Defender or inventing backstory).\n"
-                    f"- **ACTION:** Reply briefly {lang_style_hint} — casually ask them to confirm the unclear part (under 12 words)."
+                    f"- **ACTION:** Reply briefly {lang_style_hint} — casually ask them to confirm the unclear part (under 12 words).{group_partial_opt}"
                 )
             elif a_missing_ctx:
+                group_ctx_opt = (
+                    " (Or output `[IGNORE]` if you weren't directly tagged and it's a side-topic between others.)"
+                    if is_group
+                    else ""
+                )
                 audio_instr = (
                     "**🚨 VOICE NOTE MISSING-CONTEXT CHECK (NO ASSUMPTIONS — CRITICAL) 🚨**\n"
                     f"- What they said (tone: {a_tone}): \"{a_transcript}\"\n"
                     f"- Missing background context: {a_ctx_gap or 'referenced something not explained in chat history'}\n"
                     "- **STRICT RULE:** You heard the words clearly, BUT do NOT guess unstated causes, apps, tools, or people (for example, NEVER assume 'windows defender' or any specific cause nobody mentioned!).\n"
-                    f"- **ACTION:** React briefly to what they literally said and casually ask for the missing context {lang_style_hint}."
+                    f"- **ACTION:** React briefly to what they literally said and casually ask for the missing context {lang_style_hint}.{group_ctx_opt}"
                 )
             else:
                 audio_instr = (
@@ -2355,7 +2385,11 @@ class AIBrain:
         ):
             audio_instr = (
                 "**AUDIO/VOICE NOTES:** The user sent a voice note, but it could not be downloaded right now. "
-                "Just reply naturally and briefly in casual English like 'cant play this voice note right now' or 'vn isnt loading on my side'."
+                + (
+                    "If you were directly tagged, reply briefly like 'vn isnt loading on my side'; otherwise output `[IGNORE]`."
+                    if is_group
+                    else "Just reply naturally and briefly in casual English like 'cant play this voice note right now' or 'vn isnt loading on my side'."
+                )
             )
 
         file_ack_instr = (
@@ -2531,9 +2565,9 @@ class AIBrain:
                 transcript_content, full_span = self.extract_bracket_tag(reply_text, "TRANSCRIPT")
                 if transcript_content and full_span:
                     extracted_transcript = transcript_content
-                    self.history.save_chat(chat_name, "System", f"[Voice Note Transcript]: {transcript_content}")
-                    if is_dm:
-                        self.set_last_audio(chat_name, audio_path=audio_path or "", transcript=transcript_content)
+                    vn_label = f"[Voice Note Transcript ({sender})]: {transcript_content}" if is_group else f"[Voice Note Transcript]: {transcript_content}"
+                    self.history.save_chat(chat_name, "System", vn_label)
+                    self.set_last_audio(chat_name, audio_path=audio_path or "", transcript=transcript_content)
                     print(f"   📝 [Audio Transcript Saved]: {transcript_content[:80]}...")
                     reply_text = reply_text.replace(full_span, "").strip()
             except Exception as e:

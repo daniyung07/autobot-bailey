@@ -352,7 +352,9 @@ def detect_message_language(message_text: str) -> str:
     Returns one of: 'pidgin', 'mixed', 'english', 'neutral'.
     """
     raw = str(message_text or "")
-    cleaned = re.sub(r"\[(?:voice\s*note|audio[^\]]*|image\s*attached|photo\s*attached|sticker|document[^\]]*|video\s*attached)\]", " ", raw, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\[LOCKED\s+QUOTE\s+TARGET\s*:.*$", " ", raw, flags=re.IGNORECASE | re.DOTALL)
+    cleaned = re.sub(r"\[System\s+Note\s*:[^\]]*\]", " ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\[(?:voice\s*note|audio[^\]]*|image\s*attached|photo\s*attached|sticker|document[^\]]*|video\s*attached)\]", " ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"https?://\S+", " ", cleaned)
     cleaned = re.sub(r"\(\?\)|\[\?\]", " ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
@@ -1118,7 +1120,7 @@ def get_personality_prompt(
         "8. **STICKERS:** If input is `[Sticker]`, output `[IGNORE]` unless tagged.\n"
         "9. **GAME CODES:** Never mock numbers.\n"
         f"10. **BANNED TOPICS:** If message contains greeting like '{', '.join(banned_inputs)}', output [IGNORE] in Groups.\n"
-        "11. **REQUESTS (MEDIA YOU CAN'T HANDLE):** You CAN listen to DM voice notes/audio whenever attached! Only for media you genuinely cannot open (such as WhatsApp video files, View Once, or corrupted audio), DO NOT generate a scripted excuse — just say something natural and brief like 'cant open this rn' or 'ill check it later'. Move on.\n"
+        "11. **REQUESTS (MEDIA YOU CAN'T HANDLE):** You CAN listen to voice notes/audio and inspect images whenever attached (in both DMs and groups)! Only for media you genuinely cannot open (such as WhatsApp video files, View Once, or corrupted media), DO NOT generate a scripted excuse — just say something natural and brief like 'cant open this rn' or 'ill check it later'. Move on.\n"
         f"12. **PUNCTUATION:** {punctuation_rule_line}\n"
         "13. **NO SIR/MA:** If speaking to a Class Rep or Course Mate, DO NOT call them 'Sir' or 'Ma'.\n"
         f"14. **LOCATION/PRICES:** {location_instruction} Do NOT guess prices.\n"

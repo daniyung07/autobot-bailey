@@ -724,7 +724,7 @@ class Config:
 
     # --- 🖼️ IMAGE ANALYSIS CONFIG ---
     ENABLE_IMAGE_ANALYSIS_DM = True
-    ENABLE_IMAGE_ANALYSIS_GROUP = False
+    ENABLE_IMAGE_ANALYSIS_GROUP = True
 
     # --- 📄 DOCUMENT ANALYSIS CONFIG ---
     ENABLE_DOCUMENT_ANALYSIS_DM = True
@@ -732,7 +732,7 @@ class Config:
 
     # --- 🎤 AUDIO ANALYSIS CONFIG ---
     ENABLE_AUDIO_ANALYSIS_DM = True
-    ENABLE_AUDIO_ANALYSIS_GROUP = False
+    ENABLE_AUDIO_ANALYSIS_GROUP = True
 
     # --- PATHS ---
     DATA_DIR = os.path.abspath(os.getenv("UDO_DATA_DIR")) if os.getenv("UDO_DATA_DIR") else ""
@@ -904,6 +904,8 @@ class Config:
                 "group_cooldown_sec": int(cls.GROUP_OWNER_COOLDOWN_SEC),
                 "dm_cooldown_sec": int(cls.OWNER_TAKEOVER_COOLDOWN_SEC),
                 "always_reply_mentions": True,
+                "group_audio_analysis": bool(cls.ENABLE_AUDIO_ANALYSIS_GROUP),
+                "group_image_analysis": bool(cls.ENABLE_IMAGE_ANALYSIS_GROUP),
             }
 
     @classmethod

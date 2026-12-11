@@ -588,6 +588,22 @@ class BaileysBot:
                 print(f"   ⚠️ [Baileys] Failed opening image {candidate}: {e}")
         return None
 
+    def download_media(self, msg_id: str, media_type: str = "") -> dict:
+        """Downloads a cached WhatsApp media message (audio/image/document) on demand."""
+        mid = str(msg_id or "").strip()
+        if not mid:
+            return {"ok": False, "error": "missing_msg_id"}
+        res = self._post(
+            "/download-media",
+            {"msg_id": mid, "media_type": str(media_type or "").strip().lower()},
+            timeout=35.0,
+        )
+        if isinstance(res, dict) and res.get("ok") and res.get("file_path"):
+            if res.get("media_type") == "image":
+                self.last_image_path = res["file_path"]
+            return res
+        return res if isinstance(res, dict) else {"ok": False, "error": "download_failed"}
+
     def _resolve_target_to_jid(self, target_name: str) -> str:
         if not target_name:
             return ""

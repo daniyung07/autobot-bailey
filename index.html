@@ -1042,6 +1042,22 @@
             <input type="checkbox" id="set-always-mentions" checked />
           </label>
 
+          <label class="toggle-row" for="set-group-audio">
+            <div>
+              <div class="field-label">On-demand group voice note listening</div>
+              <div class="sub">In active/learned groups (or when tagged), Udo downloads and listens to voice notes ONLY when relevant or expected &mdash; zero wasted downloads in passive groups.</div>
+            </div>
+            <input type="checkbox" id="set-group-audio" checked />
+          </label>
+
+          <label class="toggle-row" for="set-group-image">
+            <div>
+              <div class="field-label">On-demand group image analysis</div>
+              <div class="sub">In active/learned groups (or when tagged), Udo downloads and inspects images ONLY when curious or part of the conversation.</div>
+            </div>
+            <input type="checkbox" id="set-group-image" checked />
+          </label>
+
           <div class="input-row">
             <button type="button" id="btn-save-settings" class="btn btn-primary" onclick="saveBotSettings()">Save Prompt &amp; Settings</button>
             <button type="button" id="btn-reset-settings" class="btn" onclick="resetBotSettings()">Reset Defaults</button>
@@ -2324,6 +2340,8 @@
       setVal('set-dm-cooldown', s.dm_cooldown_sec ?? 35);
       setChk('set-auto-learn', s.auto_learn_groups !== false);
       setChk('set-always-mentions', s.always_reply_mentions !== false);
+      setChk('set-group-audio', s.group_audio_analysis !== false);
+      setChk('set-group-image', s.group_image_analysis !== false);
       updateCooldownGuardText(s);
     }
 
@@ -2339,6 +2357,8 @@
           dm_cooldown_sec: 35,
           auto_learn_groups: true,
           always_reply_mentions: true,
+          group_audio_analysis: true,
+          group_image_analysis: true,
         });
         return;
       }
@@ -2369,6 +2389,8 @@
         dm_cooldown_sec: Number(document.getElementById('set-dm-cooldown').value || 0),
         auto_learn_groups: Boolean(document.getElementById('set-auto-learn').checked),
         always_reply_mentions: Boolean(document.getElementById('set-always-mentions').checked),
+        group_audio_analysis: Boolean(document.getElementById('set-group-audio')?.checked),
+        group_image_analysis: Boolean(document.getElementById('set-group-image')?.checked),
       };
 
       settingsBusy = true;

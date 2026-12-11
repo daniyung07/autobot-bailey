@@ -279,7 +279,12 @@ class UdoBaileysProcessor:
 
     @staticmethod
     def _is_substantive_group_msg(item: dict) -> bool:
-        if item.get("image_data") or item.get("document_path") or item.get("audio_path"):
+        if (
+            item.get("image_data")
+            or item.get("document_path")
+            or item.get("audio_path")
+            or item.get("media_type") in ("audio", "image", "document")
+        ):
             return True
         txt = str(item.get("text") or "").strip()
         low = txt.lower()
@@ -678,12 +683,19 @@ class UdoBaileysProcessor:
                 "text": text,
                 "raw_text": raw_orig_text,
                 "quote": quote_text,
+                "quoted_msg_id": str(ev.get("quoted_msg_id") or "").strip(),
+                "quoted_media_type": str(ev.get("quoted_media_type") or "").strip().lower(),
                 "location": ev.get("location"),
                 "is_reply_to_me": is_reply_to_me or mentioned_bot,
                 "image_path": img_path,
                 "image_data": img_obj,
                 "document_path": doc_path,
                 "audio_path": aud_path,
+                "media_type": str(ev.get("media_type") or "").strip().lower(),
+                "media_mime": str(ev.get("media_mime") or "").strip(),
+                "media_seconds": int(ev.get("media_seconds") or 0),
+                "media_bytes": int(ev.get("media_bytes") or 0),
+                "media_filename": str(ev.get("media_filename") or "").strip(),
                 "element": msg_id,
             }
             msgs_to_process.append(item)
@@ -941,6 +953,16 @@ class UdoBaileysProcessor:
             reply = None
             if is_group:
                 recent_candidates = self._get_recent_group_candidates(resolved_chat_jid or chat_jid, max_age_sec=120.0)
+                group_media_meta = {
+                    "msg_id": m.get("id") or "",
+                    "media_type": m.get("media_type") or "",
+                    "media_mime": m.get("media_mime") or "",
+                    "media_seconds": int(m.get("media_seconds") or 0),
+                    "media_bytes": int(m.get("media_bytes") or 0),
+                    "media_filename": m.get("media_filename") or "",
+                    "quoted_msg_id": m.get("quoted_msg_id") or "",
+                    "quoted_media_type": m.get("quoted_media_type") or "",
+                }
                 reply = group_logic.handle_group(
                     self.bot,
                     self.brain,
@@ -959,6 +981,7 @@ class UdoBaileysProcessor:
                     bot_settings=live_settings,
                     recent_group_candidates=recent_candidates,
                     raw_quote_text=m.get("raw_text", m["text"]),
+                    media_meta=group_media_meta,
                 )
                 if reply is None:
                     print("        (Silent - No Trigger)")

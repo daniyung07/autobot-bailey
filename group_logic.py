@@ -10,6 +10,119 @@ def clean_name(text):
     return ''.join(char.lower() for char in text if char.isalnum())
 
 
+def _load_pil_image_safe(image_path: str):
+    if not image_path or not os.path.exists(image_path):
+        return None
+    try:
+        from PIL import Image
+        img = Image.open(image_path)
+        img.load()
+        return img
+    except Exception as e:
+        print(f"   ⚠️ [Group Image] Failed loading image {image_path}: {e}")
+        return None
+
+
+def _safe_brain_call(brain, prompt: str, temperature=None, use_search=True):
+    if not hasattr(brain, "_safe_generate"):
+        return None
+    try:
+        return brain._safe_generate(prompt, temperature=temperature, use_search=use_search)
+    except TypeError:
+        return brain._safe_generate(prompt)
+
+
+def _decide_group_media_curiosity(
+    brain,
+    group_name,
+    sender,
+    message,
+    media_type,
+    quote_text=None,
+    is_mentioned=False,
+    engagement_score=0.5,
+    level="balanced",
+    warm_recent=False,
+    media_seconds=0,
+):
+    """
+    Decides whether Udo actually WANTS to download & inspect a group voice note or image right now.
+    Returns (want_download: bool, priority: str ['MUST'|'CURIOUS'|'SKIP'], reason: str).
+    Zero downloads happen when Udo decides SKIP!
+    """
+    if is_mentioned:
+        return True, "MUST", "direct_mention"
+
+    # Skip giant forwarded audio (> 5 min) unless directly tagged
+    if media_type == "audio" and int(media_seconds or 0) > 300:
+        return False, "SKIP", f"audio_too_long_{int(media_seconds)}s"
+
+    recent_history = ""
+    try:
+        recent_history = brain.history.get_full_context(group_name, limit=8) or ""
+    except Exception:
+        recent_history = ""
+
+    caption = re.sub(
+        r"\[(?:voice\s*note|image\s*attached|photo\s*attached|audio[^\]]*|document[^\]]*)\]",
+        "",
+        str(message or ""),
+        flags=re.IGNORECASE,
+    ).strip()
+
+    if media_type == "audio":
+        dur_tag = f" ({int(media_seconds)}s)" if int(media_seconds or 0) > 0 else ""
+        media_label = f"Voice Note{dur_tag}"
+        action_verb = "listen to"
+    else:
+        media_label = "Image/Photo"
+        action_verb = "look at"
+
+    caption_note = f' with caption: "{caption[:160]}"' if caption else " (no caption)"
+    quote_note = f' replying to "{str(quote_text)[:120]}"' if quote_text else ""
+
+    prompt = (
+        f"You are {Config.MY_NAME} (aka {', '.join(Config.MY_NICKNAMES)}), a student chatting casually in the WhatsApp group \"{group_name}\".\n"
+        f"{sender} just dropped a {media_label}{caption_note}{quote_note}.\n\n"
+        f"Recent group chat history:\n{recent_history.strip() or '(no recent history)'}\n\n"
+        f"Decide if YOU (Udo) want to download and {action_verb} this right now:\n"
+        "- MUST: You ('Me') were actively part of this exact conversation, waiting for their explanation/update/reply, someone is responding to a topic you just spoke on, or the caption is a direct question/academic/gaming/banter thread you want to follow.\n"
+        "- CURIOUS: Even if you weren't the last person talking, it looks like lively banter, a funny meme/screenshot/gaming squad, a story from a friend, or a voice note/photo worth checking out.\n"
+        "- SKIP: It looks like spam, a random broadcast/promo/ad/flyer, a forwarded chain message, or a boring side-exchange that doesn't concern you.\n\n"
+        "Output ONLY ONE word: MUST, CURIOUS, or SKIP."
+    )
+
+    verdict = ""
+    try:
+        raw = _safe_brain_call(brain, prompt, temperature=0.0, use_search=False)
+        verdict = str(raw or "").strip().upper()
+    except Exception:
+        verdict = ""
+
+    if "MUST" in verdict:
+        return True, "MUST", "context_expected"
+    if "SKIP" in verdict:
+        return False, "SKIP", "llm_skip"
+
+    # CURIOUS (or safe fallback if LLM returned something unexpected)
+    if "CURIOUS" not in verdict:
+        if warm_recent or ("Me:" in recent_history):
+            return True, "CURIOUS", "fallback_active_thread"
+        return False, "SKIP", "fallback_skip"
+
+    level_mult = {"chill": 0.65, "balanced": 1.0, "active": 1.35}.get(str(level or "balanced").lower(), 1.0)
+    score_mult = 0.70 + (0.40 * min(1.0, max(0.0, float(engagement_score or 0.0))))
+    warm_bonus = 0.25 if warm_recent else 0.0
+    sender_clean = clean_name(sender)
+    is_vip_sender = any(clean_name(vip) in sender_clean for vip in getattr(Config, "VIP_PEOPLE", []))
+    vip_bonus = 0.10 if is_vip_sender else 0.0
+
+    chance = min(0.95, max(0.15, (0.55 * level_mult * score_mult) + warm_bonus + vip_bonus))
+    if random.random() < chance:
+        return True, "CURIOUS", f"curious_yes_{chance:.2f}"
+    return False, "CURIOUS", f"curious_pass_{chance:.2f}"
+
+
 def get_ai_intent(brain, group_name, message, sender, quote_text=None):
     """
     Uses the Brain (LLM) to classify the message context purely by meaning.
@@ -177,7 +290,7 @@ def _confirm_group_quote_target(brain, locked_quote: dict, reply_text: str, rece
     cand_lines = []
     for idx, c in enumerate(candidates, 1):
         tag = " (LOCKED)" if idx == 1 else ""
-        cand_lines.append(f"[{idx}]{tag} {c['sender']}: \"{c['text'][:160]}\"")
+        cand_lines.append(f"[{idx}]{tag} {c['sender']}: \"{c['text'][:180]}\"")
     cand_block = "\n".join(cand_lines)
 
     confirm_prompt = (
@@ -214,7 +327,7 @@ def _confirm_group_quote_target(brain, locked_quote: dict, reply_text: str, rece
 def handle_group(bot, brain, group_name, sender, message, vip_image, quote_element=None, quote_text=None,
                  is_quote_reply_to_me=False, is_target_group=False, document_path=None, audio_path=None,
                  quote_id=None, engagement_profile=None, bot_settings=None,
-                 recent_group_candidates=None, raw_quote_text=None):
+                 recent_group_candidates=None, raw_quote_text=None, media_meta=None):
     msg_lower = message.lower()
 
     # --- 0. IGNORE BOTS & MEDIA ARTIFACTS & @ALL PINGS ---
@@ -244,6 +357,12 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
     warm_recent = bool(profile.get("warm_recent", False))
     auto_learn_on = bool(settings.get("auto_learn_groups", True))
     engagement_level = str(settings.get("group_engagement") or "balanced").lower()
+    group_audio_enabled = bool(getattr(Config, "ENABLE_AUDIO_ANALYSIS_GROUP", True)) and bool(
+        settings.get("group_audio_analysis", True)
+    )
+    group_image_enabled = bool(getattr(Config, "ENABLE_IMAGE_ANALYSIS_GROUP", True)) and bool(
+        settings.get("group_image_analysis", True)
+    )
 
     # Respect explicit Mute override completely
     if manual_mode == "muted":
@@ -272,13 +391,172 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
     if not _passes_security_and_bans(bot, group_name, sender, message, is_mentioned):
         return None
 
-    # --- 4. INTENT ANALYSIS & DECISION ---
+    # --- 4. ON-DEMAND GROUP MEDIA CURIOSITY & INTENT ANALYSIS ---
+    meta = media_meta if isinstance(media_meta, dict) else {}
+    media_type = str(meta.get("media_type") or "").strip().lower()
+    if not media_type:
+        if audio_path or "[voice note]" in msg_lower:
+            media_type = "audio"
+        elif vip_image is not None or "[image attached]" in msg_lower:
+            media_type = "image"
+        elif document_path or "[document attached" in msg_lower:
+            media_type = "document"
+
+    media_msg_id = str(meta.get("msg_id") or locked_quote["msg_id"] or "").strip()
+    media_seconds = int(meta.get("media_seconds") or 0)
+    quoted_msg_id = str(meta.get("quoted_msg_id") or "").strip()
+    quoted_media_type = str(meta.get("quoted_media_type") or "").strip().lower()
+
     should_reply = False
     intent = None
+    media_priority = ""
+    active_audio_path = audio_path
+    active_doc_path = document_path
+    img_to_analyze = vip_image
 
-    if is_mentioned:
+    if media_type == "audio":
+        if not group_audio_enabled:
+            if not is_mentioned:
+                return None
+            should_reply = True
+            print(f"   🎯 Triggered: Direct Mention ({trigger_reason}) — group audio analysis disabled")
+        else:
+            want_dl, media_priority, cur_reason = _decide_group_media_curiosity(
+                brain=brain,
+                group_name=group_name,
+                sender=sender,
+                message=message,
+                media_type="audio",
+                quote_text=quote_text,
+                is_mentioned=is_mentioned,
+                engagement_score=effective_score,
+                level=engagement_level,
+                warm_recent=warm_recent,
+                media_seconds=media_seconds,
+            )
+            dur_note = f", {media_seconds}s" if media_seconds > 0 else ""
+            print(f"   🎧 [Group Audio] '{group_name}' ({sender}{dur_note}) -> {media_priority} ({cur_reason})")
+            if not want_dl:
+                print("   ⏭️ [Group Audio] Skipping download (Udo passed on listening).")
+                return None
+
+            if not active_audio_path and media_msg_id and hasattr(bot, "download_media"):
+                dl = bot.download_media(media_msg_id, media_type="audio")
+                if dl.get("ok") and dl.get("file_path"):
+                    active_audio_path = dl["file_path"]
+                    kb = float(dl.get("bytes") or 0) / 1024.0
+                    print(f"   📥 [Group Audio] Downloaded on-demand ({kb:.1f} KB): {os.path.basename(active_audio_path)}")
+                    if hasattr(bot, "_emit_activity"):
+                        bot._emit_activity("sys", group_name, f"Downloaded {sender}'s voice note on demand ({kb:.1f} KB)")
+                else:
+                    print(f"   ⚠️ [Group Audio] On-demand download failed: {dl.get('error')}")
+                    if not is_mentioned:
+                        return None
+
+            if active_audio_path and os.path.exists(active_audio_path) and os.path.getsize(active_audio_path) > 0:
+                recent_hist = ""
+                try:
+                    recent_hist = brain.history.get_formatted_history(group_name, limit=12) or ""
+                except Exception:
+                    recent_hist = ""
+                audio_audit = (
+                    brain.transcribe_and_audit_audio(active_audio_path, recent_history=recent_hist)
+                    if hasattr(brain, "transcribe_and_audit_audio")
+                    else None
+                )
+                if audio_audit:
+                    t_clean = audio_audit.get("transcript") or ""
+                    if hasattr(brain, "set_last_audio"):
+                        brain.set_last_audio(group_name, audio_path=active_audio_path, transcript=t_clean, audit=audio_audit)
+                    if t_clean:
+                        try:
+                            brain.history.save_chat(group_name, "System", f"[Voice Note Transcript ({sender})]: {t_clean}")
+                        except Exception:
+                            pass
+                        locked_quote["text"] = f"[Voice Note]: {t_clean}"
+
+                    if audio_audit.get("clarity") == "UNCLEAR" and not is_mentioned:
+                        print("   🔇 [Group Audio] Voice note unclear and not directly mentioned — staying silent.")
+                        return None
+                    if t_clean and not is_mentioned and any(b in t_clean.lower() for b in Config.BANNED_INPUTS):
+                        print("   🚫 [Group Audio] Banned topic inside voice note — staying silent.")
+                        return None
+
+            should_reply = True
+            intent = "VOICE_NOTE_EXPECTED" if media_priority == "MUST" else "VOICE_NOTE_CURIOUS"
+
+    elif media_type == "image":
+        if not group_image_enabled:
+            if not is_mentioned:
+                caption_only = re.sub(r"\[image\s+attached\]", "", message, flags=re.IGNORECASE).strip()
+                if len(caption_only) < 3:
+                    return None
+                intent = get_ai_intent(brain, group_name, caption_only, sender, quote_text)
+                should_reply = _decide_reply_from_intent(
+                    intent,
+                    engagement_score=effective_score,
+                    level=engagement_level,
+                    warm_recent=warm_recent,
+                )
+            else:
+                should_reply = True
+        else:
+            want_dl, media_priority, cur_reason = _decide_group_media_curiosity(
+                brain=brain,
+                group_name=group_name,
+                sender=sender,
+                message=message,
+                media_type="image",
+                quote_text=quote_text,
+                is_mentioned=is_mentioned,
+                engagement_score=effective_score,
+                level=engagement_level,
+                warm_recent=warm_recent,
+            )
+            print(f"   🖼️ [Group Image] '{group_name}' ({sender}) -> {media_priority} ({cur_reason})")
+            if not want_dl:
+                print("   ⏭️ [Group Image] Skipping download (Udo passed on inspecting).")
+                return None
+
+            if img_to_analyze is None and media_msg_id and hasattr(bot, "download_media"):
+                dl = bot.download_media(media_msg_id, media_type="image")
+                if dl.get("ok") and dl.get("file_path"):
+                    img_to_analyze = _load_pil_image_safe(dl["file_path"])
+                    kb = float(dl.get("bytes") or 0) / 1024.0
+                    print(f"   📥 [Group Image] Downloaded on-demand ({kb:.1f} KB): {os.path.basename(dl['file_path'])}")
+                    if hasattr(bot, "_emit_activity"):
+                        bot._emit_activity("sys", group_name, f"Downloaded {sender}'s image on demand ({kb:.1f} KB)")
+                else:
+                    print(f"   ⚠️ [Group Image] On-demand download failed: {dl.get('error')}")
+                    if not is_mentioned:
+                        return None
+
+            if img_to_analyze is None and not is_mentioned:
+                return None
+            should_reply = True
+            intent = "IMAGE_EXPECTED" if media_priority == "MUST" else "IMAGE_CURIOUS"
+
+    elif is_mentioned:
         should_reply = True
         print(f"   🎯 Triggered: Direct Mention ({trigger_reason})")
+        # If tagged while quoting an earlier group voice note or image, download that quoted media on demand!
+        if quoted_msg_id and quoted_media_type in ("audio", "image") and hasattr(bot, "download_media"):
+            if quoted_media_type == "audio" and group_audio_enabled and not active_audio_path:
+                dl = bot.download_media(quoted_msg_id, media_type="audio")
+                if dl.get("ok") and dl.get("file_path"):
+                    active_audio_path = dl["file_path"]
+                    kb = float(dl.get("bytes") or 0) / 1024.0
+                    print(f"   📥 [Group Quoted Audio] Downloaded quoted VN on-demand ({kb:.1f} KB): {os.path.basename(active_audio_path)}")
+            elif quoted_media_type == "image" and group_image_enabled and img_to_analyze is None:
+                dl = bot.download_media(quoted_msg_id, media_type="image")
+                if dl.get("ok") and dl.get("file_path"):
+                    img_to_analyze = _load_pil_image_safe(dl["file_path"])
+                    kb = float(dl.get("bytes") or 0) / 1024.0
+                    print(f"   📥 [Group Quoted Image] Downloaded quoted image on-demand ({kb:.1f} KB): {os.path.basename(dl['file_path'])}")
+        if media_type == "document" and not active_doc_path and media_msg_id and hasattr(bot, "download_media"):
+            dl = bot.download_media(media_msg_id, media_type="document")
+            if dl.get("ok") and dl.get("file_path"):
+                active_doc_path = dl["file_path"]
     else:
         if "[sticker]" in msg_lower:
             return None
@@ -305,15 +583,37 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
 
         # Build Context (pin Gemini strictly to the locked quote target!)
         full_context = message
-        if not is_mentioned and intent:
+        if not is_mentioned and media_type == "audio":
+            if media_priority == "MUST":
+                full_context += (
+                    " [System Note: You were following/expecting this voice note in this group and downloaded it to listen. "
+                    "Reply briefly and naturally to what they actually said in the voice note (output [IGNORE] only if it turns out completely unrelated to you).]"
+                )
+            else:
+                full_context += (
+                    " [System Note: You downloaded and listened to this group voice note out of curiosity. "
+                    "Reply briefly and naturally ONLY if you have something witty, relevant, or helpful to say about what they actually said — otherwise output [IGNORE].]"
+                )
+        elif not is_mentioned and media_type == "image":
+            if media_priority == "MUST":
+                full_context += (
+                    " [System Note: You were following this group conversation and downloaded this image to look at it. "
+                    "React briefly and naturally to what's in the image (output [IGNORE] only if it's unrelated or nothing natural to add).]"
+                )
+            else:
+                full_context += (
+                    " [System Note: You downloaded this group image out of curiosity. "
+                    "React briefly and naturally ONLY if it's funny, interesting, or relevant to the group chat — otherwise output [IGNORE].]"
+                )
+        elif not is_mentioned and intent:
             full_context += f" [System Note: You decided to reply in this casual group because you detected this as a {intent}.]"
+
         full_context += (
             f" [LOCKED QUOTE TARGET: Your WhatsApp reply will tag/quote THIS exact message from {sender}: "
             f"\"{locked_quote['text'][:180]}\". Reply ONLY to this specific message; do NOT answer a different message from chat history.]"
         )
 
-        img_to_analyze = vip_image if vip_image else (bot.get_last_image() if ("[Image Attached]" in message and not brain.get_image_analysis(group_name)) else None)
-        if vip_image:
+        if img_to_analyze is not None and "[Image Attached]" not in full_context:
             full_context += " [Image Attached]"
 
         print("   🧠 Udo is thinking (Group Mode)...")
@@ -325,8 +625,8 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
             True,
             quote_text=quote_text,
             image_data=img_to_analyze,
-            document_path=document_path,
-            audio_path=audio_path,
+            document_path=active_doc_path,
+            audio_path=active_audio_path,
             is_group=True,
             group_engaged=(is_engaged_group or is_mentioned),
         )
@@ -337,6 +637,12 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                 if "[SILENT_ALARM]" in reply:
                     bot.mark_as_unread()
                 return reply
+
+            # Enrich locked_quote["text"] (NOT raw_text!) with visual breakdown so quote verifier sees image contents
+            if img_to_analyze is not None and hasattr(brain, "get_image_analysis"):
+                vis_mem = str(brain.get_image_analysis(group_name) or "").strip()
+                if vis_mem and "(Image shows:" not in locked_quote["text"]:
+                    locked_quote["text"] = f"{locked_quote['text']} (Image shows: {vis_mem[:180]})"
 
             # --- POST-GENERATION QUOTE CONFIRMATION (Verify reply matches locked target!) ---
             if locked_quote["jid"] and getattr(bot, "current_jid", "") and locked_quote["jid"] != bot.current_jid:

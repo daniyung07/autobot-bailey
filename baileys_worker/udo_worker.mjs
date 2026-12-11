@@ -207,7 +207,9 @@ function sanitizeFilename(name, fallback = "file") {
 
 // --- BOUNDED CACHES + PERSISTENT JID DIRECTORY ---
 const MAX_RAW_MSGS = 3000;
+const MAX_DOWNLOADED_MEDIA = 500;
 const rawMessageById = new Map();       // msgId -> full WAMessage
+const downloadedMediaById = new Map();  // msgId -> { file_path, media_type, bytes, mime }
 const lastMessageByChat = new Map();    // chatJid -> latest incoming WAMessage
 const sentMessageIds = new Set();       // our own outgoing IDs
 const recentBotSends = [];              // { keys: Set<string>, text: string, ts: number }
@@ -216,6 +218,105 @@ const contactNameByJid = new Map();     // normalized jid -> best known display 
 const groupMetaCache = new Map();       // groupJid -> { subject, announce, fetchedAt }
 const typingStateByChat = new Map();    // chatJid -> { typing: bool, updatedAt: ms, participant: string }
 let socketOnlineSinceMs = 0;
+
+function rememberDownloadedMedia(msgId, info) {
+  if (!msgId || !info?.file_path) return;
+  downloadedMediaById.set(msgId, info);
+  if (downloadedMediaById.size > MAX_DOWNLOADED_MEDIA) {
+    const oldestKey = downloadedMediaById.keys().next().value;
+    if (oldestKey) downloadedMediaById.delete(oldestKey);
+  }
+}
+
+async function downloadMessageMediaToDisk(sock, msg, expectedType = "") {
+  if (!sock || !msg?.message) {
+    return { ok: false, error: "missing_message" };
+  }
+  if (isViewOnceWrapper(msg.message)) {
+    return { ok: false, error: "view_once_blocked" };
+  }
+  const msgId = String(msg?.key?.id || "").trim();
+  if (msgId && downloadedMediaById.has(msgId)) {
+    const cached = downloadedMediaById.get(msgId);
+    if (cached?.file_path && fs.existsSync(cached.file_path)) {
+      if (!expectedType || cached.media_type === expectedType) {
+        return { ok: true, ...cached, cached: true };
+      }
+    } else {
+      downloadedMediaById.delete(msgId);
+    }
+  }
+
+  const content = unwrapNormalMessage(msg.message);
+  let detectedType = "";
+  let mime = "";
+  let maxBytes = 0;
+  let targetDir = DOWNLOADS_DIR;
+  let filePrefix = "file";
+  let fallbackExt = ".bin";
+  let explicitName = "";
+
+  if (content.audioMessage) {
+    detectedType = "audio";
+    mime = String(content.audioMessage.mimetype || "audio/ogg");
+    maxBytes = 15 * 1024 * 1024;
+    targetDir = AUDIO_DIR;
+    filePrefix = "vn";
+    fallbackExt = ".ogg";
+  } else if (content.imageMessage) {
+    detectedType = "image";
+    mime = String(content.imageMessage.mimetype || "image/jpeg");
+    maxBytes = 12 * 1024 * 1024;
+    targetDir = IMAGES_DIR;
+    filePrefix = "img";
+    fallbackExt = ".jpg";
+  } else if (content.documentMessage) {
+    detectedType = "document";
+    mime = String(content.documentMessage.mimetype || "application/octet-stream");
+    maxBytes = 20 * 1024 * 1024;
+    targetDir = DOCS_DIR;
+    filePrefix = "doc";
+    fallbackExt = ".pdf";
+    explicitName = String(content.documentMessage.fileName || "").trim();
+  } else {
+    return { ok: false, error: "no_downloadable_media" };
+  }
+
+  if (expectedType && expectedType !== detectedType) {
+    return { ok: false, error: `media_type_mismatch:${detectedType}` };
+  }
+
+  const buf = await downloadMediaMessage(
+    msg,
+    "buffer",
+    {},
+    { logger, reuploadRequest: sock.updateMediaMessage }
+  );
+  if (!Buffer.isBuffer(buf) || buf.length === 0) {
+    return { ok: false, error: "empty_media_buffer" };
+  }
+  if (buf.length > maxBytes) {
+    return { ok: false, error: "media_too_large", bytes: buf.length };
+  }
+
+  const tsTag = new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 14);
+  const idTag = sanitizeFilename(msgId || String(Date.now()), "msg").slice(-10);
+  const ext = guessExtFromMime(mime, fallbackExt);
+  const filename = explicitName
+    ? sanitizeFilename(explicitName, `${filePrefix}_${tsTag}_${idTag}${ext}`)
+    : `${filePrefix}_${tsTag}_${idTag}${ext}`;
+  const outPath = path.join(targetDir, filename);
+  fs.writeFileSync(outPath, buf);
+
+  const info = {
+    file_path: outPath,
+    media_type: detectedType,
+    bytes: buf.length,
+    mime,
+  };
+  if (msgId) rememberDownloadedMedia(msgId, info);
+  return { ok: true, ...info, cached: false };
+}
 
 function chatLookupKeys(jids) {
   const keys = new Set();
@@ -1229,6 +1330,36 @@ function startControlServer() {
         return sendJson(res, 200, { ok: true });
       }
 
+      if (req.method === "POST" && pathname === "/download-media") {
+        const body = await readJsonBody(req);
+        if (!activeSock || connStatus !== "ONLINE") {
+          return sendJson(res, 503, { ok: false, error: "not_connected" });
+        }
+        const msgId = String(body.msg_id || "").trim();
+        const expectedType = String(body.media_type || "").trim().toLowerCase();
+        if (!msgId) {
+          return sendJson(res, 400, { ok: false, error: "msg_id required" });
+        }
+        const raw = rawMessageById.get(msgId);
+        if (!raw) {
+          return sendJson(res, 404, { ok: false, error: "message_not_in_cache" });
+        }
+        const dl = await downloadMessageMediaToDisk(activeSock, raw, expectedType);
+        if (!dl.ok) {
+          return sendJson(res, 200, dl);
+        }
+        if (!dl.cached) {
+          log(
+            "On-demand downloaded %s (%s KB, mime=%s): %s",
+            dl.media_type,
+            (dl.bytes / 1024).toFixed(1),
+            dl.mime || "?",
+            path.basename(dl.file_path)
+          );
+        }
+        return sendJson(res, 200, dl);
+      }
+
       if (req.method === "POST" && pathname === "/shutdown") {
         req.resume();
         sendJson(res, 200, { ok: true });
@@ -2000,7 +2131,14 @@ async function startSocket() {
         let imagePath = "";
         let documentPath = "";
         let audioPath = "";
+        let mediaType = "";
+        let mediaMime = "";
+        let mediaSeconds = 0;
+        let mediaBytes = 0;
+        let mediaFilename = "";
         let quoteText = "";
+        let quotedMsgId = "";
+        let quotedMediaType = "";
         let locationInfo = null;
         let isReplyToMe = false;
         let mentionedBot = false;
@@ -2027,8 +2165,14 @@ async function startSocket() {
 
           const ctx = extractContextInfo(content);
           if (ctx) {
+            if (ctx.stanzaId) {
+              quotedMsgId = String(ctx.stanzaId).trim();
+            }
             if (ctx.quotedMessage) {
               const qInner = unwrapNormalMessage(ctx.quotedMessage);
+              if (qInner.audioMessage) quotedMediaType = "audio";
+              else if (qInner.imageMessage) quotedMediaType = "image";
+              else if (qInner.documentMessage) quotedMediaType = "document";
               const qTxt = extractTextFromContent(qInner) || (qInner.imageMessage ? "[Image]" : qInner.audioMessage ? "[Voice Note]" : "");
               const qPartRaw = ctx.participant || "";
               const qPartResolved = await resolveLidToPhoneJid(sock, qPartRaw);
@@ -2065,63 +2209,61 @@ async function startSocket() {
           } else if (content.videoMessage) {
             text = text ? `[Video Attached] ${text}` : "[Video Attached]";
           } else if (content.audioMessage) {
-            try {
-              const buf = await downloadMediaMessage(
-                msg,
-                "buffer",
-                {},
-                { logger, reuploadRequest: sock.updateMediaMessage }
-              );
-              if (Buffer.isBuffer(buf) && buf.length > 0 && buf.length <= 15 * 1024 * 1024) {
-                const ext = guessExtFromMime(content.audioMessage.mimetype, ".ogg");
-                audioPath = path.join(AUDIO_DIR, `vn_${tsTag}_${idTag}${ext}`);
-                fs.writeFileSync(audioPath, buf);
-                if (!isGroup) {
-                  log("Downloaded DM audio (%s KB, mime=%s): %s", (buf.length / 1024).toFixed(1), content.audioMessage.mimetype || "audio/ogg", path.basename(audioPath));
+            mediaType = "audio";
+            mediaMime = String(content.audioMessage.mimetype || "audio/ogg");
+            mediaSeconds = Number(content.audioMessage.seconds || 0);
+            mediaBytes = Number(content.audioMessage.fileLength?.low ?? content.audioMessage.fileLength ?? 0);
+            if (!isGroup) {
+              try {
+                const dl = await downloadMessageMediaToDisk(sock, msg, "audio");
+                if (dl.ok && dl.file_path) {
+                  audioPath = dl.file_path;
+                  mediaBytes = dl.bytes || mediaBytes;
+                  log("Downloaded DM audio (%s KB, mime=%s): %s", (dl.bytes / 1024).toFixed(1), dl.mime || "audio/ogg", path.basename(audioPath));
                 }
+              } catch (err) {
+                logWarn("Audio download skipped: %s", err?.message || err);
               }
-            } catch (err) {
-              logWarn("Audio download skipped: %s", err?.message || err);
             }
             text = text || "[Voice Note]";
           } else if (content.imageMessage) {
-            try {
-              const buf = await downloadMediaMessage(
-                msg,
-                "buffer",
-                {},
-                { logger, reuploadRequest: sock.updateMediaMessage }
-              );
-              if (Buffer.isBuffer(buf) && buf.length > 0 && buf.length <= 12 * 1024 * 1024) {
-                const ext = guessExtFromMime(content.imageMessage.mimetype, ".jpg");
-                imagePath = path.join(IMAGES_DIR, `img_${tsTag}_${idTag}${ext}`);
-                fs.writeFileSync(imagePath, buf);
+            mediaType = "image";
+            mediaMime = String(content.imageMessage.mimetype || "image/jpeg");
+            mediaBytes = Number(content.imageMessage.fileLength?.low ?? content.imageMessage.fileLength ?? 0);
+            if (!isGroup) {
+              try {
+                const dl = await downloadMessageMediaToDisk(sock, msg, "image");
+                if (dl.ok && dl.file_path) {
+                  imagePath = dl.file_path;
+                  mediaBytes = dl.bytes || mediaBytes;
+                }
+              } catch (err) {
+                logWarn("Image download skipped: %s", err?.message || err);
               }
-            } catch (err) {
-              logWarn("Image download skipped: %s", err?.message || err);
             }
             text = text ? `[Image Attached] ${text}` : "[Image Attached]";
           } else if (content.documentMessage) {
             const origName = sanitizeFilename(content.documentMessage.fileName || `doc_${tsTag}_${idTag}${guessExtFromMime(content.documentMessage.mimetype, ".pdf")}`);
-            try {
-              const buf = await downloadMediaMessage(
-                msg,
-                "buffer",
-                {},
-                { logger, reuploadRequest: sock.updateMediaMessage }
-              );
-              if (Buffer.isBuffer(buf) && buf.length > 0 && buf.length <= 20 * 1024 * 1024) {
-                documentPath = path.join(DOCS_DIR, origName);
-                fs.writeFileSync(documentPath, buf);
+            mediaType = "document";
+            mediaMime = String(content.documentMessage.mimetype || "application/octet-stream");
+            mediaBytes = Number(content.documentMessage.fileLength?.low ?? content.documentMessage.fileLength ?? 0);
+            mediaFilename = origName;
+            if (!isGroup) {
+              try {
+                const dl = await downloadMessageMediaToDisk(sock, msg, "document");
+                if (dl.ok && dl.file_path) {
+                  documentPath = dl.file_path;
+                  mediaBytes = dl.bytes || mediaBytes;
+                }
+              } catch (err) {
+                logWarn("Document download skipped: %s", err?.message || err);
               }
-            } catch (err) {
-              logWarn("Document download skipped: %s", err?.message || err);
             }
             text = text ? `[Document Attached: ${origName}] ${text}` : `[Document Attached: ${origName}]`;
           }
         }
 
-        if (!text && !imagePath && !documentPath && !audioPath && !locationInfo) continue;
+        if (!text && !imagePath && !documentPath && !audioPath && !locationInfo && !mediaType) continue;
 
         typingStateByChat.set(chatJid, { typing: false, updatedAt: Date.now(), participant: "" });
         lastInboundAtMs = Date.now();
@@ -2140,12 +2282,19 @@ async function startSocket() {
           timestamp_epoch: msgTs,
           text,
           quote_text: quoteText,
+          quoted_msg_id: quotedMsgId,
+          quoted_media_type: quotedMediaType,
           location: locationInfo,
           is_reply_to_me: isReplyToMe,
           mentioned_bot: mentionedBot,
           image_path: imagePath,
           document_path: documentPath,
           audio_path: audioPath,
+          media_type: mediaType,
+          media_mime: mediaMime,
+          media_seconds: mediaSeconds,
+          media_bytes: mediaBytes,
+          media_filename: mediaFilename,
         });
       } catch (err) {
         logWarn("Inbound error: %s", err?.message || err);
