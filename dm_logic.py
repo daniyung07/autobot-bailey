@@ -391,8 +391,47 @@ def _passes_dm_security(bot, sender, message):
     return True
 
 
+_BENIGN_DM_CLOSERS = frozenset({
+    "k", "kk", "ok", "okay", "alright", "aight", "seen", "cool", "nice", "fine",
+    "done", "noted", "understood", "got it", "gotcha", "i understand",
+    "i now understand", "now i understand", "oh i understand", "ok i understand",
+    "okay i understand", "makes sense", "that makes sense", "fair enough",
+    "no problem", "no wahala", "no worries", "thanks", "thank you", "thx", "ty",
+    "sure", "bet", "okay then", "alright then", "ok then", "ok thanks", "okay thanks",
+    "alright thanks", "sharp", "valid", "roger", "copy that",
+})
+
+
+def _is_benign_dm_closer(message: str) -> bool:
+    """
+    Returns True when a DM message (or every line of a merged burst) is strictly a short
+    conversation-closing acknowledgment ('Okay', 'I now understand', 'Seen', '👍') where a normal
+    human stays silent rather than sending 'enjoy' or triggering an unread alert.
+    """
+    txt = str(message or "").strip()
+    if not txt or "?" in txt:
+        return False
+    lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+    if not lines:
+        return False
+    for ln in lines:
+        low = ln.lower()
+        if any(tag in low for tag in ("[voice note]", "[image", "[video", "[view once", "[document", "[audio", "[location", "http://", "https://")):
+            return False
+        if re.fullmatch(r"[👍👌🙏✅💯🤝]+", ln):
+            continue
+        alnum = re.sub(r"[^a-z0-9\s]", " ", low)
+        alnum = re.sub(r"\s+", " ", alnum).strip()
+        if not alnum:
+            return False
+        collapsed = " ".join(re.sub(r"(.)\1{2,}", r"\1", w) for w in alnum.split())
+        if alnum not in _BENIGN_DM_CLOSERS and collapsed not in _BENIGN_DM_CLOSERS:
+            return False
+    return True
+
+
 def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=None, document_path=None, audio_path=None,
-              quote_id=None, quote_text=None, should_quote=False, media_seconds=0):
+              quote_id=None, quote_text=None, should_quote=False, media_seconds=0, newer_dm_probe=None):
     print(f"   👤 Processing DM Logic for: {contact}")
 
     # --- CONTACT LIST AUTO-INGESTION & LEARNING ---
@@ -702,6 +741,12 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 audio_path = cached_path
 
     # --- 4. GENERATE REPLY ---
+    # Benign pure closing remarks ('Okay', 'I now understand', 'Seen') end naturally with 0 API calls & NO false alarm!
+    has_attached_media = bool(vip_image or document_path or audio_path)
+    if (not is_super_admin) and (not has_attached_media) and _is_benign_dm_closer(message):
+        print(f"   🤫 [DM Closer] '{message[:40]}' from {sender} — letting thread end cleanly (0 API calls, no alert).")
+        return "[CLOSER_SILENT]"
+
     print("   🧠 Udo is thinking (DM Mode)...")
     reply = brain.generate_reply(
         contact, sender, full_msg_context, True,
@@ -712,7 +757,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         is_group=False
     )
 
-    # --- 5. EXECUTE REPLY (With Silent Ignore & Option 3 Hold Fix) ---
+    # --- 5. EXECUTE REPLY (With Silent Ignore, Closer Restraint & Newer-Message Supersede Guard) ---
     if not reply or "[IGNORE]" in reply or "[GAME_MANUAL_HOLD]" in reply:
         if reply and "[GAME_MANUAL_HOLD]" in reply:
             try:
@@ -726,13 +771,27 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 f"👆 *Udo held the chat unread.* Open your phone to drop code and play!"
             )
             return "[GAME_MANUAL_HOLD]"
-        # --- ORIGINAL (COMMENTED OUT) ---
-        # # SILENT FALLBACK: If AI decides to ignore, leave on read.
-        # print("   ⚠️ AI returned [IGNORE] or empty. Silently leaving on read.")
-        # return None
 
-        # --- UPDATED: Notify Nexus-prime on Any Ignored DM Message ---
-        print("   ⚠️ AI returned [IGNORE] or empty. Notifying Admin & marking unread.")
+        # If a newer DM from the same contact already arrived while thinking, drop this turn silently so the newer turn handles it cleanly!
+        if callable(newer_dm_probe):
+            try:
+                if int(newer_dm_probe() or 0) > 0:
+                    print(f"   ⏭️ [DM Superseded] Newer message arrived from {sender} while thinking — skipping ignore alert.")
+                    return "[SUPERSEDED_BY_NEWER_DM]"
+            except Exception:
+                pass
+
+        # If Gemini intentionally returned [IGNORE] on a short non-question acknowledgment/closer, stay quietly silent (NO fake error alert!)
+        is_explicit_ignore = bool(reply and "[IGNORE]" in reply)
+        msg_words = len(str(message or "").split())
+        if is_explicit_ignore and (not has_attached_media) and ("?" not in str(message or "")) and (
+            _is_benign_dm_closer(message) or msg_words <= 5
+        ):
+            print(f"   🤫 [DM Silent Close] AI chose [IGNORE] on short closing remark ('{message[:40]}') — staying quiet.")
+            return "[CLOSER_SILENT]"
+
+        # Genuine AI failure or ignored substantive question/message -> mark unread & notify Admin
+        print("   ⚠️ AI returned [IGNORE] or empty on substantive DM. Notifying Admin & marking unread.")
         if not is_super_admin:
             try:
                 bot.mark_as_unread()
@@ -764,6 +823,22 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 f"👆 *Udo suppressed reply & kept chat unread* for your manual response."
             )
         return "[SILENT_ALARM]"
+
+    # --- 5A. NEWER-MESSAGE SUPERSEDE GUARD (Never reply out-of-order underneath a newer DM!) ---
+    if not is_super_admin and callable(newer_dm_probe):
+        try:
+            newer_cnt = int(newer_dm_probe() or 0)
+        except Exception:
+            newer_cnt = 0
+        if newer_cnt > 0:
+            if not has_attached_media:
+                print(
+                    f"   ⏭️ [DM Superseded] {newer_cnt} newer message(s) arrived from {sender} while thinking — "
+                    f"holding stale reply so next turn answers the combined thought cleanly."
+                )
+                return "[SUPERSEDED_BY_NEWER_DM]"
+            # For analyzed voice notes / images / docs, keep the reply but FORCE quoting that exact media bubble!
+            should_quote = True
 
     # --- 5B. ON-DEMAND AI IMAGE GENERATION & PDF CREATION ---
     media_handled, media_result = deliver_generated_media(

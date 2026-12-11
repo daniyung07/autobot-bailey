@@ -235,9 +235,12 @@ class UdoBaileysProcessor:
         self._manual_takeover_until = {}     # lookup key -> epoch seconds
         self._recent_group_msgs = {}         # group jid -> list of recent {id, sender, text, raw_text, ts}
         self._group_msg_seq = {}             # group jid -> monotonic inbound sequence number
+        self._dm_msg_seq = {}                # dm jid -> monotonic inbound sequence number
+        self._superseded_dm_prefix = {}      # dm jid -> (text, ts) carried forward when newer DM arrives mid-think
+        self._boot_epoch = time.time()
         self._logged_activity_ids = deque(maxlen=400)
         self._logged_activity_set = set()
-        self.dm_burst_window = float(getattr(Config, "BAILEYS_DM_BURST_WAIT", 2.2))
+        self.dm_burst_window = float(getattr(Config, "BAILEYS_DM_BURST_WAIT", 3.2))
         self.group_burst_window = float(getattr(Config, "BAILEYS_GROUP_BURST_WAIT", 1.2))
         self.owner_takeover_sec = float(getattr(Config, "OWNER_TAKEOVER_COOLDOWN_SEC", 35))
         self.max_typing_wait = 8.0
@@ -249,6 +252,14 @@ class UdoBaileysProcessor:
             return 0
         with self._lock:
             cur = int(self._group_msg_seq.get(gid, 0))
+        return max(0, cur - int(msg_seq))
+
+    def get_newer_dm_msg_count(self, chat_jid: str, msg_seq: int) -> int:
+        cid = str(chat_jid or "").strip()
+        if not cid or int(msg_seq or 0) <= 0:
+            return 0
+        with self._lock:
+            cur = int(self._dm_msg_seq.get(cid, 0))
         return max(0, cur - int(msg_seq))
 
     def _record_inbound_activity_once(self, msg_id: str, contact: str, sender_name: str, is_group: bool, text: str, media_seconds: int = 0):
@@ -404,6 +415,7 @@ class UdoBaileysProcessor:
             for k in keys:
                 self._last_owner_reply_at[k] = now
                 self._manual_takeover_until[k] = (now + cooldown_sec) if cooldown_sec > 0 else 0.0
+                self._superseded_dm_prefix.pop(k, None)
             # Always cancel any in-flight buffered inbound messages & pending timer so Udo never replies twice
             for buf_key in list(self._buffers.keys()):
                 buf_evs = self._buffers.get(buf_key) or []
@@ -414,6 +426,7 @@ class UdoBaileysProcessor:
                     for bk in buf_all_keys:
                         self._last_owner_reply_at[bk] = now
                         self._manual_takeover_until[bk] = (now + cooldown_sec) if cooldown_sec > 0 else 0.0
+                        self._superseded_dm_prefix.pop(bk, None)
                     self._buffers.pop(buf_key, None)
                     t = self._timers.pop(buf_key, None)
                     if t:
@@ -556,6 +569,11 @@ class UdoBaileysProcessor:
                 seq = int(self._group_msg_seq.get(chat_jid, 0)) + 1
                 self._group_msg_seq[chat_jid] = seq
             ev["_group_seq"] = seq
+        else:
+            with self._lock:
+                dm_seq = int(self._dm_msg_seq.get(chat_jid, 0)) + 1
+                self._dm_msg_seq[chat_jid] = dm_seq
+            ev["_dm_seq"] = dm_seq
 
         # Surface incoming messages in Live Activity Feed immediately (never blocked behind Gemini/lock!)
         if raw_text:
@@ -730,12 +748,16 @@ class UdoBaileysProcessor:
             msg_hash = (msg_id, sender_name, text[:50]) if msg_id else (sender_name, ts_str, text[:50])
             if msg_hash in GLOBAL_MESSAGE_CACHE[contact]:
                 continue
-            if db.is_message_processed(sender_name, ts_str, text):
+            dedup_key = f"id:{msg_id}" if msg_id else text
+            is_preboot_replay = float(ts_epoch or 0.0) < (self._boot_epoch - 5.0)
+            if db.is_message_processed(sender_name, ts_str, dedup_key) or (
+                is_preboot_replay and db.is_message_processed(sender_name, ts_str, text)
+            ):
                 GLOBAL_MESSAGE_CACHE[contact].add(msg_hash)
                 continue
 
             GLOBAL_MESSAGE_CACHE[contact].add(msg_hash)
-            db.mark_message_processed(sender_name, ts_str, text)
+            db.mark_message_processed(sender_name, ts_str, dedup_key)
 
             img_path = ev.get("image_path") or ""
             img_obj = _load_pil_image(img_path) if img_path else None
@@ -766,6 +788,7 @@ class UdoBaileysProcessor:
                 "ts_epoch": float(ts_epoch or time.time()),
                 "received_at": float(ev.get("_received_at") or ts_epoch or time.time()),
                 "group_seq": int(ev.get("_group_seq") or 0),
+                "dm_seq": int(ev.get("_dm_seq") or 0),
                 "element": msg_id,
             }
             msgs_to_process.append(item)
@@ -864,12 +887,25 @@ class UdoBaileysProcessor:
                     first_msg["media_seconds"] = int(m["media_seconds"])
                 if m.get("media_type"):
                     first_msg["media_type"] = m["media_type"]
+                if int(m.get("dm_seq") or 0) > int(first_msg.get("dm_seq") or 0):
+                    first_msg["dm_seq"] = int(m["dm_seq"])
                 if m.get("id"):
                     first_msg["id"] = m["id"]
                     first_msg["element"] = m["id"]
             first_msg["text"] = "\n".join(combined_texts)
             msgs_to_process = [first_msg]
             print(f"   📦 Collapsed {first_msg['burst_count']} DM messages into 1 unified prompt.")
+        if not is_group and msgs_to_process:
+            # If the prior DM from this contact was superseded mid-think by THIS newer message, merge both into one coherent prompt!
+            with self._lock:
+                carried = self._superseded_dm_prefix.pop(chat_jid, None)
+            if carried and (time.time() - float(carried[1] or 0.0)) <= 300.0:
+                prev_txt = str(carried[0] or "").strip()
+                cur_txt = str(msgs_to_process[0].get("text") or "").strip()
+                if prev_txt and prev_txt not in cur_txt:
+                    msgs_to_process[0]["text"] = f"{prev_txt}\n{cur_txt}" if cur_txt else prev_txt
+                    msgs_to_process[0]["burst_count"] = int(msgs_to_process[0].get("burst_count") or 1) + 1
+                    print(f"   🔗 [DM Merge] Combined superseded message with latest DM from '{contact}' into 1 unified reply.")
         elif is_group and len(msgs_to_process) > 1:
             # Prefer latest direct @mention/quote-reply (word-boundary safe), else latest substantive msg
             target_m = None
@@ -1109,6 +1145,7 @@ class UdoBaileysProcessor:
                     or is_question
                     or (random.random() < 0.50)
                 )
+                dm_seq_m = int(m.get("dm_seq") or 0)
                 reply = dm_logic.handle_dm(
                     self.bot,
                     self.brain,
@@ -1123,8 +1160,15 @@ class UdoBaileysProcessor:
                     quote_text=m.get("quote"),
                     should_quote=should_quote,
                     media_seconds=int(m.get("media_seconds") or 0),
+                    newer_dm_probe=lambda _seq=dm_seq_m, _jid=chat_jid: self.get_newer_dm_msg_count(_jid, _seq),
                 )
-                if reply == "[FINANCIAL_MANUAL_HOLD]":
+                if reply == "[SUPERSEDED_BY_NEWER_DM]":
+                    with self._lock:
+                        self._superseded_dm_prefix[chat_jid] = (m.get("text") or "", time.time())
+                    record_activity("sys", contact, "🔗 Newer DM arrived mid-think — merging into 1 clean reply")
+                elif reply == "[CLOSER_SILENT]":
+                    print("        (Silent - Benign DM Closer)")
+                elif reply == "[FINANCIAL_MANUAL_HOLD]":
                     record_activity("sys", contact, "💰 Held financial/account message unread for manual reply")
                 elif reply == "[VIDEO_ADMIN_HOLD]":
                     record_activity("sys", contact, "🎥 Held video silently unread (no excuse) & notified Admin")

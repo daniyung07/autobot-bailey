@@ -306,7 +306,7 @@ _STRONG_PIDGIN_PATTERNS = (
     r"\bdey\s+(?:make|do|go|come|play|talk|sleep|chop|work|build|use|see|try|find|ask|wait|run|happen|sup|occur|show|flag|hold|beg|vex|stress|move|read|watch|stay|live|chill)\b",
     r"\bwho\s+be\b",
     r"\bmake\s+(?:i|we|you|u|he|she|dem|them)\b",
-    r"\bno\s+(?:be|fit|go|gree|vex|worry|wahala|mind|know|get|talk|send|use|small|clear|hear|mean|too|wan|come)\b",
+    r"\bno\s+(?:be|fit|go|gree|vex|worry|wahala|know|get|talk|send|small|clear|hear|mean|too|wan|come)\b",
     r"\bna\s+(?:me|you|u|him|her|dem|them|us|we|the|so|true|lie|normal|banter|my|your|our|their|this|that|him|e|small|big|good|bad|game|work|note|play|joke|him|her|wetin|which|who|where)\b",
     r"\b(?:i|u|you|we|e|he|she|dem)\s+(?:don|dan)\s+[a-z]{2,}\b",
     r"\be\s+(?:go|be|collect|sweet|clear|good|bad|hard|pain|choke|enter)\b",
@@ -356,6 +356,8 @@ def detect_message_language(message_text: str) -> str:
     cleaned = re.sub(r"\[System\s+Note\s*:[^\]]*\]", " ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\[(?:voice\s*note|audio[^\]]*|image\s*attached|photo\s*attached|sticker|document[^\]]*|video\s*attached)\]", " ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"https?://\S+", " ", cleaned)
+    # Strip uncertain audio audit markers and their immediately preceding unconfirmed token
+    cleaned = re.sub(r"\b\w+\s*\(\?\)", " ", cleaned)
     cleaned = re.sub(r"\(\?\)|\[\?\]", " ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     if not cleaned:
@@ -365,7 +367,11 @@ def detect_message_language(message_text: str) -> str:
     if not words:
         return "neutral"
 
-    if _STRONG_PIDGIN_RE.search(cleaned):
+    strong_hits = _STRONG_PIDGIN_RE.findall(cleaned)
+    if strong_hits:
+        # In a long mostly-English message/transcript (12+ words), require >=2 Pidgin hits for full Pidgin
+        if len(words) >= 12 and len(strong_hits) == 1:
+            return "mixed"
         return "pidgin"
 
     if _LIGHT_SLANG_RE.search(cleaned):
@@ -712,10 +718,10 @@ def get_personality_prompt(
     if is_dry_dm:
         personality_block = (
             "👍 **MODE: DRY ACKNOWLEDGMENT**\n"
-            "- **Context:** The user sent a closing remark (e.g. 'k', 'ok', 'seen').\n"
-            "- **Action:** The conversation is ending. Do not force it open.\n"
-            "- **Reply:** Output ONLY 'enjoy'.\n"
-            "- **FORBIDDEN:** Do NOT ask 'What's up?', 'How far?', or 'You nko?'."
+            "- **Context:** The user sent a closing remark (e.g. 'k', 'ok', 'okay', 'seen', 'alright').\n"
+            "- **Action:** The conversation has reached a natural ending. Do NOT force it open and NEVER send awkward filler like 'enjoy'.\n"
+            "- **Reply:** Output ONLY `[IGNORE]`.\n"
+            "- **FORBIDDEN:** Do NOT say 'enjoy', 'What's up?', 'How far?', or 'You nko?'."
         )
 
     # --- NEW: DELAY COMPLAINT MODE ---
