@@ -222,6 +222,9 @@ public class LocationSyncService extends Service implements LocationListener {
     @Override public void onProviderEnabled(String provider) { registerLocationListeners(); }
     @Override public void onProviderDisabled(String provider) {}
 
+    private volatile long lastUploadMs = 0L;
+    private static final long MIN_UPLOAD_GAP_MS = 30_000L;
+
     private void handleLocationFix(Location loc, boolean force) {
         if (!Prefs.isLoggedIn(this)) return;
 
@@ -230,17 +233,21 @@ public class LocationSyncService extends Service implements LocationListener {
         long now = System.currentTimeMillis();
 
         if (!force) {
+            if (lastUploadMs > 0L && (now - lastUploadMs) < MIN_UPLOAD_GAP_MS) {
+                return;
+            }
             Double prevLat = Prefs.getLastLat(this);
             Double prevLon = Prefs.getLastLon(this);
             long prevSync = Prefs.getLastSyncMs(this);
             if (prevLat != null && prevLon != null) {
                 float[] results = new float[1];
                 Location.distanceBetween(prevLat, prevLon, lat, lon, results);
-                if (results[0] < 100.0f && (now - prevSync) < HEARTBEAT_MS) {
+                if (results[0] < 150.0f && (now - prevSync) < HEARTBEAT_MS) {
                     return;
                 }
             }
         }
+        lastUploadMs = now;
 
         ioExecutor.execute(() -> {
             ApiClient.ApiResult res = ApiClient.postGpsLocation(LocationSyncService.this, lat, lon, false);

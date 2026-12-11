@@ -1398,6 +1398,8 @@ def _start_callback_and_monitor_server(
     auth_dir = os.path.abspath(os.getenv("BAILEYS_AUTH_DIR") or default_auth_dir)
     worker_ctrl_lock = threading.Lock()
     keys_ctrl_lock = threading.Lock()
+    location_cache_lock = threading.Lock()
+    _LAST_GPS_POST_CACHE = {}
     pairing_state = {"pending": False, "phone": "", "started_at": 0.0}
 
     def _serialize_keys_payload(user_id=None) -> dict:
@@ -2022,12 +2024,39 @@ def _start_callback_and_monitor_server(
                         except Exception:
                             pass
                     info = Config.set_lodge_coords(lat_val, lon_val, db=db, user_id=uid)
+                    with location_cache_lock:
+                        _LAST_GPS_POST_CACHE.pop(uid, None)
                     record_activity("sys", "Location", f"@{user['username']} saved lodge spot — replies \"im in my lodge\"")
                     return self._send_json(200, {
                         "ok": True,
                         **info,
                         "message": "Saved! Whenever you're here, Udo will reply: \"im in my lodge\".",
                     })
+                prev_loc_info = Config.get_live_location(db=db, user_id=uid)
+                prev_loc_name = str(prev_loc_info.get("location") or "").strip()
+                now_ts = time.time()
+
+                # Server-side GPS spam shield: absorb rapid-fire / jittering GPS pings (e.g. phone cell vs GPS ping-pong)
+                if source == "gps" and not raw_label and lat_val is not None and lon_val is not None:
+                    with location_cache_lock:
+                        cached_gps = _LAST_GPS_POST_CACHE.get(uid)
+                    if cached_gps:
+                        age_s = now_ts - float(cached_gps.get("updated_at") or 0.0)
+                        try:
+                            moved_m = Config._haversine_meters(
+                                lat_val, lon_val, float(cached_gps["lat"]), float(cached_gps["lon"])
+                            )
+                        except Exception:
+                            moved_m = 9999.0
+                        if age_s < 60.0 and moved_m < 400.0 and cached_gps.get("info"):
+                            cached_info = cached_gps["info"]
+                            return self._send_json(200, {
+                                "ok": True,
+                                **cached_info,
+                                "deduped": True,
+                                "message": f"Location synced: \"{cached_info['reply_preview']}\"",
+                            })
+
                 if not raw_label and lat_val is not None and lon_val is not None:
                     resolved_name = Config.reverse_geocode_coords(lat_val, lon_val, db=db, user_id=uid)
                     if not resolved_name:
@@ -2045,7 +2074,25 @@ def _start_callback_and_monitor_server(
                     user_id=uid,
                 )
                 src_pretty = "GPS Area" if source == "gps" else "Manual"
-                record_activity("sys", "Location", f"@{user['username']} -> '{info['location']}' ({src_pretty}) -> \"{info['reply_preview']}\"")
+                new_loc_name = str(info.get("location") or "").strip()
+                place_changed = new_loc_name.lower() != prev_loc_name.lower()
+                should_log_activity = (source != "gps") or place_changed
+                with location_cache_lock:
+                    prev_logged_at = float((_LAST_GPS_POST_CACHE.get(uid) or {}).get("logged_at") or 0.0)
+                    if not should_log_activity and (now_ts - prev_logged_at) >= 1800.0:
+                        should_log_activity = True
+                    if lat_val is not None and lon_val is not None and source == "gps":
+                        _LAST_GPS_POST_CACHE[uid] = {
+                            "lat": lat_val,
+                            "lon": lon_val,
+                            "updated_at": now_ts,
+                            "logged_at": now_ts if should_log_activity else prev_logged_at,
+                            "info": dict(info),
+                        }
+                    else:
+                        _LAST_GPS_POST_CACHE.pop(uid, None)
+                if should_log_activity:
+                    record_activity("sys", "Location", f"@{user['username']} -> '{info['location']}' ({src_pretty}) -> \"{info['reply_preview']}\"")
                 return self._send_json(200, {
                     "ok": True,
                     **info,

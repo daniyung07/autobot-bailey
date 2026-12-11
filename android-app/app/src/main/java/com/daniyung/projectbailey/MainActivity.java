@@ -102,7 +102,6 @@ public class MainActivity extends Activity {
                 goToLogin();
             } else if (LocationSyncService.BROADCAST_LOCATION_UPDATED.equals(intent.getAction())) {
                 renderLocalState();
-                fetchServerLocation();
             }
         }
     };
@@ -614,9 +613,6 @@ public class MainActivity extends Activity {
                 setTaskDescription(new ActivityManager.TaskDescription(appName));
             }
         } catch (Exception ignored) {
-        }
-        if (Prefs.isTrackingEnabled(this) && hasFineOrCoarseLocation()) {
-            startLocationService(LocationSyncService.ACTION_START);
         }
     }
 

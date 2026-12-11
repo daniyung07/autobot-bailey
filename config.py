@@ -703,7 +703,8 @@ class Config:
         "If context is 'Tactics', 'QC', 'LBC', 'Boost', 'Formation' -> They are talking about the MANAGER.",
         "If someone says a MANAGER is 'nerfed', they mean the Tactics or Stat Boosts are worse.",
         "POTW (Player of the Week) cards CANNOT be edited/reset. Stats are static.",
-        "Highlight/Epic/Big Time cards CAN be reset and trained."
+        "Highlight/Epic/Big Time cards CAN be reset and trained.",
+        "Bebe is my brother (male — he/him; NEVER confuse 'Bebe' with 'babe' or treat him as female)."
     ]
 
     # --- 📚 ACADEMIC KNOWLEDGE (UNN MECHATRONICS) ---
