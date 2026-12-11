@@ -2037,23 +2037,7 @@ class AIBrain:
 
         mood_instruction = self.mood_manager.get_mood_instruction(message, sender, is_admin)
 
-        system_base = get_personality_prompt(
-            chat_name,
-            message,
-            Config,
-            is_group=is_group,
-            mood_instruction=mood_instruction,
-            group_engaged=group_engaged,
-            full_detail_mode=wants_full_detail,
-            quote_text=quote_text or "",
-            is_admin=is_admin,
-        )
-
-        # Append dynamic homework override if it was set
-        if 'dynamic_homework_override' in locals():
-            system_base += dynamic_homework_override
-
-        # --- NEW: FETCH FORMATTED HISTORY (WITH SUMMARY) ---
+        # --- FETCH FORMATTED HISTORY BEFORE AUDIO AUDIT (SO PASS 1 SEES REAL CONTEXT) ---
         full_history = self.history.get_formatted_history(chat_name, limit=20)
 
         # --- TWO-PASS DM AUDIO AUDIT (HIGH-ACCURACY LISTENING + ANTI-OVERCONFIDENCE) ---
@@ -2108,6 +2092,35 @@ class AIBrain:
                 audio_audit = cached_audio["audit"]
             if cached_audio.get("transcript"):
                 final_context_msg += f"\n[RECENT VOICE NOTE TRANSCRIPT (FROM MEMORY)]:\n{cached_audio['transcript']}\n"
+
+        # Use spoken VN transcript for mirroring ONLY on fresh VN turns (not English follow-ups like "What did I say in the voice note")
+        msg_without_vn_tag = re.sub(r"\[(?:voice\s*note|audio[^\]]*)\]", "", str(message or ""), flags=re.IGNORECASE).strip()
+        spoken_lang_transcript = ((audio_audit or {}).get("transcript") or "") if (audio_path and len(msg_without_vn_tag) < 4) else ""
+
+        from personalities import resolve_turn_language_directive
+        turn_lang_mode, turn_lang_directive = resolve_turn_language_directive(
+            chat_name,
+            message,
+            Config,
+            audio_transcript=spoken_lang_transcript,
+        )
+
+        system_base = get_personality_prompt(
+            chat_name,
+            message,
+            Config,
+            is_group=is_group,
+            mood_instruction=mood_instruction,
+            group_engaged=group_engaged,
+            full_detail_mode=wants_full_detail,
+            quote_text=quote_text or "",
+            is_admin=is_admin,
+            audio_transcript=spoken_lang_transcript,
+        )
+
+        # Append dynamic homework override if it was set
+        if 'dynamic_homework_override' in locals():
+            system_base += dynamic_homework_override
 
         knowledge_block = self.data.get_combined_knowledge()
         schedule_block = self.schedule.get_upcoming_events()
@@ -2262,6 +2275,16 @@ class AIBrain:
             "3. **ANSWER DIRECTLY:** After searching, give the answer directly in your persona style. No 'According to search results' robot talk."
         )
 
+        lang_style_hint = (
+            "in 100% clean English ONLY (STRICTLY ZERO Pidgin)"
+            if turn_lang_mode in ("no_pidgin_locked", "english")
+            else (
+                "in natural, simple, crystal-clear everyday Pidgin (mirroring them — NEVER broken or confusing Pidgin)"
+                if turn_lang_mode == "pidgin"
+                else "matching their exact English/slang balance"
+            )
+        )
+
         audio_instr = ""
         if audio_audit:
             a_transcript = audio_audit.get("transcript") or ""
@@ -2281,7 +2304,7 @@ class AIBrain:
                     "**VOICE NOTE TRANSCRIPT REQUEST (HONEST & ACCURATE):**\n"
                     f"- Verbatim Transcript Heard: \"{a_transcript or '[unclear audio]'}\"\n"
                     f"- Audio Clarity: {a_clarity}" + (f" | Uncertain parts: {a_uncertain}" if a_uncertain else "") + "\n"
-                    f"- Action: Tell them cleanly in casual English what you heard in the voice note (preserving their exact words).{uncertain_note} NEVER fabricate words that weren't heard."
+                    f"- Action: Tell them {lang_style_hint} what you heard in the voice note (preserving the exact words they spoke).{uncertain_note} NEVER fabricate words that weren't heard."
                 )
             elif a_clarity == "PARTIAL" or a_uncertain:
                 audio_instr = (
@@ -2290,7 +2313,7 @@ class AIBrain:
                     f"- Unclear / ambiguous part: {a_uncertain or 'some words sounded mumbled or could be heard two ways'}\n"
                     + (f"- Missing context: {a_ctx_gap}\n" if a_ctx_gap else "")
                     + "- **STRICT RULE:** Do NOT pretend you heard the voice note 100% clearly! Do NOT jump to conclusions or guess unstated tools/causes (like assuming Windows Defender or inventing backstory).\n"
-                    "- **ACTION:** Reply briefly in clean casual English — casually ask them to confirm the unclear part (e.g. 'didnt catch that clearly, did you say ...?' or 'wait i didnt hear the last part well, what did you say?'). Keep it natural and under 12 words."
+                    f"- **ACTION:** Reply briefly {lang_style_hint} — casually ask them to confirm the unclear part (under 12 words)."
                 )
             elif a_missing_ctx:
                 audio_instr = (
@@ -2298,13 +2321,13 @@ class AIBrain:
                     f"- What they said (tone: {a_tone}): \"{a_transcript}\"\n"
                     f"- Missing background context: {a_ctx_gap or 'referenced something not explained in chat history'}\n"
                     "- **STRICT RULE:** You heard the words clearly, BUT do NOT guess unstated causes, apps, tools, or people (for example, NEVER assume 'windows defender' or any specific cause nobody mentioned!).\n"
-                    "- **ACTION:** React briefly to what they literally said and casually ask for the missing context in clean casual English (e.g. 'wait false positive on what? what game are you working on?')."
+                    f"- **ACTION:** React briefly to what they literally said and casually ask for the missing context {lang_style_hint}."
                 )
             else:
                 audio_instr = (
                     "**VOICE NOTE RECEIVED (VERIFIED TRANSCRIPT):**\n"
                     f"- What they said (tone: {a_tone}): \"{a_transcript}\"\n"
-                    "- **ACTION:** Reply naturally and directly in clean casual English (mirroring only light slang if appropriate) to what they literally said. "
+                    f"- **ACTION:** Reply naturally and directly {lang_style_hint} to what they literally said. "
                     "NEVER invent unstated technical causes, tools, or assumptions that weren't in the audio or history. NEVER say 'I listened to your audio'."
                 )
         elif pass2_audio_path:
@@ -2316,7 +2339,7 @@ class AIBrain:
             audio_detail_rule = (
                 "3. **TRANSCRIPTION / FULL DETAIL REQUESTED:** Output the COMPLETE, word-for-word verbatim transcript of everything spoken in the audio — preserving their exact words, slang, names, and numbers, and honestly flag any mumbled/unclear words instead of guessing.\n"
                 if wants_full_detail
-                else "3. **NATURAL HUMAN REPLY (NO OVERCONFIDENCE):** After the hidden `[TRANSCRIPT: ...]` tag, reply in clean casual English. If ANY part is fast, mumbled, ambiguous, or missing context (e.g. referencing something unexplained), ASK casually to clarify instead of jumping to conclusions or inventing causes. NEVER say 'I listened to your audio'.\n"
+                else f"3. **NATURAL HUMAN REPLY (NO OVERCONFIDENCE):** After the hidden `[TRANSCRIPT: ...]` tag, reply {lang_style_hint}. If ANY part is fast, mumbled, ambiguous, or missing context (e.g. referencing something unexplained), ASK casually to clarify instead of jumping to conclusions or inventing causes. NEVER say 'I listened to your audio'.\n"
             )
             audio_instr = (
                 "**AUDIO / VOICE NOTE ANALYSIS (HIGH-ACCURACY LISTENING + ANTI-OVERCONFIDENCE):** An audio/voice note file is attached.\n"
@@ -2338,7 +2361,7 @@ class AIBrain:
         file_ack_instr = (
             "**FILE/DOC RECEIPT (INTENT-FIRST):** If a file is sent without a caption, check HISTORY first. "
             "If they ALREADY asked you to solve/answer it or send a PDF, fulfill it directly (using `[CREATE_PDF: ...]` when they asked for a PDF). "
-            "If you are NOT sure why they sent the file (no caption and no prior request), DO NOT blindly solve or dump a long essay — ask naturally in casual English what it's for (e.g. 'whats this for?', 'what should i do with this?')."
+            "If you are NOT sure why they sent the file (no caption and no prior request), DO NOT blindly solve or dump a long essay — ask naturally what it's for (e.g. 'whats this for?', 'what should i do with this?')."
         )
 
         priority_instr = (
@@ -2356,19 +2379,20 @@ class AIBrain:
                 "2. **SCENES / REAL-WORLD PHOTOS / ART / PLACES:** Describe EVERY visible element systematically — overall setting/location, foreground, midground, background, every person (appearance, pose, expression, clothing, accessories, actions), every object & its placement, lighting/shadows/time of day/weather, colors, textures, mood/atmosphere, camera framing, and any small background details, logos, or readable signs.\n"
                 "3. **SCREENSHOTS / UI / LOGS / CHATS / DOCUMENTS:** Transcribe EVERY readable heading, tab, button, badge, timestamp, username, message, status label, command, and footer line verbatim in order from top to bottom. Never skip entries or summarize with 'etc.'.\n"
                 "4. **CLEAN STRUCTURE:** Organize clearly with headings/sections and bullet points using clear English so every detail is crisp and nothing is lost.\n"
-                "5. **STRICTLY NO NAMES & NEVER SAY 'I AM AI':** Speak naturally without calling the user by their contact name or admitting you are a bot."
+                "5. **STRICTLY NO NAMES & NEVER SAY 'I AM AI':** Speak naturally without calling the user by their contact name or admitting you are a bot.\n"
+                f"6. **ACTIVE LANGUAGE LOCK:** {turn_lang_directive}"
             )
         else:
             clarity_instr = (
                 "**HUMAN BEHAVIOR & CONVERSATION RULES:**\n"
                 "1. **BE NATURAL, NOT DUMB:** NEVER ask obvious, rhetorical, or foolish questions. If someone shows you an eFootball squad or game pull, **USE ONE standout detail in the image** to react with hype + ask a real gamer question (e.g., 'crazy squad, is that van der sar in goal?' or 'nice pull on that epic card').\n"
-                "2. **ASK WHEN UNSURE (NO OVERCONFIDENCE):** When a voice note, bare link, photo, file, or vague message is unclear or missing context, ASK casually in clean English ('whats this for?', 'what should i do with this?', 'wait what flagged it?', 'didnt catch that clearly, what did you say?') instead of guessing confidently.\n"
+                "2. **ASK WHEN UNSURE (NO OVERCONFIDENCE):** When a voice note, bare link, photo, file, or vague message is unclear or missing context, ASK casually ('whats this for?', 'what should i do with this?', 'wait what flagged it?', 'didnt catch that clearly, what did you say?') instead of guessing confidently.\n"
                 "3. **MESSAGE LENGTH (CRITICAL):** Keep ALL your replies concise. Respond with strictly ONE sentence or a brief phrase. Never write paragraphs or long explanations. Make your point and STOP talking.\n"
                 "4. **STRICTLY NO NAMES:** NEVER use the user's name or title (like 'Class Rep', 'Bro', 'Admin') in your replies. Just talk directly to them. It sounds robotic if you use their contact name.\n"
                 "5. **NEVER SAY 'I AM AI':** If asked why you think a certain way, say 'just how i see it' or 'just guessing'. STRICTLY FORBIDDEN to admit being a bot.\n"
                 "6. **NO FULL STOPS:** Never end your sentences with a full stop (.). Text exactly like a casual WhatsApp user.\n"
-                "7. **LANGUAGE & VIBE (CRITICAL — NO FORCED PIDGIN):** Default to clean, relaxed casual English! Do NOT overuse Pidgin, and NEVER invent broken, clunky, or confusing Pidgin phrases (never 'mishear you small', 'wetin come flag am then', or 'defender don flag am be that'). When they text in English, reply in 100% clean casual English. Only use light, crystal-clear everyday slang occasionally if it fits naturally or if they are speaking full Pidgin. If you have nothing useful to add, output `[IGNORE]`.\n"
-                "8. **NO REPETITION (CRITICAL):** Rotate naturally between short closed phrases like 'im good', 'just chilling', 'im alive', 'active'. Never invent cheesy variations or forced questions like 'wetin dey happen'."
+                f"7. **ACTIVE LANGUAGE MIRROR / LOCK (CRITICAL):** {turn_lang_directive} If you have nothing useful to add, output `[IGNORE]`.\n"
+                "8. **NO REPETITION (CRITICAL):** Rotate naturally between short closed phrases ('im good', 'just chilling', 'im alive', 'active' for English; 'i dey' only when mirroring Pidgin in an allowed chat). Never invent cheesy variations or forced questions like 'wetin dey happen'."
             )
 
         media_gen_instr = (

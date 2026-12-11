@@ -9,6 +9,7 @@ except:
 
 import sqlite3
 import os
+import re
 import time
 import hashlib
 import hmac
@@ -1557,6 +1558,7 @@ class UdoDB:
     DEFAULT_BOT_SETTINGS = {
         "custom_prompt": "",
         "vibe_style": "match",          # match | pidgin | casual_english | pure_english
+        "no_pidgin_chats": [],          # Contact/group names where Pidgin is strictly forbidden
         "reply_length": "short",        # ultra_short | short | natural
         "group_engagement": "balanced", # chill | balanced | active
         "auto_learn_groups": True,
@@ -1568,12 +1570,34 @@ class UdoDB:
     @classmethod
     def sanitize_bot_settings(cls, raw: dict) -> dict:
         out = dict(cls.DEFAULT_BOT_SETTINGS)
+        out["no_pidgin_chats"] = []
         if not isinstance(raw, dict):
             return out
         if "custom_prompt" in raw:
             out["custom_prompt"] = str(raw.get("custom_prompt") or "").strip()[:2000]
         if str(raw.get("vibe_style") or "").strip().lower() in ("match", "pidgin", "casual_english", "pure_english"):
             out["vibe_style"] = str(raw["vibe_style"]).strip().lower()
+        if "no_pidgin_chats" in raw:
+            raw_list = raw.get("no_pidgin_chats")
+            if isinstance(raw_list, str):
+                items = re.split(r"[,\n;]+", raw_list)
+            elif isinstance(raw_list, (list, tuple)):
+                items = [str(x or "") for x in raw_list]
+            else:
+                items = []
+            cleaned = []
+            seen = set()
+            for item in items:
+                s = item.strip()[:80]
+                if not s:
+                    continue
+                low = s.lower()
+                if low not in seen:
+                    seen.add(low)
+                    cleaned.append(s)
+                if len(cleaned) >= 100:
+                    break
+            out["no_pidgin_chats"] = cleaned
         if str(raw.get("reply_length") or "").strip().lower() in ("ultra_short", "short", "natural"):
             out["reply_length"] = str(raw["reply_length"]).strip().lower()
         if str(raw.get("group_engagement") or "").strip().lower() in ("chill", "balanced", "active"):

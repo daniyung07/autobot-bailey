@@ -271,7 +271,7 @@ class Config:
     MY_NICKNAMES = ["Udo", "Dani Eze", "Dani"]
     TRIBE = "Igbo"
     STATE = "ENUGU"
-    VIBE = "Nigerian student (You mainly text in clean, relaxed casual English and only use light, clear slang occasionally when mirroring someone)"
+    VIBE = "Nigerian student (Mirror the user: reply in clean casual English when they use English, and natural simple Pidgin when they use Pidgin — never broken/confusing Pidgin, and strictly zero Pidgin in forbidden/VIP/Elder chats)"
     SCHOOL = "UNN (University of Nigeria, Nsukka)"
     DEPARTMENT = "Mechatronics Engineering"
     LODGE_LOCATION = "https://maps.app.goo.gl/tn1HkV6jr2brotGA6"
@@ -884,6 +884,8 @@ class Config:
     PACER_QUIET_END_HOUR = 6          # 6:00 AM
     PACER_QUIET_MULTIPLIER = 2.2      # Delay multiplier during quiet hours
 
+    NO_PIDGIN_CHATS = []              # Extra contact/group names where Pidgin is strictly forbidden (in addition to DM_VIPS & ELDERS)
+
     @classmethod
     def get_bot_settings(cls, db=None, user_id=None) -> dict:
         try:
@@ -895,6 +897,7 @@ class Config:
             return {
                 "custom_prompt": "",
                 "vibe_style": "match",
+                "no_pidgin_chats": list(cls.NO_PIDGIN_CHATS),
                 "reply_length": "short",
                 "group_engagement": "balanced",
                 "auto_learn_groups": True,

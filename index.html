@@ -978,9 +978,9 @@
             <div class="field-group">
               <label class="field-label" for="set-vibe-style">Language &amp; Vibe Style</label>
               <select id="set-vibe-style">
-                <option value="match">Casual English + Light Mirroring (Default)</option>
+                <option value="match">Mirror Each Message (English &harr; English, Pidgin &harr; Pidgin) (Default)</option>
                 <option value="casual_english">Mostly Casual English (Very Light Slang)</option>
-                <option value="pure_english">Clean Straight English (Zero Pidgin)</option>
+                <option value="pure_english">Clean Straight English (Zero Pidgin Everywhere)</option>
                 <option value="pidgin">Light Nigerian Pidgin &amp; Slang</option>
               </select>
             </div>
@@ -1000,6 +1000,17 @@
                 <option value="active">Active (Jump in freely in casual groups)</option>
               </select>
             </div>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="set-no-pidgin-chats">No-Pidgin Chats <span>(100% English Only &mdash; comma-separated contact or group names)</span></label>
+            <input
+              type="text"
+              id="set-no-pidgin-chats"
+              placeholder="e.g. Royalty, Class Rep, Lecturer, Church Group..."
+              aria-label="No-Pidgin Chats"
+            />
+            <span class="sub">Royalty, VIPs, and Parents/Elders are already locked to clean English automatically. Add any other contacts or groups here where Pidgin is strictly forbidden.</span>
           </div>
 
           <div class="settings-grid">
@@ -2306,6 +2317,7 @@
       };
       setVal('set-custom-prompt', s.custom_prompt || '');
       setVal('set-vibe-style', s.vibe_style || 'match');
+      setVal('set-no-pidgin-chats', Array.isArray(s.no_pidgin_chats) ? s.no_pidgin_chats.join(', ') : (s.no_pidgin_chats || ''));
       setVal('set-reply-length', s.reply_length || 'short');
       setVal('set-group-engagement', s.group_engagement || 'balanced');
       setVal('set-group-cooldown', s.group_cooldown_sec ?? 15);
@@ -2320,6 +2332,7 @@
         populateSettingsForm({
           custom_prompt: '',
           vibe_style: 'match',
+          no_pidgin_chats: [],
           reply_length: 'short',
           group_engagement: 'balanced',
           group_cooldown_sec: 15,
@@ -2345,9 +2358,11 @@
     async function saveBotSettings() {
       if (settingsBusy) return;
       const btn = document.getElementById('btn-save-settings');
+      const noPidginRaw = (document.getElementById('set-no-pidgin-chats')?.value || '').trim();
       const payload = {
         custom_prompt: (document.getElementById('set-custom-prompt').value || '').trim(),
         vibe_style: document.getElementById('set-vibe-style').value || 'match',
+        no_pidgin_chats: noPidginRaw ? noPidginRaw.split(/[,;\n]+/).map(x => x.trim()).filter(Boolean) : [],
         reply_length: document.getElementById('set-reply-length').value || 'short',
         group_engagement: document.getElementById('set-group-engagement').value || 'balanced',
         group_cooldown_sec: Number(document.getElementById('set-group-cooldown').value || 0),
