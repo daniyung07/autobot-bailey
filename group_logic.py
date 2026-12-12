@@ -944,8 +944,8 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                             pass
                         locked_quote["text"] = f"[Voice Note]: {t_clean}"
 
-                    if audio_audit.get("clarity") == "UNCLEAR" and not is_mentioned:
-                        print("   🔇 [Group Audio] Voice note unclear and not directly mentioned — staying silent.")
+                    if audio_audit.get("clarity") in ("UNCLEAR", "PARTIAL") and not is_mentioned:
+                        print(f"   🔇 [Group Audio] Voice note {audio_audit.get('clarity')} and not directly mentioned — staying silent.")
                         return None
                     if t_clean and not is_mentioned and _is_obvious_group_noise(t_clean):
                         print(f"   ⏭️ [Group Audio] Transcript was short noise/filler ('{t_clean[:30]}') — skipping Pass 2.")

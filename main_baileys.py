@@ -118,13 +118,19 @@ def extract_schedule_events(brain: AIBrain, m: dict):
         event = brain.extract_event_data(m["text"], m["sender"])
         if event:
             t_val = str(event.get("time")).upper()
+            ev_name = str(event.get("event") or "").lower()
+            is_calendar_oblig = any(
+                k in ev_name or k in text_lower
+                for k in ("test", "exam", "quiz", "deadline", "submission", "meeting", "class", "lecture", "defense", "practical")
+            )
             if t_val == "ASK":
-                print(f"   ⚠️ Event detected ({event.get('event')}) but TIME missing.")
-                m["text"] += " [SYSTEM: The user mentioned an event but didn't specify the TIME. Ask them 'What time?' or 'When?']"
+                if is_calendar_oblig:
+                    print(f"   ⚠️ Scheduled event detected ({event.get('event')}) but TIME missing.")
+                    m["text"] += " [SYSTEM: The user mentioned an upcoming class/test/deadline without specifying the time. Ask briefly when it is.]"
                 return None
             elif t_val == "PASSED":
                 print(f"   ⚠️ Past Event detected ({event.get('event')}).")
-                m["text"] += f" [SYSTEM: The user is talking about '{event.get('event')}' which has already happened. Do NOT say it's late. Discuss the outcome/score or ask how it went.]"
+                m["text"] += f" [SYSTEM: The user is talking about '{event.get('event')}' which already happened. React naturally.]"
                 return None
             else:
                 brain.schedule.add_event(
