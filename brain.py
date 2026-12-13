@@ -42,13 +42,19 @@ class AIBrain:
         self.analysis_models = [
             "gemini-3.5-flash-lite",
             "gemini-3.1-flash-lite",
-            "gemini-2.5-flash-lite",
+            "gemma-4-26b-a4b-it",
         ]
         # Dedicated Speech-to-Text ASR lane (Gemini Transcribe 1 -> Gemini 3.5 Transcribe)
         # Separate free-tier quota pool (300 RPD / 30 RPM per key), ~1-2s latency, Nigerian custom vocabulary.
         self.transcribe_models = [
             "gemini-transcribe-1",
             "gemini-3.5-transcribe",
+        ]
+        # Emergency high-quota open-model safety net (Gemma 4: 30 RPM / 14,400 RPD FREE per key!).
+        # Triggered ONLY if all flagship Gemini models across all configured keys are exhausted.
+        self.gemma_fallback_models = [
+            "gemma-4-31b-it",
+            "gemma-4-26b-a4b-it",
         ]
         self.image_models = [
             "gemini-nano-banana-2.1",
@@ -97,6 +103,20 @@ class AIBrain:
         self.decision_client = None
         self._decision_active_key_value = None
         self._decision_key_cooldown_until = {}   # key_idx -> epoch seconds
+
+        # Separate independent state for the "Antigravity Agent" lane (antigravity-preview-09-2026 — 60 RPM free/key!)
+        # Used for assignments, calculations/coding, exhaustive image analysis, document breakdowns & /agent commands.
+        self._agent_lock = threading.RLock()
+        self.agent_model_name = "antigravity-preview-09-2026"
+        self.agent_key_index = 0
+        self.agent_client = None
+        self._agent_active_key_value = None
+        self._agent_key_cooldown_until = {}      # key_idx -> epoch seconds
+
+        # Separate state for Emergency Gemma 4 Safety Net (starts on Key #2 of 6)
+        self._gemma_lock = threading.RLock()
+        self.gemma_key_index = 0
+        self._gemma_pair_cooldown_until = {}     # (key_idx, gemma_model_idx) -> epoch seconds
 
         # Cache free-tier keys where paid-only Nano Banana image models returned limit:0 / billing error
         self._image_gen_blocked_until = {}       # api_key -> epoch seconds
@@ -586,6 +606,8 @@ class AIBrain:
         explicit_detail = any(re.search(pat, clean_low) for pat in no_summary_patterns)
         wants_pdf = bool(re.search(r"\bpdf\b", clean_low))
 
+        is_agent_cmd = bool(re.search(r"(?:^|\s)/agent\b", clean_low))
+
         # Visual follow-up indicators when a recent image exists in this chat
         visual_followup_words = (
             "image", "photo", "picture", "pic", "screenshot", "scene", "background",
@@ -593,24 +615,97 @@ class AIBrain:
             "what you see", "what's in", "whats in", "what is in", "wetin dey", "read it",
             "read the", "text in", "describe", "summarize", "summary", "everything", "all what",
             "detail", "pdf", "zoom", "look closer", "look at", "see in", "else is", "what else",
+            "solve", "answer", "calculate", "assignment", "homework", "analyze", "analyse",
         )
         refers_to_recent_img = has_recent_image and (
             explicit_detail
             or wants_pdf
             or any(w in clean_low for w in visual_followup_words)
+            or (is_agent_cmd and len(re.sub(r"/agent\b", "", clean_low).strip()) < 24)
             or (bool(quote_text) and any(w in str(quote_text).lower() for w in ("dashboard", "image", "photo", "scene", "picture", "top bar", "feed", "wrapped")))
         )
 
-        # Fresh image + any real question/caption asking what's in it or to explain/analyze/read it
+        # Fresh image + any real question/caption asking what's in it or to explain/analyze/read/solve it
         fresh_img_detail = is_fresh_image and (
             explicit_detail
             or wants_pdf
-            or any(w in clean_low for w in ("describe", "what is this", "what's this", "whats this", "explain", "analyze", "analyse", "read", "scene", "detail", "everything", "all"))
+            or is_agent_cmd
+            or any(w in clean_low for w in (
+                "describe", "what is this", "what's this", "whats this", "explain",
+                "analyze", "analyse", "read", "scene", "detail", "everything", "all",
+                "solve", "calculate", "derive", "prove", "answer", "assignment", "homework",
+            ))
         )
 
-        wants_full_detail = bool(explicit_detail or wants_pdf or fresh_img_detail)
+        wants_full_detail = bool(explicit_detail or wants_pdf or fresh_img_detail or is_agent_cmd)
         wants_image_rescan = bool((not is_fresh_image) and refers_to_recent_img)
         return wants_full_detail, wants_image_rescan
+
+    @staticmethod
+    def _should_route_to_antigravity(
+        message: str,
+        has_image: bool = False,
+        wants_full_detail: bool = False,
+        has_explicit_homework_solve: bool = False,
+        has_extracted_doc: bool = False,
+        is_dm: bool = True,
+    ):
+        """
+        Smart router deciding whether a turn belongs on the dedicated Antigravity Managed Agent lane
+        (antigravity-preview-09-2026 — 60 RPM free/key, Linux Python/Bash sandbox + Google Search + Vision)
+        rather than the fast 1-2s chat brain.
+        Returns (use_antigravity: bool, reason: str).
+        """
+        raw = str(message or "")
+        clean = re.sub(r"\[LOCKED\s+QUOTE\s+TARGET\s*:.*$", "", raw, flags=re.IGNORECASE | re.DOTALL)
+        clean = re.sub(r"\[System\s+Note\s*:[^\]]*\]", "", clean, flags=re.IGNORECASE)
+        clean = re.sub(r"\[(?:image|photo|document)\s+attached\]", "", clean, flags=re.IGNORECASE).strip()
+        low = clean.lower()
+
+        # 1. Explicit /agent command anywhere in DM or tagged group
+        if re.search(r"(?:^|\s)/agent\b", low):
+            return True, "explicit_agent_cmd"
+
+        # 2. Explicit homework / assignment OCR override with solve intent
+        if has_explicit_homework_solve:
+            return True, "assignment_ocr_solve"
+
+        # 3. Exhaustive / deep image analysis (only when user explicitly asked to analyze/describe/solve/detail it)
+        if has_image and wants_full_detail and len(low) >= 4:
+            return True, "deep_image_analysis"
+
+        # 4. Extracted PDF/DOCX deep breakdown or question answering
+        if has_extracted_doc and (wants_full_detail or any(w in low for w in ("solve", "answer", "explain", "analyze", "analyse", "summarize", "summary", "review", "pdf", "assignment"))):
+            return True, "document_analysis"
+
+        # 5. Assignment / math / physics / accounting / coding solve requests (never bare captionless images!)
+        if len(low) >= 8:
+            solve_verbs = bool(re.search(
+                r"\b(?:solve|calculate|compute|derive|prove|evaluate|simplify|integrate|differentiate|"
+                r"debug|refactor|write\s+(?:a\s+)?(?:python|java|c\+\+|js|javascript|code|script|program|essay|report)|"
+                r"do\s+(?:this|my|the)\s+(?:assignment|homework|lab|project)|"
+                r"help\s+(?:me\s+)?(?:with\s+)?(?:this|my)\s+(?:assignment|homework|code|math|physics|accounting|economics|engineering)|"
+                r"answer\s+(?:these|this|all|the)\s+(?:question|questions|assignment|quiz|exam))\b",
+                low,
+            ))
+            academic_context = bool(re.search(
+                r"\b(?:assignment|homework|equation|formula|integral|derivative|matrix|circuit|thermodynamics|"
+                r"balance\s+sheet|trial\s+balance|ledger|algorithm|python|javascript|c\+\+|matlab|sql|"
+                r"step[\s-]by[\s-]step|show\s+(?:your\s+)?working|mechanics|kinematics|probability|statistics)\b",
+                low,
+            ))
+            if solve_verbs or (academic_context and (has_image or has_extracted_doc or len(low.split()) >= 8)):
+                return True, "assignment_or_coding"
+
+        # 6. Explicit deep research / audit / price-comparison tasks in DM
+        if is_dm and re.search(
+            r"\b(?:deep\s+research|research\s+(?:on|about|the|how|best)|compare\s+(?:prices|specs|models)|"
+            r"audit\s+https?://|full\s+report|step[\s-]by[\s-]step\s+(?:guide|solution|proof))\b",
+            low,
+        ):
+            return True, "deep_research"
+
+        return False, ""
 
     _EMOJI_CLUSTER_RE = re.compile(
         r"(?:[\U0001F300-\U0001FAFF\u2600-\u27BF]"
@@ -806,6 +901,57 @@ class AIBrain:
                 self._decision_active_key_value = None
                 print(f"   ⚠️ [Decision Triage] Lane init failed: {e}")
 
+    def _configure_agent_lane(self, reset_cooldowns: bool = False):
+        """Initializes the dedicated Antigravity Managed Agent lane (antigravity-preview-09-2026 — 60 RPM free/key)."""
+        with self._agent_lock:
+            if reset_cooldowns:
+                self._agent_key_cooldown_until.clear()
+            if not Config.ALL_KEYS or genai is None:
+                self.agent_client = None
+                self._agent_active_key_value = None
+                self.agent_key_index = 0
+                return
+            # Spread across 6-key pool: Main=#1, Gemma=#2, Antigravity=#3, Transcribe=#4, Decision=#5, Flash=#6
+            n_keys = len(Config.ALL_KEYS)
+            target_idx = 2 if n_keys >= 4 else (1 if n_keys >= 2 else 0)
+            if (
+                self._agent_active_key_value in Config.ALL_KEYS
+                and self.agent_client is not None
+                and not reset_cooldowns
+            ):
+                self.agent_key_index = Config.ALL_KEYS.index(self._agent_active_key_value)
+                return
+            api_key = Config.ALL_KEYS[target_idx]
+            try:
+                self.agent_client = self._make_v1beta_client(api_key)
+                self.agent_key_index = target_idx
+                self._agent_active_key_value = api_key
+                print(
+                    f"   🚀 [Antigravity Agent] Dedicated sandbox agent ready "
+                    f"({self.agent_model_name} on Key #{self.agent_key_index + 1} of {n_keys})"
+                )
+            except Exception as e:
+                self.agent_client = None
+                self._agent_active_key_value = None
+                print(f"   ⚠️ [Antigravity Agent] Lane init failed: {e}")
+
+    def _configure_gemma_lane(self, reset_cooldowns: bool = False):
+        """Initializes key offset & cooldowns for the high-quota Gemma 4 emergency safety net (14,400 RPD free/key)."""
+        with self._gemma_lock:
+            if reset_cooldowns:
+                self._gemma_pair_cooldown_until.clear()
+            n_keys = len(Config.ALL_KEYS)
+            if n_keys == 0:
+                self.gemma_key_index = 0
+                return
+            # Start on Key #2 (idx 1) when >= 2 keys so all 6 keys have distinct starting lanes
+            self.gemma_key_index = 1 if n_keys >= 2 else 0
+            if genai is not None and reset_cooldowns:
+                print(
+                    f"   🦙 [Gemma 4 Safety Net] Emergency overflow ready "
+                    f"({self.gemma_fallback_models[0]} starting Key #{self.gemma_key_index + 1} of {n_keys})"
+                )
+
     def configure_initial_key(self):
         """Initializes the genai.Client with the first key in the combined pool."""
         with self._key_lock:
@@ -817,6 +963,8 @@ class AIBrain:
                 self._configure_analysis_lane(reset_cooldowns=True)
                 self._configure_transcribe_lane(reset_cooldowns=True)
                 self._configure_decision_lane(reset_cooldowns=True)
+                self._configure_agent_lane(reset_cooldowns=True)
+                self._configure_gemma_lane(reset_cooldowns=True)
                 return
             if genai is None:
                 self.client = None
@@ -825,6 +973,8 @@ class AIBrain:
                 self._configure_analysis_lane(reset_cooldowns=True)
                 self._configure_transcribe_lane(reset_cooldowns=True)
                 self._configure_decision_lane(reset_cooldowns=True)
+                self._configure_agent_lane(reset_cooldowns=True)
+                self._configure_gemma_lane(reset_cooldowns=True)
                 return
             if self.backup_key_index >= len(Config.ALL_KEYS):
                 self.backup_key_index = 0
@@ -842,6 +992,8 @@ class AIBrain:
         self._configure_analysis_lane(reset_cooldowns=True)
         self._configure_transcribe_lane(reset_cooldowns=True)
         self._configure_decision_lane(reset_cooldowns=True)
+        self._configure_agent_lane(reset_cooldowns=True)
+        self._configure_gemma_lane(reset_cooldowns=True)
 
     def reload_keys(self, preferred_index=None, db=None):
         """Hot-reloads Gemini API keys from Config/DB without restarting WhatsApp."""
@@ -858,6 +1010,8 @@ class AIBrain:
                 self._configure_analysis_lane(reset_cooldowns=True)
                 self._configure_transcribe_lane(reset_cooldowns=True)
                 self._configure_decision_lane(reset_cooldowns=True)
+                self._configure_agent_lane(reset_cooldowns=True)
+                self._configure_gemma_lane(reset_cooldowns=True)
                 return self.get_key_status()
 
             if genai is None:
@@ -867,6 +1021,8 @@ class AIBrain:
                 self._configure_analysis_lane(reset_cooldowns=True)
                 self._configure_transcribe_lane(reset_cooldowns=True)
                 self._configure_decision_lane(reset_cooldowns=True)
+                self._configure_agent_lane(reset_cooldowns=True)
+                self._configure_gemma_lane(reset_cooldowns=True)
                 return self.get_key_status()
 
             if preferred_index is not None and 0 <= int(preferred_index) < len(Config.ALL_KEYS):
@@ -880,6 +1036,8 @@ class AIBrain:
                 self._configure_analysis_lane(reset_cooldowns=False)
                 self._configure_transcribe_lane(reset_cooldowns=False)
                 self._configure_decision_lane(reset_cooldowns=False)
+                self._configure_agent_lane(reset_cooldowns=False)
+                self._configure_gemma_lane(reset_cooldowns=False)
                 return self.get_key_status()
             else:
                 target_idx = min(max(0, self.backup_key_index), len(Config.ALL_KEYS) - 1)
@@ -905,6 +1063,8 @@ class AIBrain:
         self._configure_analysis_lane(reset_cooldowns=True)
         self._configure_transcribe_lane(reset_cooldowns=True)
         self._configure_decision_lane(reset_cooldowns=True)
+        self._configure_agent_lane(reset_cooldowns=True)
+        self._configure_gemma_lane(reset_cooldowns=True)
         return self.get_key_status()
 
     def get_key_status(self):
@@ -920,6 +1080,11 @@ class AIBrain:
             with self._decision_lock:
                 d_idx = self.decision_key_index if (count > 0 and self.decision_client is not None and 0 <= self.decision_key_index < count) else -1
                 d_model = self.decision_model_name
+            with self._agent_lock:
+                ag_idx = self.agent_key_index if (count > 0 and self.agent_client is not None and 0 <= self.agent_key_index < count) else -1
+                ag_model = self.agent_model_name
+            with self._gemma_lock:
+                g_idx = self.gemma_key_index if (count > 0 and 0 <= self.gemma_key_index < count) else -1
             return {
                 "configured": count > 0,
                 "count": count,
@@ -934,6 +1099,10 @@ class AIBrain:
                 "transcribe_models": list(self.transcribe_models),
                 "decision_index": d_idx,
                 "decision_model": d_model,
+                "agent_index": ag_idx,
+                "agent_model": ag_model,
+                "gemma_index": g_idx,
+                "gemma_models": list(self.gemma_fallback_models),
                 "client_ready": self.client is not None,
                 "last_error": self.last_error,
             }
@@ -1673,6 +1842,487 @@ class AIBrain:
 
         return None
 
+    def _switch_agent_key_locked(self, key_idx: int) -> bool:
+        """Switches the dedicated Antigravity Agent lane to key_idx. Caller holds self._agent_lock."""
+        if not Config.ALL_KEYS:
+            return False
+        k_idx = int(key_idx) % len(Config.ALL_KEYS)
+        prev_key = self.agent_key_index
+        api_key = Config.ALL_KEYS[k_idx]
+        try:
+            if genai is not None and (self.agent_client is None or self._agent_active_key_value != api_key):
+                self.agent_client = self._make_v1beta_client(api_key)
+            self._agent_active_key_value = api_key
+            self.agent_key_index = k_idx
+            if k_idx != prev_key:
+                print(
+                    f"   🚀 [Antigravity Agent] Rotated to Key #{k_idx + 1} of {len(Config.ALL_KEYS)} "
+                    f"({self.agent_model_name})"
+                )
+            return k_idx != prev_key
+        except Exception as e:
+            print(f"   ⚠️ [Antigravity Agent] Switch failed for Key #{k_idx + 1}: {e}")
+            return False
+
+    def _agent_key_cooldown_remaining(self, key_idx: int, now=None) -> float:
+        t = time.time() if now is None else now
+        return max(0.0, float(self._agent_key_cooldown_until.get(key_idx, 0.0)) - t)
+
+    def _mark_agent_cooldown(self, key_idx: int, err_msg: str = ""):
+        now = time.time()
+        low = str(err_msg or "").lower()
+        retry_sec = 0
+        m_retry = re.search(r"retrydelay['\"]?\s*[:=]\s*['\"]?(\d+)s", low)
+        if m_retry:
+            try:
+                retry_sec = int(m_retry.group(1))
+            except Exception:
+                retry_sec = 0
+
+        with self._agent_lock:
+            if "429" in low or "resource_exhausted" in low or "quota" in low or "rate_limit" in low or "rate limit" in low or "too_many_requests" in low:
+                if "perday" in low or "per_day" in low or "daily" in low or retry_sec > 300:
+                    cd = min(max(retry_sec or 1800, 1800), 21600)
+                else:
+                    cd = max(retry_sec or 60, 45)
+                self._agent_key_cooldown_until[key_idx] = now + cd
+            elif "503" in low or "unavailable" in low or "overloaded" in low:
+                self._agent_key_cooldown_until[key_idx] = now + 30.0
+            elif "404" in low or "not found" in low or "deprecated" in low or "no longer available" in low:
+                self._agent_key_cooldown_until[key_idx] = now + 3600.0
+            elif "403" in low or "permission_denied" in low:
+                self._agent_key_cooldown_until[key_idx] = now + 3600.0
+
+    def _select_next_agent_key(self, excluded_keys=None, invalid_keys=None, include_current=False):
+        """Finds the next healthy API key for the Antigravity Managed Agent lane."""
+        excl = excluded_keys or set()
+        bad_keys = invalid_keys or set()
+        now = time.time()
+
+        with self._agent_lock:
+            n_keys = max(1, len(Config.ALL_KEYS))
+            cur_k = self.agent_key_index % n_keys
+            ordered = []
+            if include_current:
+                ordered.append(cur_k)
+            for k_off in range(1, n_keys):
+                ordered.append((cur_k + k_off) % n_keys)
+
+            for k in ordered:
+                if k in bad_keys or k in excl:
+                    continue
+                if self._agent_key_cooldown_remaining(k, now=now) <= 0.0:
+                    if k == cur_k and self._agent_active_key_value == Config.ALL_KEYS[k] and (self.agent_client is not None or genai is None):
+                        return True, False
+                    return True, self._switch_agent_key_locked(k)
+
+            best_k = None
+            best_rem = float("inf")
+            for k in ordered:
+                if k in bad_keys or k in excl:
+                    continue
+                rem = self._agent_key_cooldown_remaining(k, now=now)
+                if rem >= 300.0:
+                    continue
+                if rem < best_rem:
+                    best_rem = rem
+                    best_k = k
+            if best_k is not None:
+                if best_k == cur_k and self._agent_active_key_value == Config.ALL_KEYS[best_k] and (self.agent_client is not None or genai is None):
+                    return True, False
+                return True, self._switch_agent_key_locked(best_k)
+
+            return False, False
+
+    @staticmethod
+    def _encode_image_for_interactions(img_obj, max_dim: int = 1600):
+        """Encodes a PIL Image, file path, or raw image bytes into (base64_str, mime_type) for Antigravity."""
+        import base64
+        import io
+        if img_obj is None:
+            return None, None
+        try:
+            if isinstance(img_obj, (bytes, bytearray)):
+                return base64.b64encode(bytes(img_obj)).decode("ascii"), "image/jpeg"
+            if isinstance(img_obj, str) and os.path.exists(img_obj):
+                with open(img_obj, "rb") as f:
+                    raw = f.read()
+                ext = os.path.splitext(img_obj)[1].lower()
+                mime = "image/png" if ext == ".png" else ("image/webp" if ext == ".webp" else "image/jpeg")
+                return base64.b64encode(raw).decode("ascii"), mime
+            # PIL Image
+            if hasattr(img_obj, "save") and hasattr(img_obj, "size"):
+                img_copy = img_obj.copy()
+                w, h = img_copy.size
+                if max(w, h) > max_dim:
+                    scale = max_dim / float(max(w, h))
+                    new_size = (max(1, int(w * scale)), max(1, int(h * scale)))
+                    try:
+                        from PIL import Image as _PILImage
+                        resample = getattr(_PILImage, "Resampling", _PILImage).LANCZOS
+                    except Exception:
+                        resample = 1
+                    img_copy = img_copy.resize(new_size, resample)
+                if img_copy.mode not in ("RGB", "L"):
+                    img_copy = img_copy.convert("RGB")
+                buf = io.BytesIO()
+                img_copy.save(buf, format="JPEG", quality=88, optimize=True)
+                raw = buf.getvalue()
+                if raw:
+                    return base64.b64encode(raw).decode("ascii"), "image/jpeg"
+        except Exception as e:
+            print(f"   ⚠️ [Antigravity Agent] Image base64 encode skipped: {e}")
+        return None, None
+
+    @staticmethod
+    def _extract_interaction_output_text(raw_result):
+        """
+        Extracts (final_text, status_str, error_summary) from either a google-genai Interaction
+        object or a raw /v1beta/interactions JSON dict.
+        """
+        if raw_result is None:
+            return None, "", ""
+
+        if isinstance(raw_result, dict):
+            status = str(raw_result.get("status") or "").lower()
+            errors = raw_result.get("errors") or raw_result.get("error") or ""
+            out_txt = raw_result.get("output_text")
+            steps = raw_result.get("steps") or raw_result.get("outputs") or []
+        else:
+            status = str(getattr(raw_result, "status", "") or "").lower()
+            errors = getattr(raw_result, "errors", None) or getattr(raw_result, "error", None) or ""
+            out_txt = getattr(raw_result, "output_text", None)
+            steps = getattr(raw_result, "steps", None) or getattr(raw_result, "outputs", None) or []
+
+        err_summary = str(errors)[:240] if errors else ""
+        if out_txt and str(out_txt).strip():
+            return str(out_txt).strip(), status, err_summary
+
+        # Collect text content items from trailing model_output steps (exact REST Interactions API contract)
+        trailing_texts = []
+        all_model_texts = []
+        if isinstance(steps, list):
+            for step in steps:
+                s_type = str(step.get("type") if isinstance(step, dict) else getattr(step, "type", "") or "").lower()
+                content_items = (step.get("content") if isinstance(step, dict) else getattr(step, "content", None)) or []
+                step_parts = []
+                if isinstance(content_items, list):
+                    for item in content_items:
+                        i_type = str(item.get("type") if isinstance(item, dict) else getattr(item, "type", "") or "").lower()
+                        i_text = item.get("text") if isinstance(item, dict) else getattr(item, "text", None)
+                        if i_text and (i_type in ("text", "")):
+                            step_parts.append(str(i_text))
+                elif isinstance(step, dict) and step.get("text"):
+                    step_parts.append(str(step.get("text")))
+                elif hasattr(step, "text") and getattr(step, "text", None):
+                    step_parts.append(str(getattr(step, "text")))
+
+                if s_type == "model_output" and step_parts:
+                    chunk = "\n".join(step_parts).strip()
+                    if chunk:
+                        all_model_texts.append(chunk)
+                        trailing_texts.append(chunk)
+                elif s_type in ("function_call", "code_execution", "tool_call"):
+                    trailing_texts = []
+
+        final_parts = trailing_texts or all_model_texts
+        final_text = "\n\n".join(final_parts).strip() if final_parts else None
+        return final_text, status, err_summary
+
+    def _call_antigravity_rest(
+        self,
+        api_key: str,
+        input_payload,
+        system_instruction: str = None,
+        max_total_tokens: int = 120000,
+        timeout: float = 110.0,
+    ):
+        """Direct REST fallback for POST /v1beta/interactions with antigravity-preview-09-2026."""
+        import requests
+        headers = {
+            "x-goog-api-key": api_key,
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "agent": self.agent_model_name,
+            "input": input_payload,
+            "environment": {"type": "remote"},
+            "agent_config": {
+                "type": "antigravity",
+                "max_total_tokens": str(int(max_total_tokens)),
+            },
+        }
+        if system_instruction:
+            payload["system_instruction"] = system_instruction
+
+        resp = requests.post(
+            "https://generativelanguage.googleapis.com/v1beta/interactions",
+            headers=headers,
+            json=payload,
+            timeout=timeout,
+        )
+        # Resilient retry if preview schema rejects agent_config / max_total_tokens or environment object
+        if resp.status_code == 400 and any(
+            tok in (resp.text or "").lower() for tok in ("agent_config", "max_total_tokens", "environment")
+        ):
+            minimal_payload = {
+                "agent": self.agent_model_name,
+                "input": input_payload,
+                "environment": "remote",
+            }
+            if system_instruction:
+                minimal_payload["system_instruction"] = system_instruction
+            resp = requests.post(
+                "https://generativelanguage.googleapis.com/v1beta/interactions",
+                headers=headers,
+                json=minimal_payload,
+                timeout=timeout,
+            )
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:260]}")
+        return resp.json()
+
+    def run_antigravity_agent(
+        self,
+        prompt_text: str,
+        image_data=None,
+        system_instruction: str = None,
+        max_total_tokens: int = 120000,
+        task_label: str = "Antigravity Agent",
+        timeout: float = 110.0,
+    ):
+        """
+        Runs heavy-duty assignments, calculations/coding, exhaustive image analysis, document
+        breakdowns, and /agent requests on Google's Antigravity Managed Agent
+        (antigravity-preview-09-2026 — 60 RPM free/key, isolated Linux Python/Bash sandbox +
+        Google Search + URL fetch + Vision).
+        Returns clean text on success, or None so callers seamlessly fall back to Main Reply Brain.
+        """
+        clean_prompt = str(prompt_text or "").strip()
+        if not clean_prompt or not Config.ALL_KEYS:
+            return None
+        clean_sys = str(system_instruction or "").strip() or None
+
+        # Flatten and base64-encode up to 4 images (Antigravity supports inline base64 images + text)
+        raw_imgs = []
+        if image_data is not None:
+            if isinstance(image_data, list):
+                for item in image_data:
+                    if isinstance(item, list):
+                        raw_imgs.extend([x for x in item if x is not None])
+                    elif item is not None:
+                        raw_imgs.append(item)
+            else:
+                raw_imgs.append(image_data)
+
+        encoded_blocks = []
+        for img_item in raw_imgs[:4]:
+            b64_str, mime = self._encode_image_for_interactions(img_item)
+            if b64_str and mime:
+                encoded_blocks.append({"type": "image", "data": b64_str, "mime_type": mime})
+
+        if encoded_blocks:
+            input_payload = [{"type": "text", "text": clean_prompt}] + encoded_blocks
+        else:
+            input_payload = clean_prompt
+
+        with self._agent_lock:
+            if self.agent_client is None and genai is not None:
+                self._configure_agent_lane(reset_cooldowns=False)
+
+        exhausted_keys = set()
+        invalid_keys = set()
+        max_attempts = max(2, min(len(Config.ALL_KEYS), 4))
+
+        found_slot, _ = self._select_next_agent_key(
+            excluded_keys=exhausted_keys,
+            invalid_keys=invalid_keys,
+            include_current=True,
+        )
+        if not found_slot:
+            print(f"   ⚠️ [{task_label}] All Antigravity Agent keys on cooldown — falling back to Main Brain.")
+            return None
+
+        for _ in range(max_attempts):
+            with self._agent_lock:
+                client = self.agent_client
+                key_idx = self.agent_key_index % len(Config.ALL_KEYS)
+                api_key = self._agent_active_key_value or Config.ALL_KEYS[key_idx]
+                model_name = self.agent_model_name
+
+            if key_idx in invalid_keys or key_idx in exhausted_keys:
+                return None
+            if self._agent_key_cooldown_remaining(key_idx) >= 300.0:
+                return None
+
+            t0 = time.time()
+            try:
+                print(
+                    f"   🚀 [Antigravity Agent | Key #{key_idx + 1}] Running {task_label} "
+                    f"(images={len(encoded_blocks)}, sandbox=remote)..."
+                )
+                raw_result = None
+                interactions_api = getattr(client, "interactions", None) if client is not None else None
+                if interactions_api is not None and hasattr(interactions_api, "create"):
+                    try:
+                        sdk_kwargs = {
+                            "agent": model_name,
+                            "input": input_payload,
+                            "environment": "remote",
+                            "agent_config": {
+                                "type": "antigravity",
+                                "max_total_tokens": str(int(max_total_tokens)),
+                            },
+                        }
+                        if clean_sys:
+                            sdk_kwargs["system_instruction"] = clean_sys
+                        raw_result = interactions_api.create(**sdk_kwargs)
+                    except (AttributeError, TypeError):
+                        raw_result = self._call_antigravity_rest(
+                            api_key,
+                            input_payload,
+                            system_instruction=clean_sys,
+                            max_total_tokens=max_total_tokens,
+                            timeout=timeout,
+                        )
+                else:
+                    raw_result = self._call_antigravity_rest(
+                        api_key,
+                        input_payload,
+                        system_instruction=clean_sys,
+                        max_total_tokens=max_total_tokens,
+                        timeout=timeout,
+                    )
+
+                final_text, status, err_summary = self._extract_interaction_output_text(raw_result)
+                if status == "failed":
+                    raise RuntimeError(f"Interaction failed: {err_summary or 'unknown error'}")
+                if final_text:
+                    elapsed_s = time.time() - t0
+                    print(
+                        f"   ✅ [Antigravity Agent | Key #{key_idx + 1} | {elapsed_s:.1f}s] "
+                        f"{task_label} succeeded ({len(final_text)} chars)"
+                    )
+                    return final_text
+                return None
+            except Exception as e:
+                e_str = str(e).lower()
+                exhausted_keys.add(key_idx)
+
+                if ("api_key_invalid" in e_str or "api key not valid" in e_str or
+                        "access_token_type_unsupported" in e_str or "api_key_service_blocked" in e_str or
+                        "401" in e_str or "unauthenticated" in e_str):
+                    invalid_keys.add(key_idx)
+                    found_next, _ = self._select_next_agent_key(
+                        excluded_keys=exhausted_keys,
+                        invalid_keys=invalid_keys,
+                        include_current=False,
+                    )
+                    if not found_next:
+                        return None
+                    continue
+
+                if ("429" in e_str or "resource_exhausted" in e_str or "quota" in e_str or
+                        "rate_limit" in e_str or "rate limit" in e_str or "too_many_requests" in e_str or
+                        "403" in e_str or "permission_denied" in e_str or
+                        "503" in e_str or "unavailable" in e_str or "overloaded" in e_str or
+                        "404" in e_str or "not found" in e_str or "deprecated" in e_str):
+                    self._mark_agent_cooldown(key_idx, e_str)
+                    found_next, rotated_key = self._select_next_agent_key(
+                        excluded_keys=exhausted_keys,
+                        invalid_keys=invalid_keys,
+                        include_current=False,
+                    )
+                    if not found_next:
+                        return None
+                    time.sleep(0.25 if rotated_key else 0.10)
+                    continue
+
+                print(f"   ⚠️ [{task_label}] Antigravity error on Key #{key_idx + 1}: {str(e)[:150]} — falling back to Main Brain.")
+                return None
+
+        return None
+
+    def _generate_gemma_fallback(self, prompt_text, image_data=None, temperature=None):
+        """
+        Emergency high-quota open-model safety net (Gemma 4 31B IT -> Gemma 4 26B A4B MoE IT,
+        30 RPM / 14,400 RPD FREE per key = 86,400 RPD across 6 keys!).
+        Only invoked if ALL flagship Gemini models across ALL keys are exhausted.
+        Automatically omits Google Search tools (unsupported on Gemma 4) while supporting text + images.
+        """
+        if not Config.ALL_KEYS or genai is None or not self.gemma_fallback_models:
+            return None
+
+        keys_snapshot = list(Config.ALL_KEYS)
+        n_keys = len(keys_snapshot)
+        with self._gemma_lock:
+            start_k = self.gemma_key_index % n_keys
+
+        clean_images = []
+        if image_data is not None:
+            if isinstance(image_data, list):
+                for item in image_data:
+                    if isinstance(item, list):
+                        clean_images.extend([x for x in item if x is not None])
+                    elif item is not None:
+                        clean_images.append(item)
+            else:
+                clean_images.append(image_data)
+
+        gemma_config = None
+        if temperature is not None and types is not None:
+            try:
+                gemma_config = types.GenerateContentConfig(temperature=float(temperature))
+            except Exception:
+                gemma_config = None
+
+        now = time.time()
+        for k_off in range(n_keys):
+            k_idx = (start_k + k_off) % n_keys
+            api_key = keys_snapshot[k_idx]
+            try:
+                g_client = genai.Client(api_key=api_key)
+            except Exception:
+                continue
+
+            for m_idx, g_model in enumerate(self.gemma_fallback_models):
+                with self._gemma_lock:
+                    cd_until = float(self._gemma_pair_cooldown_until.get((k_idx, m_idx), 0.0))
+                if cd_until > now:
+                    continue
+
+                try:
+                    contents = [prompt_text]
+                    if clean_images:
+                        contents.extend(clean_images)
+                    gen_kwargs = {"model": g_model, "contents": contents}
+                    if gemma_config is not None:
+                        gen_kwargs["config"] = gemma_config
+                    print(f"   🦙 [Gemma 4 Safety Net | {g_model} Key #{k_idx + 1}] Serving overflow reply...")
+                    response = g_client.models.generate_content(**gen_kwargs)
+                    txt = getattr(response, "text", None)
+                    if txt and str(txt).strip():
+                        with self._gemma_lock:
+                            self.gemma_key_index = k_idx
+                        self.last_error = ""
+                        return str(txt).strip()
+                except Exception as e:
+                    e_str = str(e).lower()
+                    if any(tok in e_str for tok in ("api_key_invalid", "api key not valid", "401", "unauthenticated")):
+                        with self._gemma_lock:
+                            for mi in range(len(self.gemma_fallback_models)):
+                                self._gemma_pair_cooldown_until[(k_idx, mi)] = time.time() + 3600.0
+                        break
+                    if any(tok in e_str for tok in ("429", "resource_exhausted", "quota", "rate limit", "503", "unavailable", "overloaded", "404", "not found", "403")):
+                        cd = 3600.0 if any(tok in e_str for tok in ("404", "not found", "403", "daily", "perday")) else 45.0
+                        with self._gemma_lock:
+                            self._gemma_pair_cooldown_until[(k_idx, m_idx)] = time.time() + cd
+                        continue
+                    print(f"   ⚠️ [Gemma 4 Safety Net] {g_model} error on Key #{k_idx + 1}: {str(e)[:120]}")
+                    continue
+
+        return None
+
     def upload_file(self, file_path):
         """Uploads a file (PDF, Audio, etc.) to Gemini using the File API."""
         try:
@@ -2055,6 +2705,15 @@ class AIBrain:
         invalid_keys = set()
         network_retries = 0
 
+        def _try_gemma_overflow():
+            if audio_path or document_path or active_youtube_url:
+                return None
+            return self._generate_gemma_fallback(
+                active_prompt,
+                image_data=image_data,
+                temperature=temperature,
+            )
+
         # Immediately skip past any currently daily-429'd or 503-overloaded slot before sending HTTP request
         found_slot, _ = self._select_next_available_slot(
             excluded_pairs=exhausted_pairs,
@@ -2062,8 +2721,8 @@ class AIBrain:
             include_current=True,
         )
         if not found_slot:
-            print("   ❌ All models across all configured API keys are currently on daily quota cooldown.")
-            return None
+            print("   ❌ All flagship Gemini models across all API keys are on cooldown. Checking Gemma 4 safety net...")
+            return _try_gemma_overflow()
 
         for _ in range(max_attempts):
             try:
@@ -2075,12 +2734,12 @@ class AIBrain:
                 if not client:
                     return None
                 if key_idx in invalid_keys or (key_idx, model_idx) in exhausted_pairs:
-                    print("   ❌ All models across all configured API keys are currently exhausted.")
-                    return None
+                    print("   ❌ All flagship Gemini models across all API keys are exhausted. Checking Gemma 4 safety net...")
+                    return _try_gemma_overflow()
                 pair_cd = max(0.0, float(self._pair_cooldown_until.get((key_idx, model_idx), 0.0)) - time.time())
                 if pair_cd >= 300.0:
-                    print("   ❌ All remaining models across all API keys are on daily quota cooldown.")
-                    return None
+                    print("   ❌ All remaining flagship Gemini models are on daily cooldown. Checking Gemma 4 safety net...")
+                    return _try_gemma_overflow()
 
                 contents = [active_prompt]
 
@@ -2191,7 +2850,7 @@ class AIBrain:
                         include_current=False,
                     )
                     if not found_next:
-                        return None
+                        return _try_gemma_overflow()
                     continue
 
                 # Quota, rate limit, capacity spike, or model unavailable
@@ -2236,7 +2895,7 @@ class AIBrain:
 
                 print(f"   ❌ Generation Error: {e}")
                 return None
-        return None
+        return _try_gemma_overflow()
 
     @staticmethod
     def _parse_audio_audit(raw_text: str) -> dict:
@@ -3246,8 +3905,11 @@ class AIBrain:
             else:
                 return "[IGNORE]"
 
+        has_explicit_homework_solve = False
+        has_extracted_doc = False
+
         if should_analyze_image and image_data:
-            # 1. Zero-Cost Local OCR (never drops visual pixels when full-detail visual inspection is requested)
+            # 1. Zero-Cost Local OCR (never drops visual pixels when full-detail visual inspection or assignment solve is requested)
             local_ocr_text = None
             try:
                 import media_extractor
@@ -3263,9 +3925,11 @@ class AIBrain:
                     msg_l_ocr = str(message or "").lower()
                     has_explicit_solve_caption = any(
                         w in msg_l_ocr
-                        for w in ("solve", "answer", "help", "pdf", "calculate", "work", "explain", "do this", "send it")
+                        for w in ("solve", "answer", "help", "pdf", "calculate", "work", "explain", "do this", "send it", "/agent")
                     )
                     if has_explicit_solve_caption:
+                        has_explicit_homework_solve = True
+                        wants_full_detail = True
                         dynamic_homework_override = (
                             "\n\n🚨 **CRITICAL OVERRIDE: HOMEWORK/EXAM QUESTION (EXPLICIT REQUEST)!** 🚨\n"
                             "IGNORE all rules about keeping your reply short or using [IGNORE].\n"
@@ -3448,6 +4112,7 @@ class AIBrain:
                 import media_extractor
                 doc_text = media_extractor.extract_document_text(document_path)
                 if doc_text:
+                    has_extracted_doc = True
                     final_context_msg += f" [EXTRACTED DOCUMENT CONTENT ({filename})]:\n{doc_text}\n"
                     # Zero-cost local extraction succeeded: clear path so Gemini avoids slow & expensive File API upload
                     document_path = None
@@ -3955,13 +4620,44 @@ class AIBrain:
             f"{mem_instr}\n*** INST ***\n{instr}"
         )
 
-        reply_text = self._safe_generate(
-            prompt,
-            image_data=image_data,
-            document_path=document_path,
-            audio_path=pass2_audio_path,
-            youtube_url=youtube_url,
-        )
+        reply_text = None
+        use_antigravity = False
+        agent_reason = ""
+        if pass2_audio_path is None and youtube_url is None and document_path is None:
+            use_antigravity, agent_reason = self._should_route_to_antigravity(
+                message=message,
+                has_image=bool(image_data),
+                wants_full_detail=wants_full_detail,
+                has_explicit_homework_solve=has_explicit_homework_solve,
+                has_extracted_doc=has_extracted_doc,
+                is_dm=is_dm,
+            )
+
+        if use_antigravity:
+            agent_sys_instr = (
+                "You are executing a heavy-duty task (assignment solving, calculation/coding, exhaustive image analysis, "
+                "document breakdown, or deep web research) on behalf of Project Udo. "
+                "Use your Python/Bash sandbox to verify every math/physics/accounting/coding result and Google Search/URL fetch "
+                "when up-to-date facts are needed. If an image is attached, inspect every corner thoroughly without summarizing. "
+                "OUTPUT RULES: Return ONLY the clean final answer following the user's requested style/tags "
+                "(preserve `[CREATE_PDF: <Title> | <Full Content>]` if they asked for a PDF, and `[VISUAL_ANALYSIS: ...]` if instructed). "
+                "NEVER mention your sandbox, Python scripts, bash commands, or internal tool calls in the final WhatsApp message."
+            )
+            reply_text = self.run_antigravity_agent(
+                prompt_text=prompt,
+                image_data=image_data,
+                system_instruction=agent_sys_instr,
+                task_label=f"Antigravity:{agent_reason}",
+            )
+
+        if not reply_text:
+            reply_text = self._safe_generate(
+                prompt,
+                image_data=image_data,
+                document_path=document_path,
+                audio_path=pass2_audio_path,
+                youtube_url=youtube_url,
+            )
 
         # --- ANTI-ROBOTIC VOICE-NOTE QUIZ GUARD ---
         # If Pass 1 clearly understood the voice note (clarity == CLEAR), never let Pass 2

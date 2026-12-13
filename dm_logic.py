@@ -761,6 +761,11 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 "dont summarize",
                 "all what you see",
                 "every detail",
+                "/agent",
+                "solve this",
+                "solve the",
+                "assignment",
+                "homework",
             )
         ):
             img_to_analyze = bot.get_last_image()
