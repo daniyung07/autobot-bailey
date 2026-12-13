@@ -568,15 +568,45 @@ class AIBrain:
         return text, False, ""
 
     @staticmethod
-    def _detect_detail_request(message: str, quote_text: str = "", has_recent_image: bool = False, is_fresh_image: bool = False):
+    def _strip_internal_tags(message: str) -> str:
+        """Removes internal prompt annotations ([System Note: ...], [LOCKED QUOTE TARGET: ...], [Image Attached]) before intent checks, safely handling nested brackets like [IGNORE]."""
+        txt = str(message or "")
+        txt = re.sub(r"\[LOCKED\s+QUOTE\s+TARGET\s*:.*$", "", txt, flags=re.IGNORECASE | re.DOTALL)
+        while True:
+            m = re.search(r"\[System(?:\s+Note|_Note)?\s*:", txt, flags=re.IGNORECASE)
+            if not m:
+                break
+            start = m.start()
+            depth = 1
+            i = m.end()
+            n = len(txt)
+            while i < n and depth > 0:
+                if txt[i] == "[":
+                    depth += 1
+                elif txt[i] == "]":
+                    depth -= 1
+                i += 1
+            txt = txt[:start] + " " + txt[i:]
+        txt = re.sub(r"\[(?:image|photo|document|audio|video)\s+attached\]", "", txt, flags=re.IGNORECASE)
+        return re.sub(r"\s+", " ", txt).strip()
+
+    @staticmethod
+    def _detect_detail_request(
+        message: str,
+        quote_text: str = "",
+        has_recent_image: bool = False,
+        is_fresh_image: bool = False,
+        is_group: bool = False,
+    ):
         """
-        Detects when the user wants a thorough, non-summarized description (e.g. every detail of a
+        Detects when the user EXPLICITLY wants a thorough, non-summarized description (e.g. every detail of a
         scene/photo/screenshot/video/audio, verbatim text, or putting everything into a PDF) and whether a recent
         cached image should be re-attached so Gemini inspects the real pixels instead of a short summary.
+        Always strips internal [System Note: ...] / [LOCKED QUOTE TARGET: ...] tags first so system text
+        (e.g. 'naturally' containing 'all') NEVER falsely triggers Exhaustive Vision Mode on bare photos!
         Returns (wants_full_detail, wants_image_rescan).
         """
-        low = str(message or "").lower().strip()
-        clean_low = re.sub(r"\[(?:image|photo)\s+attached\]", "", low).strip()
+        clean_low = AIBrain._strip_internal_tags(message).lower()
 
         no_summary_patterns = (
             r"\bdon['’]?t\s+summar",
@@ -585,56 +615,62 @@ class AIBrain:
             r"\bdon['’]?t\s+(?:shorten|skip|condense|leave\s+anything|omit)",
             r"\bevery\s+(?:single\s+)?detail",
             r"\ball\s+(?:what|that)?\s*(?:you|u)\s+(?:see|saw|can\s+see|hear|heard)",
-            r"\bgive\s+me\s+(?:all|everything)",
-            r"\btell\s+me\s+(?:all|everything)",
-            r"\blist\s+(?:all|everything)",
-            r"\bread\s+(?:all|everything|every)",
-            r"\bdescribe\s+(?:everything|all|every|the\s+scene|this\s+scene|the\s+image|this\s+image|the\s+photo|this\s+photo|the\s+pic|this\s+pic|the\s+picture|this\s+picture|the\s+screenshot|the\s+video|this\s+video|the\s+short|it|this|what\s+you\s+see)",
+            r"\bgive\s+me\s+(?:all|everything)\b",
+            r"\btell\s+me\s+(?:all|everything)\b",
+            r"\blist\s+(?:all|everything)\b",
+            r"\bread\s+(?:all|everything|every)\b",
+            r"\bdescribe\s+(?:everything|all|every|the\s+scene|this\s+scene|the\s+image|this\s+image|the\s+photo|this\s+photo|the\s+pic|this\s+pic|the\s+picture|this\s+picture|the\s+screenshot|the\s+video|this\s+video|the\s+short|it|this|what\s+you\s+see)\b",
             r"\bwhat['’]?s?\s+(?:is\s+)?in\s+(?:the|this)\s+(?:image|photo|pic|picture|screenshot|scene|video|short|clip|audio|voice\s+note|vn)\b",
             r"\bwhat\s+(?:happened|did\s+(?:he|she|they|i)\s+say)\s+in\s+(?:the|this)\s+(?:video|short|clip|audio|voice\s+note|vn)\b",
             r"\bexplain\s+(?:the|this)\s+(?:video|short|clip|image|scene|audio|voice\s+note|vn)\b",
             r"\bwhat\s+(?:do\s+)?(?:you|u)\s+see\b",
-            r"\bwetin\s+(?:dey\s+inside|you\s+see|u\s+see|he\s+talk|she\s+talk|dem\s+talk)",
-            r"\bfull\s+(?:detail|details|breakdown|description|text|transcript)",
+            r"\bwetin\s+(?:dey\s+inside|you\s+see|u\s+see|he\s+talk|she\s+talk|dem\s+talk)\b",
+            r"\bfull\s+(?:detail|details|breakdown|description|text|transcript)\b",
             r"\bin\s+(?:full\s+)?detail\b",
-            r"\bdetailed\s+(?:breakdown|description|analysis)",
-            r"\bbreak\s+(?:it|this)\s+down",
+            r"\bdetailed\s+(?:breakdown|description|analysis)\b",
+            r"\bbreak\s+(?:it|this)\s+down\b",
             r"\b(?:word\s+for\s+word|verbatim|transcribe)\b",
-            r"\bi\s+said\s+(?:don['’]?t\s+summar|everything|all)",
+            r"\bi\s+said\s+(?:don['’]?t\s+summar|everything|all)\b",
             r"^\s*(?:everything|all\s+of\s+it|more\s+details?|full\s+details?)\s*[.!?]*$",
         )
-        explicit_detail = any(re.search(pat, clean_low) for pat in no_summary_patterns)
-        wants_pdf = bool(re.search(r"\bpdf\b", clean_low))
+        explicit_detail = bool(clean_low) and any(re.search(pat, clean_low) for pat in no_summary_patterns)
+        wants_pdf = bool(clean_low) and bool(re.search(r"\bpdf\b", clean_low))
+        is_agent_cmd = bool(clean_low) and bool(re.search(r"(?:^|\s)/agent\b", clean_low))
 
-        is_agent_cmd = bool(re.search(r"(?:^|\s)/agent\b", clean_low))
-
-        # Visual follow-up indicators when a recent image exists in this chat
-        visual_followup_words = (
-            "image", "photo", "picture", "pic", "screenshot", "scene", "background",
-            "foreground", "wearing", "holding", "corner", "top", "bottom", "left", "right",
-            "what you see", "what's in", "whats in", "what is in", "wetin dey", "read it",
-            "read the", "text in", "describe", "summarize", "summary", "everything", "all what",
-            "detail", "pdf", "zoom", "look closer", "look at", "see in", "else is", "what else",
-            "solve", "answer", "calculate", "assignment", "homework", "analyze", "analyse",
+        # Visual follow-up indicators when a recent image exists in this chat (word-boundary safe)
+        visual_followup_re = re.compile(
+            r"\b(?:image|photo|picture|pic|screenshot|scene|background|foreground|wearing|holding|"
+            r"corner|what\s+you\s+see|what['’]?s\s+in|what\s+is\s+in|wetin\s+dey|read\s+(?:it|the|this)|"
+            r"text\s+in|describe|summarize|summary|everything|all\s+what|detail|details|pdf|zoom|"
+            r"look\s+closer|look\s+at|see\s+in|what\s+else|solve|answer|calculate|assignment|homework|analyze|analyse)\b",
+            re.IGNORECASE,
         )
-        refers_to_recent_img = has_recent_image and (
+        refers_to_recent_img = has_recent_image and (not is_group) and (
             explicit_detail
             or wants_pdf
-            or any(w in clean_low for w in visual_followup_words)
+            or (bool(clean_low) and bool(visual_followup_re.search(clean_low)))
             or (is_agent_cmd and len(re.sub(r"/agent\b", "", clean_low).strip()) < 24)
             or (bool(quote_text) and any(w in str(quote_text).lower() for w in ("dashboard", "image", "photo", "scene", "picture", "top bar", "feed", "wrapped")))
         )
 
-        # Fresh image + any real question/caption asking what's in it or to explain/analyze/read/solve it
-        fresh_img_detail = is_fresh_image and (
+        # Fresh image + explicit user caption asking to describe/analyze/read/solve it (word-boundary safe!)
+        # In groups, ONLY trigger exhaustive mode if the user explicitly wrote a detail/PDF/solve/agent request.
+        explicit_solve_re = re.compile(
+            r"\b(?:solve|calculate|derive|prove)\b|\b(?:do|answer)\s+(?:this|the|my)\s+(?:assignment|homework|question|questions)\b",
+            re.IGNORECASE,
+        )
+        fresh_img_caption_re = re.compile(
+            r"\b(?:describe|what\s+is\s+this|what['’]?s\s+this|whats\s+this|explain\s+(?:this|it|the)|"
+            r"analyze|analyse|read\s+(?:this|it|the|everything|all)|every\s+detail|full\s+detail|"
+            r"everything\s+in|assignment|homework)\b",
+            re.IGNORECASE,
+        )
+        fresh_img_detail = is_fresh_image and bool(clean_low) and (
             explicit_detail
             or wants_pdf
             or is_agent_cmd
-            or any(w in clean_low for w in (
-                "describe", "what is this", "what's this", "whats this", "explain",
-                "analyze", "analyse", "read", "scene", "detail", "everything", "all",
-                "solve", "calculate", "derive", "prove", "answer", "assignment", "homework",
-            ))
+            or bool(explicit_solve_re.search(clean_low))
+            or ((not is_group) and bool(fresh_img_caption_re.search(clean_low)))
         )
 
         wants_full_detail = bool(explicit_detail or wants_pdf or fresh_img_detail or is_agent_cmd)
@@ -656,11 +692,7 @@ class AIBrain:
         rather than the fast 1-2s chat brain.
         Returns (use_antigravity: bool, reason: str).
         """
-        raw = str(message or "")
-        clean = re.sub(r"\[LOCKED\s+QUOTE\s+TARGET\s*:.*$", "", raw, flags=re.IGNORECASE | re.DOTALL)
-        clean = re.sub(r"\[System\s+Note\s*:[^\]]*\]", "", clean, flags=re.IGNORECASE)
-        clean = re.sub(r"\[(?:image|photo|document)\s+attached\]", "", clean, flags=re.IGNORECASE).strip()
-        low = clean.lower()
+        low = AIBrain._strip_internal_tags(message).lower()
 
         # 1. Explicit /agent command anywhere in DM or tagged group
         if re.search(r"(?:^|\s)/agent\b", low):
@@ -3831,7 +3863,8 @@ class AIBrain:
         img_saved_at = float(img_entry.get("saved_at", 0.0))
         link_saved_at = float((cached_link or {}).get("saved_at", 0.0))
 
-        low_msg = str(message or "").lower()
+        clean_user_msg = self._strip_internal_tags(message)
+        low_msg = clean_user_msg.lower()
         explicit_video_mention = any(w in low_msg for w in ("video", "short", "clip", "reel", "youtube", "link"))
         explicit_image_mention = any(w in low_msg for w in ("image", "photo", "pic", "picture", "screenshot", "scene"))
 
@@ -3842,11 +3875,12 @@ class AIBrain:
             quote_text=quote_text or "",
             has_recent_image=has_recent_img,
             is_fresh_image=is_fresh_image,
+            is_group=is_group,
         )
 
         # Decide whether a follow-up refers to a recent video/link vs a recent image
         wants_link_rescan = (not msg_urls) and (not is_fresh_image) and self._wants_link_rescan(
-            message, quote_text=quote_text or "", has_recent_link=bool(cached_link)
+            clean_user_msg, quote_text=quote_text or "", has_recent_link=bool(cached_link)
         )
         if wants_link_rescan and wants_image_rescan:
             if explicit_video_mention and not explicit_image_mention:
@@ -3922,10 +3956,11 @@ class AIBrain:
                 final_context_msg += f" [EXTRACTED IMAGE TEXT]:\n{local_ocr_text}\n"
                 self.history.save_chat(chat_name, "System", f"[Local OCR]: {local_ocr_text[:200]}")
                 if any(h in local_ocr_text.upper() for h in ["ASSIGNMENT", "HOMEWORK", "QUESTION", "CALCULATE", "SOLVE", "DERIVE"]):
-                    msg_l_ocr = str(message or "").lower()
-                    has_explicit_solve_caption = any(
-                        w in msg_l_ocr
-                        for w in ("solve", "answer", "help", "pdf", "calculate", "work", "explain", "do this", "send it", "/agent")
+                    has_explicit_solve_caption = bool(
+                        re.search(
+                            r"\b(?:solve|answer|help|pdf|calculate|work|explain|do\s+this|send\s+it)\b|(?:^|\s)/agent\b",
+                            low_msg,
+                        )
                     )
                     if has_explicit_solve_caption:
                         has_explicit_homework_solve = True
@@ -3947,10 +3982,7 @@ class AIBrain:
                     image_data = None
 
             if image_data is not None:
-                clean_img_msg = re.sub(r"\[LOCKED\s+QUOTE\s+TARGET\s*:.*$", "", str(message or ""), flags=re.IGNORECASE | re.DOTALL)
-                clean_img_msg = re.sub(r"\[System\s+Note\s*:[^\]]*\]", "", clean_img_msg, flags=re.IGNORECASE)
-                clean_img_msg = re.sub(r"\[(?:image|photo)\s+attached\]", "", clean_img_msg, flags=re.IGNORECASE).strip()
-                is_bare_image = len(clean_img_msg) < 4
+                is_bare_image = len(clean_user_msg) < 4
                 if wants_full_detail:
                     print("   🔎 [Exhaustive Vision Mode] Sending full image to Gemini with DO-NOT-SUMMARIZE directive.")
                     final_context_msg += (
@@ -3964,9 +3996,10 @@ class AIBrain:
                     print("   👀 Visual photo detected. Feeding directly into unified multimodal reply (exhaustive hidden visual memory).")
                     if is_bare_image and is_group:
                         bare_img_intent_note = (
-                            "GROUP IMAGE CONTEXT (NO CAPTION): Inspect what is actually shown in this image AND check recent HISTORY to see what the group is discussing. "
-                            "If it connects to the ongoing group thread (e.g. a funny meme, proof/screenshot, eFootball squad, or reaction), drop a short natural comment like one of the guys. "
-                            "If it is unrelated to you and nobody tagged you directly, output `[IGNORE]` — do NOT randomly ask 'whats this for?' in a group unless tagged. "
+                            "GROUP IMAGE CONTEXT (NO CAPTION): Inspect what is shown in this image in light of recent HISTORY (what were they just discussing or checking?). "
+                            "Reply in ONE brief natural sentence directly addressing their point in context (e.g. if it's a screenshot showing the wrong plan/price/option, briefly tell them what to check/do instead; if it's a meme or eFootball squad, drop a short casual reaction). "
+                            "STRICTLY NEVER transcribe status bars, battery icons, navigation bars, markdown headers, or full UI lists in your visible reply. "
+                            "If it is unrelated to the ongoing chat and nobody tagged you directly, output `[IGNORE]` — do NOT randomly ask 'whats this for?' in a group unless tagged. "
                         )
                     elif is_bare_image:
                         bare_img_intent_note = (
@@ -3990,7 +4023,7 @@ class AIBrain:
         youtube_url = None
         if msg_urls:
             target_url = msg_urls[0]
-            msg_without_urls = re.sub(r"https?://[^\s<>\"']+", "", str(message or "")).strip()
+            msg_without_urls = re.sub(r"https?://[^\s<>\"']+", "", clean_user_msg).strip()
             is_bare_link = len(msg_without_urls) < 4
             link_meta = self.fetch_link_metadata(target_url)
             self.set_last_link(chat_name, link_meta)
@@ -4080,7 +4113,7 @@ class AIBrain:
             if cached_vis and (
                 wants_full_detail
                 or wants_image_rescan
-                or any(k in message.lower() for k in ("image", "photo", "picture", "pic", "describe", "look at", "what's in", "wetin dey there", "show", "screen", "laptop", "banner", "front", "details", "scene", "summarize", "everything"))
+                or any(k in low_msg for k in ("image", "photo", "picture", "pic", "describe", "look at", "what's in", "wetin dey there", "show", "screen", "laptop", "banner", "front", "details", "scene", "summarize", "everything"))
             ):
                 print("   🖼️ [Visual Memory Activated] Answering from cached visual breakdown.")
                 final_context_msg += (
@@ -4097,7 +4130,7 @@ class AIBrain:
             "message i sent yesterday", "message i sent earlier", "did you see that",
             "you saw what i sent", "did you check what i sent"
         ]
-        if any(rk in message.lower() for rk in retrospective_indicators):
+        if any(rk in low_msg for rk in retrospective_indicators):
             final_context_msg += (
                 "\n[SYSTEM_NOTE: Context Awareness on Past Messages - The user is asking about a past message. "
                 "Check the conversation history carefully. If there are multiple past messages or if their reference is ambiguous, "
@@ -4169,7 +4202,7 @@ class AIBrain:
         audio_audit = None
         pass2_audio_path = audio_path
         if audio_path:
-            wants_relisten = bool(re.search(r"\b(?:listen\s+again|re-?listen|check\s+again|hear\s+again)\b", str(message or "").lower()))
+            wants_relisten = bool(re.search(r"\b(?:listen\s+again|re-?listen|check\s+again|hear\s+again)\b", low_msg))
             cached_same_audit = (
                 cached_audio.get("audit")
                 if (cached_audio and cached_audio.get("path") == audio_path and isinstance(cached_audio.get("audit"), dict))
@@ -4220,16 +4253,14 @@ class AIBrain:
             else:
                 # Pass 1 failed unexpectedly — seamlessly fall back to single-pass inline audio
                 final_context_msg += " [SYSTEM_NOTE: Voice Note/Audio attached directly. Listen carefully to the entire audio and reply naturally to their main point.]"
-        elif cached_audio and re.search(r"\b(?:vn|voice\s*note|audio|transcribe|what\s+did\s+(?:i|he|she|they)\s+say)\b", str(message or "").lower()):
+        elif cached_audio and re.search(r"\b(?:vn|voice\s*note|audio|transcribe|what\s+did\s+(?:i|he|she|they)\s+say)\b", low_msg):
             if isinstance(cached_audio.get("audit"), dict):
                 audio_audit = cached_audio["audit"]
             if cached_audio.get("transcript"):
                 final_context_msg += f"\n[RECENT VOICE NOTE TRANSCRIPT (FROM MEMORY)]:\n{cached_audio['transcript']}\n"
 
         # Use spoken VN transcript for mirroring ONLY on fresh VN turns (not English follow-ups like "What did I say in the voice note")
-        msg_without_sys = re.sub(r"\[LOCKED\s+QUOTE\s+TARGET\s*:.*$", "", str(message or ""), flags=re.IGNORECASE | re.DOTALL)
-        msg_without_sys = re.sub(r"\[System\s+Note\s*:[^\]]*\]", "", msg_without_sys, flags=re.IGNORECASE)
-        msg_without_vn_tag = re.sub(r"\[(?:voice\s*note|audio[^\]]*)\]", "", msg_without_sys, flags=re.IGNORECASE).strip()
+        msg_without_vn_tag = re.sub(r"\[(?:voice\s*note|audio[^\]]*)\]", "", clean_user_msg, flags=re.IGNORECASE).strip()
         spoken_lang_transcript = ((audio_audit or {}).get("transcript") or "") if (audio_path and len(msg_without_vn_tag) < 4) else ""
 
         from personalities import resolve_turn_language_directive
@@ -4274,7 +4305,7 @@ class AIBrain:
             )
             alarm_rule = "4. **PERSONAL Qs (ADMIN EXCEPTION):** Do NOT trigger alarms for the Admin. Answer freely or make a joke."
 
-        if is_admin and any(k in message.lower() for k in ["summary", "log", "report", "update"]):
+        if is_admin and any(k in low_msg for k in ["summary", "log", "report", "update"]):
             recent_activity = self.history.get_recent_contacts(limit=5) + "\n" + self.history.get_recent_chat_summaries(
                 limit=3, lines_per_chat=20)
 

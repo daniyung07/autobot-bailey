@@ -1268,12 +1268,15 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
             if media_priority == "MUST":
                 full_context += (
                     " [System Note: You were following this group conversation and downloaded this image to look at it. "
-                    "React briefly and naturally to what's in the image (output [IGNORE] only if it's unrelated or nothing natural to add).]"
+                    "Reply briefly and naturally in ONE casual sentence based on the recent chat context "
+                    "(e.g. if it's a screenshot showing the wrong plan/option, briefly tell them what to check instead — "
+                    "NO markdown, NO UI/status-bar transcription; output [IGNORE] only if it's unrelated or nothing natural to add).]"
                 )
             else:
                 full_context += (
                     " [System Note: You downloaded this group image out of curiosity. "
-                    "React briefly and naturally ONLY if it's funny, interesting, or relevant to the group chat — otherwise output [IGNORE].]"
+                    "React briefly and naturally in ONE casual sentence ONLY if it connects to the group chat or is funny/interesting "
+                    "(NO markdown, NO UI/status-bar breakdown) — otherwise output [IGNORE].]"
                 )
         elif not is_mentioned and intent:
             full_context += (

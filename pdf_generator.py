@@ -46,8 +46,21 @@ class PDFGenerator:
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         return f"{slug}_{timestamp}.pdf"
 
+    def _safe_wrap_long_tokens(self, text, max_token_len=58):
+        """Breaks ultra-long unbroken tokens (URLs/hashes) so fpdf2 never throws horizontal-space errors."""
+        if not text:
+            return ""
+        parts = []
+        for tok in text.split(" "):
+            if len(tok) > max_token_len:
+                chunks = [tok[i:i + max_token_len] for i in range(0, len(tok), max_token_len)]
+                parts.append(" ".join(chunks))
+            else:
+                parts.append(tok)
+        return " ".join(parts)
+
     def create_pdf(self, title, content):
-        clean_title = self._clean_text(title) or "Document"
+        clean_title = self._safe_wrap_long_tokens(self._clean_text(title) or "Document")
         normalized_raw = str(content or "").replace("\\n", "\n")
         clean_content = self._clean_text(normalized_raw) or "(Empty document)"
 
@@ -55,13 +68,22 @@ class PDFGenerator:
         pdf.set_auto_page_break(auto=True, margin=16)
         pdf.set_margins(16, 16, 16)
         pdf.add_page()
+        epw = getattr(pdf, "epw", pdf.w - pdf.l_margin - pdf.r_margin)
+
+        def _write_wrapped(line_h, text, align="L"):
+            safe_txt = self._safe_wrap_long_tokens(text)
+            if not safe_txt:
+                return
+            pdf.set_x(pdf.l_margin)
+            pdf.multi_cell(epw, line_h, safe_txt, align=align)
+            pdf.set_x(pdf.l_margin)
 
         # Title Banner
         pdf.set_font("Helvetica", "B", 16)
-        pdf.multi_cell(0, 9, clean_title, align="L")
+        _write_wrapped(9, clean_title, align="L")
         pdf.set_font("Helvetica", "I", 9)
         pdf.set_text_color(100, 110, 120)
-        pdf.cell(0, 6, f"Generated {datetime.now().strftime('%Y-%m-%d %H:%M')}", ln=1)
+        _write_wrapped(6, f"Generated {datetime.now().strftime('%Y-%m-%d %H:%M')}")
         pdf.set_text_color(20, 20, 20)
         pdf.ln(4)
 
@@ -70,27 +92,29 @@ class PDFGenerator:
             line = raw_line.strip()
             if not line:
                 pdf.ln(3)
+                pdf.set_x(pdf.l_margin)
                 continue
+            line = line.replace("`", "")
             if line.startswith("### "):
                 pdf.ln(1.5)
                 pdf.set_font("Helvetica", "B", 11.5)
-                pdf.multi_cell(0, 6.8, line[4:].strip())
+                _write_wrapped(6.8, line[4:].strip())
                 pdf.set_font("Helvetica", "", 10.5)
             elif line.startswith("## ") or line.startswith("# "):
                 pdf.ln(2)
                 pdf.set_font("Helvetica", "B", 13)
-                pdf.multi_cell(0, 7.5, line.lstrip("# ").strip())
+                _write_wrapped(7.5, line.lstrip("# ").strip())
                 pdf.set_font("Helvetica", "", 10.5)
             elif line.startswith(("- ", "* ")):
                 clean_line = re.sub(r"\*\*(.*?)\*\*", r"\1", line[2:].strip())
                 clean_line = re.sub(r"__(.*?)__", r"\1", clean_line)
                 pdf.set_font("Helvetica", "", 10.5)
-                pdf.multi_cell(0, 6.2, f"  - {clean_line}")
+                _write_wrapped(6.2, f"  - {clean_line}")
             else:
                 clean_line = re.sub(r"\*\*(.*?)\*\*", r"\1", line)
                 clean_line = re.sub(r"__(.*?)__", r"\1", clean_line)
                 pdf.set_font("Helvetica", "", 10.5)
-                pdf.multi_cell(0, 6.2, clean_line)
+                _write_wrapped(6.2, clean_line)
 
         filepath = os.path.abspath(os.path.join(self.output_dir, self._safe_filename(clean_title)))
         pdf.output(filepath)
