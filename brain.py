@@ -90,6 +90,17 @@ class AIBrain:
         self._transcribe_pair_cooldown_until = {}   # (key_idx, transcribe_model_idx) -> epoch seconds
         self._transcribe_model_overload_until = {}  # transcribe_model_idx -> epoch seconds
 
+        # Separate independent state for the "Decision Triage" lane (Gemini Decision 1 — 200 RPM / 10,000 RPD free/key!)
+        self._decision_lock = threading.RLock()
+        self.decision_model_name = "gemini-decision-1"
+        self.decision_key_index = 0
+        self.decision_client = None
+        self._decision_active_key_value = None
+        self._decision_key_cooldown_until = {}   # key_idx -> epoch seconds
+
+        # Cache free-tier keys where paid-only Nano Banana image models returned limit:0 / billing error
+        self._image_gen_blocked_until = {}       # api_key -> epoch seconds
+
         self._emoji_reply_gap = {}       # chat_name -> consecutive emoji-free replies
         self.image_analysis_cache = {}
         self.last_image_cache = {}
@@ -761,6 +772,40 @@ class AIBrain:
                 self._transcribe_active_key_value = None
                 print(f"   ⚠️ [Voice Transcribe] Lane init failed: {e}")
 
+    def _configure_decision_lane(self, reset_cooldowns: bool = False):
+        """Initializes the dedicated Gemini Decision 1 triage lane (200 RPM / 10,000 RPD free per key)."""
+        with self._decision_lock:
+            if reset_cooldowns:
+                self._decision_key_cooldown_until.clear()
+            if not Config.ALL_KEYS or genai is None:
+                self.decision_client = None
+                self._decision_active_key_value = None
+                self.decision_key_index = 0
+                return
+            # Spread across the key pool (Main=Key #1, Transcribe=Key #4, Decision=Key #5, Flash Analysis=Key #6)
+            n_keys = len(Config.ALL_KEYS)
+            target_idx = (n_keys - 2) if n_keys >= 3 else (n_keys - 1)
+            if (
+                self._decision_active_key_value in Config.ALL_KEYS
+                and self.decision_client is not None
+                and not reset_cooldowns
+            ):
+                self.decision_key_index = Config.ALL_KEYS.index(self._decision_active_key_value)
+                return
+            api_key = Config.ALL_KEYS[target_idx]
+            try:
+                self.decision_client = self._make_v1beta_client(api_key)
+                self.decision_key_index = target_idx
+                self._decision_active_key_value = api_key
+                print(
+                    f"   ⚡ [Decision Triage] Dedicated Decisions lane ready "
+                    f"({self.decision_model_name} on Key #{self.decision_key_index + 1} of {n_keys})"
+                )
+            except Exception as e:
+                self.decision_client = None
+                self._decision_active_key_value = None
+                print(f"   ⚠️ [Decision Triage] Lane init failed: {e}")
+
     def configure_initial_key(self):
         """Initializes the genai.Client with the first key in the combined pool."""
         with self._key_lock:
@@ -771,6 +816,7 @@ class AIBrain:
                 print("❌ ERROR: No API Keys found!")
                 self._configure_analysis_lane(reset_cooldowns=True)
                 self._configure_transcribe_lane(reset_cooldowns=True)
+                self._configure_decision_lane(reset_cooldowns=True)
                 return
             if genai is None:
                 self.client = None
@@ -778,6 +824,7 @@ class AIBrain:
                 self.last_error = "google-genai package not installed"
                 self._configure_analysis_lane(reset_cooldowns=True)
                 self._configure_transcribe_lane(reset_cooldowns=True)
+                self._configure_decision_lane(reset_cooldowns=True)
                 return
             if self.backup_key_index >= len(Config.ALL_KEYS):
                 self.backup_key_index = 0
@@ -794,12 +841,14 @@ class AIBrain:
                 print(f"   ❌ Client Init Failed: {e}")
         self._configure_analysis_lane(reset_cooldowns=True)
         self._configure_transcribe_lane(reset_cooldowns=True)
+        self._configure_decision_lane(reset_cooldowns=True)
 
     def reload_keys(self, preferred_index=None, db=None):
         """Hot-reloads Gemini API keys from Config/DB without restarting WhatsApp."""
         with self._key_lock:
             was_offline = self.client is None
             Config.reload_api_keys(db=db)
+            self._image_gen_blocked_until.clear()
             if not Config.ALL_KEYS:
                 self.client = None
                 self._active_key_value = None
@@ -808,6 +857,7 @@ class AIBrain:
                 print("   ⚠️ [API Keys] All Gemini API keys cleared. AI replies paused until a key is added.")
                 self._configure_analysis_lane(reset_cooldowns=True)
                 self._configure_transcribe_lane(reset_cooldowns=True)
+                self._configure_decision_lane(reset_cooldowns=True)
                 return self.get_key_status()
 
             if genai is None:
@@ -816,6 +866,7 @@ class AIBrain:
                 self.last_error = "google-genai package not installed"
                 self._configure_analysis_lane(reset_cooldowns=True)
                 self._configure_transcribe_lane(reset_cooldowns=True)
+                self._configure_decision_lane(reset_cooldowns=True)
                 return self.get_key_status()
 
             if preferred_index is not None and 0 <= int(preferred_index) < len(Config.ALL_KEYS):
@@ -828,6 +879,7 @@ class AIBrain:
                 self.backup_key_index = Config.ALL_KEYS.index(self._active_key_value)
                 self._configure_analysis_lane(reset_cooldowns=False)
                 self._configure_transcribe_lane(reset_cooldowns=False)
+                self._configure_decision_lane(reset_cooldowns=False)
                 return self.get_key_status()
             else:
                 target_idx = min(max(0, self.backup_key_index), len(Config.ALL_KEYS) - 1)
@@ -852,6 +904,7 @@ class AIBrain:
                 print(f"   ❌ [API Keys] Client re-init failed: {e}")
         self._configure_analysis_lane(reset_cooldowns=True)
         self._configure_transcribe_lane(reset_cooldowns=True)
+        self._configure_decision_lane(reset_cooldowns=True)
         return self.get_key_status()
 
     def get_key_status(self):
@@ -864,6 +917,9 @@ class AIBrain:
             with self._transcribe_lock:
                 t_idx = self.transcribe_key_index if (count > 0 and self.transcribe_client is not None and 0 <= self.transcribe_key_index < count) else -1
                 t_model = self.transcribe_model_name
+            with self._decision_lock:
+                d_idx = self.decision_key_index if (count > 0 and self.decision_client is not None and 0 <= self.decision_key_index < count) else -1
+                d_model = self.decision_model_name
             return {
                 "configured": count > 0,
                 "count": count,
@@ -876,6 +932,8 @@ class AIBrain:
                 "transcribe_index": t_idx,
                 "transcribe_model": t_model,
                 "transcribe_models": list(self.transcribe_models),
+                "decision_index": d_idx,
+                "decision_model": d_model,
                 "client_ready": self.client is not None,
                 "last_error": self.last_error,
             }
@@ -1316,6 +1374,305 @@ class AIBrain:
 
         return None
 
+    def _switch_decision_key_locked(self, key_idx: int) -> bool:
+        """Switches the dedicated Decision 1 lane to key_idx. Caller holds self._decision_lock."""
+        if not Config.ALL_KEYS:
+            return False
+        k_idx = int(key_idx) % len(Config.ALL_KEYS)
+        prev_key = self.decision_key_index
+        api_key = Config.ALL_KEYS[k_idx]
+        try:
+            if genai is not None and (self.decision_client is None or self._decision_active_key_value != api_key):
+                self.decision_client = self._make_v1beta_client(api_key)
+            self._decision_active_key_value = api_key
+            self.decision_key_index = k_idx
+            if k_idx != prev_key:
+                print(
+                    f"   ⚡ [Decision Triage] Rotated to Key #{k_idx + 1} of {len(Config.ALL_KEYS)} "
+                    f"({self.decision_model_name})"
+                )
+            return k_idx != prev_key
+        except Exception as e:
+            print(f"   ⚠️ [Decision Triage] Switch failed for Key #{k_idx + 1}: {e}")
+            return False
+
+    def _decision_key_cooldown_remaining(self, key_idx: int, now=None) -> float:
+        t = time.time() if now is None else now
+        return max(0.0, float(self._decision_key_cooldown_until.get(key_idx, 0.0)) - t)
+
+    def _mark_decision_cooldown(self, key_idx: int, err_msg: str = ""):
+        now = time.time()
+        low = str(err_msg or "").lower()
+        retry_sec = 0
+        m_retry = re.search(r"retrydelay['\"]?\s*[:=]\s*['\"]?(\d+)s", low)
+        if m_retry:
+            try:
+                retry_sec = int(m_retry.group(1))
+            except Exception:
+                retry_sec = 0
+
+        with self._decision_lock:
+            if "429" in low or "resource_exhausted" in low or "quota" in low or "rate limit" in low:
+                if "perday" in low or "per_day" in low or "daily" in low or retry_sec > 300:
+                    cd = min(max(retry_sec or 1800, 1800), 21600)
+                else:
+                    cd = max(retry_sec or 45, 30)
+                self._decision_key_cooldown_until[key_idx] = now + cd
+            elif "503" in low or "unavailable" in low or "overloaded" in low:
+                self._decision_key_cooldown_until[key_idx] = now + 20.0
+            elif "404" in low or "not found" in low or "deprecated" in low or "no longer available" in low:
+                self._decision_key_cooldown_until[key_idx] = now + 3600.0
+            elif "403" in low or "permission_denied" in low:
+                self._decision_key_cooldown_until[key_idx] = now + 3600.0
+
+    def _select_next_decision_key(self, excluded_keys=None, invalid_keys=None, include_current=False):
+        """
+        Finds the next healthy API key for the Decision 1 lane, stepping backward across keys
+        so it stays decoupled from Main Reply Brain's forward rotation.
+        """
+        excl = excluded_keys or set()
+        bad_keys = invalid_keys or set()
+        now = time.time()
+
+        with self._decision_lock:
+            n_keys = max(1, len(Config.ALL_KEYS))
+            cur_k = self.decision_key_index % n_keys
+            ordered = []
+            if include_current:
+                ordered.append(cur_k)
+            for k_off in range(1, n_keys):
+                ordered.append((cur_k - k_off) % n_keys)
+
+            # Pass 1: completely healthy key
+            for k in ordered:
+                if k in bad_keys or k in excl:
+                    continue
+                if self._decision_key_cooldown_remaining(k, now=now) <= 0.0:
+                    if k == cur_k and self._decision_active_key_value == Config.ALL_KEYS[k] and (self.decision_client is not None or genai is None):
+                        return True, False
+                    return True, self._switch_decision_key_locked(k)
+
+            # Pass 2: brief transient cooldown (<300s) — never retry daily-429/403/404 keys
+            best_k = None
+            best_rem = float("inf")
+            for k in ordered:
+                if k in bad_keys or k in excl:
+                    continue
+                rem = self._decision_key_cooldown_remaining(k, now=now)
+                if rem >= 300.0:
+                    continue
+                if rem < best_rem:
+                    best_rem = rem
+                    best_k = k
+            if best_k is not None:
+                if best_k == cur_k and self._decision_active_key_value == Config.ALL_KEYS[best_k] and (self.decision_client is not None or genai is None):
+                    return True, False
+                return True, self._switch_decision_key_locked(best_k)
+
+            return False, False
+
+    @staticmethod
+    def _parse_decision_choice_answer(raw_result, question_id: str = "decision", valid_choices=None):
+        """Parses a choice answer from either google-genai Decisions SDK object or raw REST dict."""
+        if raw_result is None:
+            return None
+        answers = raw_result.get("answers") if isinstance(raw_result, dict) else getattr(raw_result, "answers", None)
+        if not answers or not isinstance(answers, dict):
+            return None
+        ans = answers.get(question_id)
+        if ans is None and answers:
+            ans = next(iter(answers.values()), None)
+        if ans is None:
+            return None
+
+        if isinstance(ans, dict):
+            raw_choice = ans.get("choice")
+            raw_conf = ans.get("confidence")
+            raw_probs = ans.get("probabilities") or {}
+        else:
+            raw_choice = getattr(ans, "choice", None)
+            raw_conf = getattr(ans, "confidence", None)
+            raw_probs = getattr(ans, "probabilities", None) or {}
+
+        probs = {}
+        if isinstance(raw_probs, dict):
+            for k, v in raw_probs.items():
+                try:
+                    probs[str(k)] = float(v)
+                except Exception:
+                    pass
+
+        choice = str(raw_choice).strip() if raw_choice is not None else ""
+        if valid_choices:
+            valid_set = set(valid_choices)
+            if choice not in valid_set:
+                # Case-insensitive match fallback
+                upper_map = {str(v).upper(): str(v) for v in valid_choices}
+                if choice.upper() in upper_map:
+                    choice = upper_map[choice.upper()]
+                elif probs:
+                    best_k = max(probs.items(), key=lambda kv: kv[1])[0]
+                    choice = upper_map.get(best_k.upper(), best_k)
+        if not choice:
+            return None
+
+        try:
+            confidence = float(raw_conf) if raw_conf is not None else float(probs.get(choice, 0.0))
+        except Exception:
+            confidence = float(probs.get(choice, 0.0))
+        confidence = max(0.0, min(1.0, confidence))
+        return {
+            "choice": choice,
+            "confidence": confidence,
+            "probabilities": probs,
+        }
+
+    def _call_decision_rest(self, api_key: str, text_input: str, instructions: str, criteria: dict, timeout: float = 8.0):
+        """Direct REST fallback for POST /v1beta/decisions with gemini-decision-1."""
+        import requests
+        payload = {
+            "model": self.decision_model_name,
+            "input": text_input,
+            "questions": {
+                "decision": {
+                    "type": "choice",
+                    "instructions": instructions,
+                    "criteria": criteria,
+                }
+            },
+        }
+        resp = requests.post(
+            "https://generativelanguage.googleapis.com/v1beta/decisions",
+            headers={
+                "x-goog-api-key": api_key,
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=timeout,
+        )
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:240]}")
+        return resp.json()
+
+    def decide_choice(self, text_input: str, instructions: str, criteria: dict, task_label: str = "Decision Triage"):
+        """
+        Runs a fast, calibrated single-select choice decision on Gemini Decision 1
+        (200 RPM / 10,000 RPD free per key, ~325ms, 0 output tokens) on its own independent key lane.
+        Returns {'choice', 'confidence', 'probabilities', 'key_num', 'model', 'latency_ms'} or None
+        so callers can seamlessly fall back to analyze_message_flash().
+        """
+        clean_input = str(text_input or "").strip()
+        clean_instr = str(instructions or "").strip()
+        if not clean_input or not clean_instr or not isinstance(criteria, dict) or len(criteria) < 2:
+            return None
+        if not Config.ALL_KEYS:
+            return None
+
+        clean_criteria = {str(k): str(v or "") for k, v in criteria.items()}
+
+        with self._decision_lock:
+            if self.decision_client is None and genai is not None:
+                self._configure_decision_lane(reset_cooldowns=False)
+
+        exhausted_keys = set()
+        invalid_keys = set()
+        max_attempts = max(3, len(Config.ALL_KEYS) + 1)
+
+        found_slot, _ = self._select_next_decision_key(
+            excluded_keys=exhausted_keys,
+            invalid_keys=invalid_keys,
+            include_current=True,
+        )
+        if not found_slot:
+            print(f"   ⚠️ [{task_label}] All Decision 1 keys currently on quota cooldown.")
+            return None
+
+        for _ in range(max_attempts):
+            with self._decision_lock:
+                client = self.decision_client
+                key_idx = self.decision_key_index % len(Config.ALL_KEYS)
+                api_key = self._decision_active_key_value or Config.ALL_KEYS[key_idx]
+                model_name = self.decision_model_name
+
+            if key_idx in invalid_keys or key_idx in exhausted_keys:
+                return None
+            if self._decision_key_cooldown_remaining(key_idx) >= 300.0:
+                return None
+
+            t0 = time.time()
+            try:
+                raw_result = None
+                decisions_api = getattr(client, "decisions", None) if client is not None else None
+                if decisions_api is not None and hasattr(decisions_api, "create"):
+                    try:
+                        raw_result = decisions_api.create(
+                            model=model_name,
+                            input=clean_input,
+                            questions={
+                                "decision": {
+                                    "type": "choice",
+                                    "instructions": clean_instr,
+                                    "criteria": clean_criteria,
+                                }
+                            },
+                        )
+                    except (AttributeError, TypeError):
+                        raw_result = self._call_decision_rest(api_key, clean_input, clean_instr, clean_criteria)
+                else:
+                    raw_result = self._call_decision_rest(api_key, clean_input, clean_instr, clean_criteria)
+
+                parsed = self._parse_decision_choice_answer(
+                    raw_result,
+                    question_id="decision",
+                    valid_choices=list(clean_criteria.keys()),
+                )
+                if parsed:
+                    parsed["key_num"] = key_idx + 1
+                    parsed["model"] = model_name
+                    parsed["latency_ms"] = int((time.time() - t0) * 1000)
+                    return parsed
+                return None
+            except Exception as e:
+                e_str = str(e).lower()
+                exhausted_keys.add(key_idx)
+
+                if ("api_key_invalid" in e_str or "api key not valid" in e_str or
+                        "access_token_type_unsupported" in e_str or "api_key_service_blocked" in e_str or
+                        "401" in e_str or "unauthenticated" in e_str):
+                    invalid_keys.add(key_idx)
+                    if len(invalid_keys) >= max(1, len(Config.ALL_KEYS)):
+                        return None
+                    found_next, _ = self._select_next_decision_key(
+                        excluded_keys=exhausted_keys,
+                        invalid_keys=invalid_keys,
+                        include_current=False,
+                    )
+                    if not found_next:
+                        return None
+                    continue
+
+                if ("429" in e_str or "resource_exhausted" in e_str or "quota" in e_str or
+                        "rate limit" in e_str or "exhausted" in e_str or
+                        "403" in e_str or "permission_denied" in e_str or
+                        "503" in e_str or "unavailable" in e_str or "overloaded" in e_str or
+                        "404" in e_str or "not found" in e_str or "deprecated" in e_str or
+                        "no longer available" in e_str):
+                    self._mark_decision_cooldown(key_idx, e_str)
+                    found_next, rotated_key = self._select_next_decision_key(
+                        excluded_keys=exhausted_keys,
+                        invalid_keys=invalid_keys,
+                        include_current=False,
+                    )
+                    if not found_next:
+                        return None
+                    time.sleep(0.15 if rotated_key else 0.08)
+                    continue
+
+                print(f"   ⚠️ [{task_label}] Decision 1 error on Key #{key_idx + 1}: {str(e)[:120]}")
+                return None
+
+        return None
+
     def upload_file(self, file_path):
         """Uploads a file (PDF, Audio, etc.) to Gemini using the File API."""
         try:
@@ -1569,10 +1926,15 @@ class AIBrain:
         if Config.ALL_KEYS and genai is not None and types is not None:
             keys_snapshot = list(Config.ALL_KEYS)
             start_key_idx = self.backup_key_index % len(keys_snapshot)
+            now_ts = time.time()
+            skipped_cached_keys = 0
 
             for key_offset in range(len(keys_snapshot)):
                 k_idx = (start_key_idx + key_offset) % len(keys_snapshot)
                 api_key = keys_snapshot[k_idx]
+                if float(self._image_gen_blocked_until.get(api_key, 0.0)) > now_ts:
+                    skipped_cached_keys += 1
+                    continue
                 try:
                     img_client = genai.Client(api_key=api_key)
                 except Exception as e:
@@ -1616,7 +1978,7 @@ class AIBrain:
                         last_err = e_str[:220]
                         low = e_str.lower()
                         print(f"   ⚠️ Image model {img_model} failed on Key #{k_idx + 1}: {last_err}")
-                        # Fast-skip rest of image models on this key if key is invalid or free-tier (billing required)
+                        # Fast-skip rest of image models on this key & cache 1h if key is invalid or free-tier (billing required)
                         if any(
                             tok in low
                             for tok in (
@@ -1624,8 +1986,13 @@ class AIBrain:
                                 "billing", "limit: 0", "free_tier",
                             )
                         ):
+                            self._image_gen_blocked_until[api_key] = time.time() + 3600.0
+                            print(f"   ⏭️ [Image Gen] Cached Key #{k_idx + 1} as free-tier/blocked for 1h (jumping to free fallback).")
                             break
                         continue
+
+            if skipped_cached_keys == len(keys_snapshot):
+                print("   ⏭️ [Image Gen] All Gemini keys cached as free-tier (limit:0) — skipping straight to free image fallback.")
 
         # --- TIER 2: OPTIONAL HUGGING FACE FLUX ---
         hf_path, hf_err = self._generate_image_hf(clean_prompt, out_dir)

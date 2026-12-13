@@ -289,6 +289,61 @@ def _decide_group_media_curiosity(
     caption_note = f' with caption: "{caption[:160]}"' if caption else " (no caption)"
     quote_note = f' replying to "{str(quote_text)[:120]}"' if quote_text else ""
 
+    # Priority #1: Dedicated Gemini Decision 1 lane (~325ms, 200 RPM / 10k RPD free/key, calibrated probs)
+    dec_res = None
+    try:
+        if hasattr(brain, "decide_choice"):
+            media_input = (
+                f"Group: {group_name}\n"
+                f"Sender: {sender}\n"
+                f"Attachment: {media_label}{caption_note}{quote_note}\n"
+                f"Recent group history:\n{recent_history.strip() or '(no recent history)'}"
+            )
+            dec_res = brain.decide_choice(
+                text_input=media_input,
+                instructions=(
+                    f"Decide whether {Config.MY_NAME} (a student chatting casually in this WhatsApp group) "
+                    f"should download and {action_verb} this {media_label} right now."
+                ),
+                criteria={
+                    "MUST": "Udo ('Me') was actively part of this thread, waiting for this update/explanation, or directly expected to respond.",
+                    "CURIOUS": "Lively friend banter, funny meme/screenshot, gaming squad pic, or interesting campus/IT gist worth checking out.",
+                    "SKIP": "Spam, promo flyer, forwarded broadcast, unrelated side chatter between others, or low-value noise to ignore.",
+                },
+                task_label="Group Media Decision",
+            )
+    except Exception:
+        dec_res = None
+
+    if dec_res:
+        d_choice = str(dec_res.get("choice") or "").upper()
+        d_conf = float(dec_res.get("confidence") or 0.0)
+        d_probs = dec_res.get("probabilities") or {}
+        p_skip = float(d_probs.get("SKIP", 0.0))
+        d_key = int(dec_res.get("key_num") or 1)
+        d_ms = int(dec_res.get("latency_ms") or 0)
+        print(
+            f"   ⚡ [Decision 1 | Key #{d_key} | {d_ms}ms | conf={d_conf:.2f}] "
+            f"Media '{group_name}' -> {d_choice} (p_skip={p_skip:.2f})"
+        )
+        if d_choice == "MUST" and d_conf >= 0.65 and p_skip < 0.30:
+            return True, "MUST", f"decision1_must_{d_conf:.2f}"
+        if d_choice == "SKIP" or p_skip >= 0.45:
+            return False, "SKIP", f"decision1_skip_{p_skip:.2f}"
+
+        base_by_level = {"chill": 0.25, "balanced": 0.45, "active": 0.65}
+        chance = base_by_level.get(str(level or "balanced").lower(), 0.45)
+        if caption and (_GAMING_CHALLENGE_RE.search(caption) or _ACADEMIC_TOPIC_RE.search(caption) or "?" in caption):
+            chance += 0.15
+        sender_clean = clean_name(sender)
+        if any(clean_name(vip) in sender_clean for vip in getattr(Config, "VIP_PEOPLE", [])):
+            chance += 0.10
+        chance = min(0.80, max(0.15, chance))
+        if random.random() < chance:
+            return True, "CURIOUS", f"decision1_curious_yes_{chance:.2f}"
+        return False, "CURIOUS", f"decision1_curious_pass_{chance:.2f}"
+
+    # Priority #2: Fallback to Flash-Lite Message Analysis lane if Decision 1 is temporarily unavailable
     prompt = (
         f"You are {Config.MY_NAME} (aka {', '.join(Config.MY_NICKNAMES)}), a student chatting casually in the WhatsApp group \"{group_name}\".\n"
         f"{sender} just sent a {media_label}{caption_note}{quote_note}.\n\n"
@@ -430,17 +485,25 @@ def _is_recent_unseen_media_reaction(recent_history: str, message: str) -> bool:
 
 def get_ai_intent(brain, group_name, message, sender, quote_text=None):
     """
-    Uses the SEPARATE Gemini Flash-Lite Message Analysis lane (brain.analyze_message_flash)
-    with its own Flash-Lite model + API key rotation to accurately distinguish RELEVANT
-    group messages from IRRELEVANT noise/side-chats/video reactions/spam.
-    Falls back to analyze_group_intent_local() only if the Flash lane is unavailable.
+    Priority #1: Dedicated Gemini Decision 1 lane (brain.decide_choice — 200 RPM / 10k RPD free/key,
+    ~325ms, calibrated probabilities + confidence gating to crush false-positive group replies).
+    Priority #2: Separate Gemini Flash-Lite Message Analysis lane (brain.analyze_message_flash).
+    Priority #3: Lightweight local fallback (analyze_group_intent_local).
     """
     txt = str(message or "").strip()
     if len(txt) < 2 or _is_obvious_group_noise(txt):
+        try:
+            brain._last_intent_source = "⏭️ [Noise Pre-Filter]"
+        except Exception:
+            pass
         return "IRRELEVANT"
 
     low = txt.lower()
     if _BROADCAST_GROUP_RE.search(low):
+        try:
+            brain._last_intent_source = "⏭️ [Broadcast Pre-Filter]"
+        except Exception:
+            pass
         return "IRRELEVANT"
 
     recent_history = ""
@@ -450,8 +513,66 @@ def get_ai_intent(brain, group_name, message, sender, quote_text=None):
         recent_history = ""
 
     if _is_recent_unseen_media_reaction(recent_history, txt):
+        try:
+            brain._last_intent_source = "⏭️ [Unseen Media Reaction Skip]"
+        except Exception:
+            pass
         return "IRRELEVANT"
 
+    # Priority #1: Gemini Decision 1 calibrated choice classifier
+    try:
+        if hasattr(brain, "decide_choice"):
+            intent_input = (
+                f"Group: {group_name}\n"
+                f"Sender: {sender}\n"
+                f"Message: \"{txt[:350]}\""
+                + (f"\nQuoted message: \"{str(quote_text)[:160]}\"" if quote_text else "")
+                + (f"\nRecent group history:\n{recent_history.strip()}" if recent_history.strip() else "")
+            )
+            dec_res = brain.decide_choice(
+                text_input=intent_input,
+                instructions=(
+                    f"Classify whether {Config.MY_NAME} (aka {', '.join(Config.MY_NICKNAMES)}) has a clear reason "
+                    f"to join this WhatsApp group message. Normal humans stay silent on ~80-85% of messages, "
+                    f"so pick IRRELEVANT unless there is a strong reason to speak."
+                ),
+                criteria={
+                    "IRRELEVANT": "2-person side chats, reactions to unseen videos/view-once media, passing remarks, agreements, greetings/blessings, promos, admin notices, or anything Udo should quietly skip.",
+                    "ACADEMIC": "Genuine school, exam, assignment, timetable, coding, IT, or SIWES question or useful discussion.",
+                    "CHALLENGE": "Gaming talk (eFootball, FIFA, CODM), 1v1 challenge, squad lineup, or match room code.",
+                    "REQUEST": "Someone asking the whole group for help, info, notes, materials, or a favor.",
+                    "QUESTION": "An open question addressed to the whole group that Udo can sensibly answer.",
+                    "ROAST_BOT": "Directly teasing, joking about, or calling out Udo specifically.",
+                    "BANTER": "Standout whole-group joke or hot football/campus debate where Udo genuinely has something sharp to add, not a 2-person side comment.",
+                },
+                task_label="Group Relevance Decision",
+            )
+            if dec_res:
+                d_choice = str(dec_res.get("choice") or "IRRELEVANT").upper()
+                d_conf = float(dec_res.get("confidence") or 0.0)
+                d_probs = dec_res.get("probabilities") or {}
+                p_irr = float(d_probs.get("IRRELEVANT", 0.0))
+                d_key = int(dec_res.get("key_num") or 1)
+                d_ms = int(dec_res.get("latency_ms") or 0)
+
+                if d_choice == "IRRELEVANT":
+                    final_intent = "IRRELEVANT"
+                    tag = f"⚡ [Decision 1 | Key #{d_key} | {d_ms}ms | conf={d_conf:.2f}]"
+                elif d_conf < 0.60 or p_irr >= 0.38:
+                    final_intent = "IRRELEVANT"
+                    tag = f"⚡ [Decision 1 | Key #{d_key} | {d_ms}ms | gated {d_choice} conf={d_conf:.2f} p_irr={p_irr:.2f}]"
+                else:
+                    final_intent = d_choice
+                    tag = f"⚡ [Decision 1 | Key #{d_key} | {d_ms}ms | conf={d_conf:.2f}]"
+                try:
+                    brain._last_intent_source = tag
+                except Exception:
+                    pass
+                return final_intent
+    except Exception:
+        pass
+
+    # Priority #2: Fallback to Flash-Lite Message Analysis lane
     extra_context = ""
     if recent_history.strip():
         extra_context += f"\n[Recent Group History:\n{recent_history.strip()}]\n"
@@ -482,6 +603,12 @@ def get_ai_intent(brain, group_name, message, sender, quote_text=None):
         if hasattr(brain, "analyze_message_flash"):
             raw = brain.analyze_message_flash(prompt, task_label="Group Relevance")
             if raw:
+                a_model = getattr(brain, "analysis_model_name", "flash")
+                a_key_num = int(getattr(brain, "analysis_key_index", 0)) + 1
+                try:
+                    brain._last_intent_source = f"🔎 [Flash Fallback | {a_model} Key #{a_key_num}]"
+                except Exception:
+                    pass
                 cleaned = str(raw).strip().upper().replace(".", "")
                 for label in ("IRRELEVANT", "ACADEMIC", "CHALLENGE", "REQUEST", "ROAST_BOT", "QUESTION", "BANTER"):
                     if label in cleaned:
@@ -493,6 +620,10 @@ def get_ai_intent(brain, group_name, message, sender, quote_text=None):
     except Exception:
         pass
 
+    try:
+        brain._last_intent_source = "🧠 [Local Intent Fallback]"
+    except Exception:
+        pass
     return analyze_group_intent_local(group_name, message, sender, quote_text=quote_text)
 
 
@@ -552,8 +683,45 @@ def _should_reply_to_quote_of_me(brain, group_name, sender, message, quote_text=
     if has_question:
         return True, "direct_question_to_me"
 
-    # Statement/comment quoting Udo without '?': ask Flash-Lite lane whether a human would reply or leave it
     q_preview = str(quote_text or "").strip()[:160]
+
+    # Priority #1: Gemini Decision 1 calibrated quote-reply closer check
+    try:
+        if hasattr(brain, "decide_choice"):
+            quote_input = (
+                f"Group: {group_name}\n"
+                f"Sender: {sender}\n"
+                + (f"Udo's quoted message: \"{q_preview}\"\n" if q_preview else "")
+                + f"{sender}'s reply: \"{txt[:260]}\""
+            )
+            dec_res = brain.decide_choice(
+                text_input=quote_input,
+                instructions=(
+                    f"Someone quote-replied to {Config.MY_NAME}'s previous group message without a question mark. "
+                    f"Decide if a chill human would reply again or let the thread end naturally."
+                ),
+                criteria={
+                    "NEEDS_REPLY": "They are directly asking Udo for something, requesting info, or teasing/challenging Udo in a way that clearly expects a comeback.",
+                    "CLOSER": "Agreement, passing reaction, closing remark, wrap-up plan, or side comment where replying again would feel robotic or force the last word.",
+                },
+                task_label="Quote-Reply Decision",
+            )
+            if dec_res:
+                d_choice = str(dec_res.get("choice") or "CLOSER").upper()
+                d_conf = float(dec_res.get("confidence") or 0.0)
+                d_key = int(dec_res.get("key_num") or 1)
+                d_ms = int(dec_res.get("latency_ms") or 0)
+                print(
+                    f"   ⚡ [Decision 1 | Key #{d_key} | {d_ms}ms | conf={d_conf:.2f}] "
+                    f"Quote-Reply '{group_name}' -> {d_choice}"
+                )
+                if d_choice == "NEEDS_REPLY" and d_conf >= 0.62:
+                    return True, f"decision1_needs_reply_{d_conf:.2f}"
+                return False, f"decision1_closer_skip_{d_conf:.2f}"
+    except Exception:
+        pass
+
+    # Priority #2: Fallback to Flash-Lite lane if Decision 1 is unavailable
     prompt = (
         f"You are judging whether {Config.MY_NAME} needs to reply again in the WhatsApp group \"{group_name}\".\n"
         f"{sender} quote-replied to Udo's previous message"
@@ -1054,11 +1222,14 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
             print(f"   ⏭️ [Group Pacer] '{group_name}' skipped -> {budget_reason} (0 API calls)")
             return None
 
-        # 3. Dedicated Gemini Flash Message Analysis lane (separate Flash model + API key rotation!)
+        # 3. Dedicated Gemini Decision 1 triage lane (fallback: Flash-Lite Message Analysis)
         intent = get_ai_intent(brain, group_name, message, sender, quote_text=quote_text)
-        a_model = getattr(brain, "analysis_model_name", "flash")
-        a_key_num = int(getattr(brain, "analysis_key_index", 0)) + 1
-        print(f"   🔎 [Flash Analysis | {a_model} Key #{a_key_num}] '{group_name}' -> {intent}")
+        source_tag = getattr(brain, "_last_intent_source", None)
+        if not source_tag:
+            a_model = getattr(brain, "analysis_model_name", "flash")
+            a_key_num = int(getattr(brain, "analysis_key_index", 0)) + 1
+            source_tag = f"🔎 [Flash Analysis | {a_model} Key #{a_key_num}]"
+        print(f"   {source_tag} '{group_name}' -> {intent}")
         if intent in ("IRRELEVANT", "NOISE", "SIDE_CHAT"):
             return None
 
