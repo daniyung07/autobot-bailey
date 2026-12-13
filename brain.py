@@ -44,6 +44,12 @@ class AIBrain:
             "gemini-3.1-flash-lite",
             "gemini-2.5-flash-lite",
         ]
+        # Dedicated Speech-to-Text ASR lane (Gemini Transcribe 1 -> Gemini 3.5 Transcribe)
+        # Separate free-tier quota pool (300 RPD / 30 RPM per key), ~1-2s latency, Nigerian custom vocabulary.
+        self.transcribe_models = [
+            "gemini-transcribe-1",
+            "gemini-3.5-transcribe",
+        ]
         self.image_models = [
             "gemini-nano-banana-2.1",
             "gemini-3.1-flash-image",
@@ -73,6 +79,16 @@ class AIBrain:
         self._analysis_active_key_value = None
         self._analysis_pair_cooldown_until = {}   # (key_idx, analysis_model_idx) -> epoch seconds
         self._analysis_model_overload_until = {}  # analysis_model_idx -> epoch seconds
+
+        # Separate independent state for the "Voice Transcribe" ASR lane (Gemini Transcribe 1)
+        self._transcribe_lock = threading.RLock()
+        self.transcribe_key_index = 0
+        self.transcribe_model_idx = 0
+        self.transcribe_model_name = self.transcribe_models[0]
+        self.transcribe_client = None
+        self._transcribe_active_key_value = None
+        self._transcribe_pair_cooldown_until = {}   # (key_idx, transcribe_model_idx) -> epoch seconds
+        self._transcribe_model_overload_until = {}  # transcribe_model_idx -> epoch seconds
 
         self._emoji_reply_gap = {}       # chat_name -> consecutive emoji-free replies
         self.image_analysis_cache = {}
@@ -700,6 +716,51 @@ class AIBrain:
                 self._analysis_active_key_value = None
                 print(f"   ⚠️ [Message Analysis] Lane init failed: {e}")
 
+    def _make_v1beta_client(self, api_key: str):
+        """Creates a Gemini v1beta client for Gemini Transcribe 1 (gracefully falling back if http_options differs)."""
+        if genai is None:
+            return None
+        try:
+            return genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
+        except Exception:
+            return genai.Client(api_key=api_key)
+
+    def _configure_transcribe_lane(self, reset_cooldowns: bool = False):
+        """Initializes the dedicated Gemini Transcribe 1 ASR lane with independent key/model rotation."""
+        with self._transcribe_lock:
+            if reset_cooldowns:
+                self._transcribe_pair_cooldown_until.clear()
+                self._transcribe_model_overload_until.clear()
+            if not Config.ALL_KEYS or genai is None:
+                self.transcribe_client = None
+                self._transcribe_active_key_value = None
+                self.transcribe_key_index = 0
+                return
+            # Spread across the key pool (middle key, while Main=Key #1 and Analysis=last key)
+            target_idx = (len(Config.ALL_KEYS) // 2) % len(Config.ALL_KEYS)
+            if (
+                self._transcribe_active_key_value in Config.ALL_KEYS
+                and self.transcribe_client is not None
+                and not reset_cooldowns
+            ):
+                self.transcribe_key_index = Config.ALL_KEYS.index(self._transcribe_active_key_value)
+                return
+            api_key = Config.ALL_KEYS[target_idx]
+            try:
+                self.transcribe_client = self._make_v1beta_client(api_key)
+                self.transcribe_key_index = target_idx
+                self._transcribe_active_key_value = api_key
+                self.transcribe_model_idx = 0
+                self.transcribe_model_name = self.transcribe_models[0]
+                print(
+                    f"   🎙️ [Voice Transcribe] Dedicated ASR lane ready "
+                    f"({self.transcribe_model_name} on Key #{self.transcribe_key_index + 1} of {len(Config.ALL_KEYS)})"
+                )
+            except Exception as e:
+                self.transcribe_client = None
+                self._transcribe_active_key_value = None
+                print(f"   ⚠️ [Voice Transcribe] Lane init failed: {e}")
+
     def configure_initial_key(self):
         """Initializes the genai.Client with the first key in the combined pool."""
         with self._key_lock:
@@ -709,12 +770,14 @@ class AIBrain:
                 self.backup_key_index = 0
                 print("❌ ERROR: No API Keys found!")
                 self._configure_analysis_lane(reset_cooldowns=True)
+                self._configure_transcribe_lane(reset_cooldowns=True)
                 return
             if genai is None:
                 self.client = None
                 self._active_key_value = None
                 self.last_error = "google-genai package not installed"
                 self._configure_analysis_lane(reset_cooldowns=True)
+                self._configure_transcribe_lane(reset_cooldowns=True)
                 return
             if self.backup_key_index >= len(Config.ALL_KEYS):
                 self.backup_key_index = 0
@@ -730,6 +793,7 @@ class AIBrain:
                 self.last_error = str(e)[:200]
                 print(f"   ❌ Client Init Failed: {e}")
         self._configure_analysis_lane(reset_cooldowns=True)
+        self._configure_transcribe_lane(reset_cooldowns=True)
 
     def reload_keys(self, preferred_index=None, db=None):
         """Hot-reloads Gemini API keys from Config/DB without restarting WhatsApp."""
@@ -743,6 +807,7 @@ class AIBrain:
                 self.last_error = ""
                 print("   ⚠️ [API Keys] All Gemini API keys cleared. AI replies paused until a key is added.")
                 self._configure_analysis_lane(reset_cooldowns=True)
+                self._configure_transcribe_lane(reset_cooldowns=True)
                 return self.get_key_status()
 
             if genai is None:
@@ -750,6 +815,7 @@ class AIBrain:
                 self._active_key_value = None
                 self.last_error = "google-genai package not installed"
                 self._configure_analysis_lane(reset_cooldowns=True)
+                self._configure_transcribe_lane(reset_cooldowns=True)
                 return self.get_key_status()
 
             if preferred_index is not None and 0 <= int(preferred_index) < len(Config.ALL_KEYS):
@@ -761,6 +827,7 @@ class AIBrain:
             ):
                 self.backup_key_index = Config.ALL_KEYS.index(self._active_key_value)
                 self._configure_analysis_lane(reset_cooldowns=False)
+                self._configure_transcribe_lane(reset_cooldowns=False)
                 return self.get_key_status()
             else:
                 target_idx = min(max(0, self.backup_key_index), len(Config.ALL_KEYS) - 1)
@@ -784,6 +851,7 @@ class AIBrain:
                 self.last_error = str(e)[:200]
                 print(f"   ❌ [API Keys] Client re-init failed: {e}")
         self._configure_analysis_lane(reset_cooldowns=True)
+        self._configure_transcribe_lane(reset_cooldowns=True)
         return self.get_key_status()
 
     def get_key_status(self):
@@ -793,6 +861,9 @@ class AIBrain:
             with self._analysis_lock:
                 a_idx = self.analysis_key_index if (count > 0 and self.analysis_client is not None and 0 <= self.analysis_key_index < count) else -1
                 a_model = self.analysis_model_name
+            with self._transcribe_lock:
+                t_idx = self.transcribe_key_index if (count > 0 and self.transcribe_client is not None and 0 <= self.transcribe_key_index < count) else -1
+                t_model = self.transcribe_model_name
             return {
                 "configured": count > 0,
                 "count": count,
@@ -802,6 +873,9 @@ class AIBrain:
                 "analysis_index": a_idx,
                 "analysis_model": a_model,
                 "analysis_models": list(self.analysis_models),
+                "transcribe_index": t_idx,
+                "transcribe_model": t_model,
+                "transcribe_models": list(self.transcribe_models),
                 "client_ready": self.client is not None,
                 "last_error": self.last_error,
             }
@@ -1911,15 +1985,469 @@ class AIBrain:
         result["tone"] = tone
         return result
 
-    def transcribe_and_audit_audio(self, audio_path: str, recent_history: str = ""):
+    # =========================================================================
+    # DEDICATED VOICE TRANSCRIPTION LANE (Gemini Transcribe 1 -> 3.5 Transcribe)
+    # =========================================================================
+    def _switch_transcribe_slot_locked(self, target_key_idx: int, target_model_idx: int) -> bool:
+        """Switches the dedicated Voice Transcribe client/model while holding _transcribe_lock."""
+        rotated_key = False
+        if Config.ALL_KEYS:
+            target_key_idx = int(target_key_idx) % len(Config.ALL_KEYS)
+            if target_key_idx != self.transcribe_key_index or self.transcribe_client is None:
+                self.transcribe_key_index = target_key_idx
+                new_key = Config.ALL_KEYS[self.transcribe_key_index]
+                if genai is not None:
+                    try:
+                        self.transcribe_client = self._make_v1beta_client(new_key)
+                        self._transcribe_active_key_value = new_key
+                        rotated_key = True
+                    except Exception as e:
+                        print(f"   ⚠️ [Voice Transcribe] Key rotation failed: {e}")
+        target_model_idx = int(target_model_idx) % len(self.transcribe_models)
+        self.transcribe_model_idx = target_model_idx
+        self.transcribe_model_name = self.transcribe_models[self.transcribe_model_idx]
+        return rotated_key
+
+    def _transcribe_slot_cooldown_remaining(self, key_idx: int, model_idx: int, now: float = None) -> float:
+        t = time.time() if now is None else now
+        pair_cd = max(0.0, float(self._transcribe_pair_cooldown_until.get((key_idx, model_idx), 0.0)) - t)
+        model_cd = max(0.0, float(self._transcribe_model_overload_until.get(model_idx, 0.0)) - t)
+        return max(pair_cd, model_cd)
+
+    def _mark_transcribe_quota_or_overload(self, key_idx: int, model_idx: int, err_msg: str = ""):
+        now = time.time()
+        low = str(err_msg or "").lower()
+        retry_sec = 0
+        m_retry = re.search(r"retrydelay['\"]?\s*[:=]\s*['\"]?(\d+)s", low)
+        if m_retry:
+            try:
+                retry_sec = int(m_retry.group(1))
+            except Exception:
+                retry_sec = 0
+        with self._transcribe_lock:
+            if "429" in low or "resource_exhausted" in low or "quota" in low or "rate limit" in low:
+                if "perday" in low or "per_day" in low or "daily" in low or retry_sec > 300:
+                    cd = min(max(retry_sec or 1800, 1800), 21600)
+                else:
+                    cd = max(retry_sec or 45, 30)
+                self._transcribe_pair_cooldown_until[(key_idx, model_idx)] = now + cd
+            elif "503" in low or "unavailable" in low or "overloaded" in low:
+                self._transcribe_model_overload_until[model_idx] = now + 60.0
+                self._transcribe_pair_cooldown_until[(key_idx, model_idx)] = now + 60.0
+            elif "403" in low or "permission_denied" in low or "404" in low or "not found" in low or "deprecated" in low:
+                self._transcribe_pair_cooldown_until[(key_idx, model_idx)] = now + 3600.0
+
+    def _select_next_transcribe_slot(self, excluded_pairs=None, invalid_keys=None, include_current=False):
+        """Selects the next healthy (key_idx, transcribe_model_idx) preferring gemini-transcribe-1 first."""
+        excl = excluded_pairs or set()
+        bad_keys = invalid_keys or set()
+        now = time.time()
+        with self._transcribe_lock:
+            n_keys = max(1, len(Config.ALL_KEYS))
+            n_models = len(self.transcribe_models)
+            cur_k = self.transcribe_key_index % n_keys
+            cur_m = self.transcribe_model_idx % n_models
+
+            # Always prefer primary gemini-transcribe-1 (idx 0) on current key when healthy
+            if (
+                include_current
+                and cur_m > 0
+                and cur_k not in bad_keys
+                and (cur_k, 0) not in excl
+                and self._transcribe_slot_cooldown_remaining(cur_k, 0, now=now) <= 0.0
+            ):
+                return True, self._switch_transcribe_slot_locked(cur_k, 0)
+
+            ordered = []
+            if include_current:
+                ordered.append((cur_k, cur_m))
+            for m in range(cur_m + 1, n_models):
+                ordered.append((cur_k, m))
+            for k_off in range(1, n_keys):
+                k = (cur_k + k_off) % n_keys
+                for m in range(0, n_models):
+                    ordered.append((k, m))
+            for m in range(0, cur_m):
+                ordered.append((cur_k, m))
+
+            for k, m in ordered:
+                if k in bad_keys or (k, m) in excl:
+                    continue
+                if self._transcribe_slot_cooldown_remaining(k, m, now=now) <= 0.0:
+                    if k == cur_k and m == cur_m:
+                        return True, False
+                    return True, self._switch_transcribe_slot_locked(k, m)
+
+            best_cand = None
+            best_rem = float("inf")
+            for k, m in ordered:
+                if k in bad_keys or (k, m) in excl:
+                    continue
+                pair_rem = max(0.0, float(self._transcribe_pair_cooldown_until.get((k, m), 0.0)) - now)
+                if pair_rem >= 300.0:
+                    continue
+                rem = self._transcribe_slot_cooldown_remaining(k, m, now=now)
+                if rem < best_rem:
+                    best_rem = rem
+                    best_cand = (k, m)
+            if best_cand is not None:
+                k, m = best_cand
+                if k == cur_k and m == cur_m:
+                    return True, False
+                return True, self._switch_transcribe_slot_locked(k, m)
+            return False, False
+
+    @staticmethod
+    def _build_transcribe_vocabulary(recent_history: str = "", chat_name: str = "", sender: str = "") -> list:
         """
-        Dedicated Pass-1 Nigerian English / Pidgin audio listener (temperature=0.0, no persona pressure).
-        Focuses on clean, accurate full-context transcription + main gist extraction, only marking
-        PARTIAL/UNCLEAR when the speaker's actual main point genuinely cannot be understood.
+        Builds a focused <=98-term custom_vocabulary list for Gemini Transcribe 1
+        (Nigerian Pidgin/Igbo slang, UNN/Enugu locations, Daniel's contacts & active chat terms).
+        Google recommends <=100 terms for peak accuracy (adds 0 extra input tokens).
+        """
+        base_terms = [
+            # Nigerian Pidgin & everyday slang
+            "una", "wey", "dey", "abeg", "abegi", "omo", "sha", "abi", "shey",
+            "no be", "how far", "aw far", "e dey", "make e", "make dem", "wahala",
+            "sabi", "wetin", "padi", "oga", "kain", "baba", "gbam", "chop", "zuzu",
+            "aza", "japa", "na wa", "e don tey", "i don loss", "i don try",
+            "no wahala", "na so", "comot", "waka", "gist", "ginger", "chineke",
+            "abeg oh", "omo see", "dey play",
+            # UNN / Nsukka / Enugu / Daniel's world
+            "UNN", "Nsukka", "Orba", "Hilltop", "Odim", "Behind Flat", "Eha-Alumona",
+            "Enugu", "Mechatronics", "Udo", "Udochukwu", "Daniel", "Dani Yung",
+            "Bebe", "Chizaram", "Dimichuks", "Young Dave", "Philip", "Nexus",
+            "lodge", "OPay", "PalmPay", "Moniepoint", "Kuda", "NELFUND", "MTN", "Airtel",
+            # Gaming / Tech / Content creation
+            "eFootball", "Konami", "Coinami", "Van der Sar", "Mbappe", "Dembele",
+            "niche", "thumbnail", "visual", "WhatsApp", "YouTube", "PDF", "Gemini",
+        ]
+        seen = set()
+        vocab = []
+        for term in base_terms:
+            clean = str(term or "").strip()
+            if clean and clean.lower() not in seen:
+                seen.add(clean.lower())
+                vocab.append(clean)
+
+        # Dynamically include active chat/sender names and prominent capitalized proper nouns from recent history
+        dynamic_sources = [str(sender or ""), str(chat_name or "")]
+        for raw_src in dynamic_sources:
+            cleaned_src = re.sub(r"[^\w\s'-]", " ", raw_src).strip()
+            if 2 <= len(cleaned_src) <= 32 and cleaned_src.lower() not in seen:
+                seen.add(cleaned_src.lower())
+                vocab.append(cleaned_src)
+
+        if recent_history:
+            for tok in re.findall(r"\b[A-Z][a-zA-Z0-9'-]{2,22}\b", str(recent_history)[-900:]):
+                if len(vocab) >= 98:
+                    break
+                if tok.lower() in seen or tok.lower() in (
+                    "you", "system", "voice", "note", "transcript", "image", "attached",
+                    "replying", "monday", "tuesday", "wednesday", "thursday", "friday",
+                    "saturday", "sunday", "today", "tomorrow", "good", "morning", "evening",
+                ):
+                    continue
+                seen.add(tok.lower())
+                vocab.append(tok)
+
+        return vocab[:98]
+
+    @staticmethod
+    def _transcribe_rest_v1beta(api_key: str, model_name: str, audio_bytes: bytes, audio_mime: str, vocab: list = None, use_config: bool = True):
+        """
+        Direct Gemini v1beta REST fallback for gemini-transcribe-1 / gemini-3.5-transcribe
+        in case the installed google-genai SDK lacks types.AudioTranscriptionConfig.
+        Returns (ok: bool, text_or_err: str, status_code: int).
+        """
+        import base64
+        import requests
+
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+        payload = {
+            "contents": [
+                {
+                    "parts": [
+                        {
+                            "inlineData": {
+                                "mimeType": audio_mime,
+                                "data": base64.b64encode(audio_bytes).decode("ascii"),
+                            }
+                        }
+                    ]
+                }
+            ]
+        }
+        if use_config:
+            atc = {"languageCodes": []}
+            if vocab:
+                atc["customVocabulary"] = list(vocab)
+            payload["generationConfig"] = {"audioTranscriptionConfig": atc}
+
+        resp = requests.post(
+            url,
+            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+            json=payload,
+            timeout=45,
+        )
+        if resp.status_code != 200:
+            return False, f"{resp.status_code} {resp.text[:260]}", resp.status_code
+
+        data = resp.json() or {}
+        pieces = []
+        for cand in data.get("candidates") or []:
+            content = cand.get("content") or {}
+            for part in content.get("parts") or []:
+                t = part.get("text")
+                if t:
+                    pieces.append(str(t))
+        return True, " ".join(pieces).strip(), 200
+
+    def transcribe_audio_dedicated(self, audio_path: str, recent_history: str = "", chat_name: str = "", sender: str = ""):
+        """
+        Transcribes a WhatsApp voice note using Google's dedicated Gemini Transcribe 1 ASR lane
+        (gemini-transcribe-1 -> gemini-3.5-transcribe across all configured API keys, separate free-tier quota).
+        Uses VERBATIM mode + automatic multilingual code-switching + Nigerian/UNN custom_vocabulary.
+        Returns a structured audit dict on success, or None if all ASR slots are unavailable.
+        """
+        if not audio_path or not os.path.exists(audio_path) or os.path.getsize(audio_path) <= 0:
+            return None
+        if not Config.ALL_KEYS:
+            return None
+
+        with self._transcribe_lock:
+            if not self.transcribe_client and Config.ALL_KEYS and genai is not None:
+                self._configure_transcribe_lane(reset_cooldowns=False)
+
+        try:
+            with open(audio_path, "rb") as f:
+                raw_bytes = f.read()
+            if not raw_bytes:
+                return None
+        except Exception as e:
+            print(f"   ⚠️ [Voice Transcribe] Could not read audio file: {e}")
+            return None
+
+        audio_mime = self._guess_audio_mime(audio_path)
+        vocab = self._build_transcribe_vocabulary(recent_history=recent_history, chat_name=chat_name, sender=sender)
+        max_attempts = max(4, len(Config.ALL_KEYS) * len(self.transcribe_models) + 2)
+        exhausted_pairs = set()
+        invalid_keys = set()
+
+        found_slot, _ = self._select_next_transcribe_slot(
+            excluded_pairs=exhausted_pairs,
+            invalid_keys=invalid_keys,
+            include_current=True,
+        )
+        if not found_slot:
+            return None
+
+        t0 = time.time()
+        for _ in range(max_attempts):
+            with self._transcribe_lock:
+                client = self.transcribe_client
+                model_name = self.transcribe_model_name
+                key_idx = self.transcribe_key_index
+                model_idx = self.transcribe_model_idx
+                api_key = Config.ALL_KEYS[key_idx] if (0 <= key_idx < len(Config.ALL_KEYS)) else ""
+            if not api_key:
+                return None
+            if key_idx in invalid_keys or (key_idx, model_idx) in exhausted_pairs:
+                return None
+
+            pair_cd = max(0.0, float(self._transcribe_pair_cooldown_until.get((key_idx, model_idx), 0.0)) - time.time())
+            if pair_cd >= 300.0:
+                return None
+
+            # Try inline bytes with custom_vocabulary first; on 400 fallback cleanly to Files API / plain config
+            try:
+                transcript_text = None
+                sdk_has_atc = bool(
+                    client is not None
+                    and types is not None
+                    and hasattr(types, "AudioTranscriptionConfig")
+                    and hasattr(types, "Part")
+                    and hasattr(types.Part, "from_bytes")
+                )
+
+                if sdk_has_atc:
+                    try:
+                        inline_part = types.Part.from_bytes(data=raw_bytes, mime_type=audio_mime)
+                        cfg = types.GenerateContentConfig(
+                            audio_transcription_config=types.AudioTranscriptionConfig(
+                                language_codes=[],
+                                custom_vocabulary=vocab,
+                            )
+                        )
+                        response = client.models.generate_content(
+                            model=model_name,
+                            contents=[inline_part],
+                            config=cfg,
+                        )
+                        transcript_text = (getattr(response, "text", None) or "").strip()
+                    except (TypeError, AttributeError):
+                        # Older/mismatched SDK field signature -> use direct v1beta REST endpoint
+                        ok, rest_out, _ = self._transcribe_rest_v1beta(
+                            api_key, model_name, raw_bytes, audio_mime, vocab=vocab, use_config=True
+                        )
+                        if not ok:
+                            raise RuntimeError(rest_out)
+                        transcript_text = rest_out
+                else:
+                    ok, rest_out, _ = self._transcribe_rest_v1beta(
+                        api_key, model_name, raw_bytes, audio_mime, vocab=vocab, use_config=True
+                    )
+                    if not ok:
+                        raise RuntimeError(rest_out)
+                    transcript_text = rest_out
+
+            except Exception as e:
+                e_str = str(e).lower()
+
+                # If inline bytes or custom_vocabulary triggered a 400 on this file, try Files API upload or plain config once
+                if "400" in e_str or "invalid_argument" in e_str:
+                    recovered_text = None
+                    try:
+                        if client is not None:
+                            up_file = client.files.upload(file=audio_path)
+                            try:
+                                if types is not None and hasattr(types, "AudioTranscriptionConfig"):
+                                    cfg_up = types.GenerateContentConfig(
+                                        audio_transcription_config=types.AudioTranscriptionConfig(
+                                            language_codes=[],
+                                            custom_vocabulary=vocab,
+                                        )
+                                    )
+                                    resp_up = client.models.generate_content(
+                                        model=model_name, contents=[up_file], config=cfg_up
+                                    )
+                                else:
+                                    resp_up = client.models.generate_content(model=model_name, contents=[up_file])
+                                recovered_text = (getattr(resp_up, "text", None) or "").strip()
+                            except Exception:
+                                resp_plain = client.models.generate_content(model=model_name, contents=[up_file])
+                                recovered_text = (getattr(resp_plain, "text", None) or "").strip()
+                        else:
+                            ok_p, rest_p, _ = self._transcribe_rest_v1beta(
+                                api_key, model_name, raw_bytes, audio_mime, vocab=None, use_config=False
+                            )
+                            if ok_p:
+                                recovered_text = rest_p
+                    except Exception as retry_err:
+                        print(f"   ⚠️ [Voice Transcribe] {model_name} 400 recovery failed: {str(retry_err)[:120]}")
+                        recovered_text = None
+
+                    if recovered_text is not None:
+                        transcript_text = recovered_text
+                    else:
+                        exhausted_pairs.add((key_idx, model_idx))
+                        found_next, _ = self._select_next_transcribe_slot(
+                            excluded_pairs=exhausted_pairs,
+                            invalid_keys=invalid_keys,
+                            include_current=False,
+                        )
+                        if not found_next:
+                            return None
+                        continue
+                elif (
+                    "api_key_invalid" in e_str or "api key not valid" in e_str
+                    or "access_token_type_unsupported" in e_str or "api_key_service_blocked" in e_str
+                    or "401" in e_str or "unauthenticated" in e_str
+                ):
+                    invalid_keys.add(key_idx)
+                    if len(invalid_keys) >= max(1, len(Config.ALL_KEYS)):
+                        return None
+                    found_next, _ = self._select_next_transcribe_slot(
+                        excluded_pairs=exhausted_pairs,
+                        invalid_keys=invalid_keys,
+                        include_current=False,
+                    )
+                    if not found_next:
+                        return None
+                    continue
+                elif (
+                    "429" in e_str or "resource_exhausted" in e_str or "quota" in e_str
+                    or "rate limit" in e_str or "exhausted" in e_str
+                    or "403" in e_str or "permission_denied" in e_str
+                    or "503" in e_str or "unavailable" in e_str or "overloaded" in e_str
+                    or "404" in e_str or "not found" in e_str or "deprecated" in e_str
+                    or "no longer available" in e_str
+                ):
+                    exhausted_pairs.add((key_idx, model_idx))
+                    self._mark_transcribe_quota_or_overload(key_idx, model_idx, e_str)
+                    print(f"   ⚠️ [Voice Transcribe] {model_name} (Key #{key_idx + 1}) unavailable ({str(e)[:90]}). Rotating...")
+                    found_next, rotated_key = self._select_next_transcribe_slot(
+                        excluded_pairs=exhausted_pairs,
+                        invalid_keys=invalid_keys,
+                        include_current=False,
+                    )
+                    if not found_next:
+                        return None
+                    time.sleep(0.20 if rotated_key else 0.10)
+                    continue
+                else:
+                    print(f"   ⚠️ [Voice Transcribe] {model_name} error: {str(e)[:140]}")
+                    return None
+
+            # Successful ASR response! Clean and evaluate silence vs clear speech.
+            elapsed = time.time() - t0
+            clean_txt = re.sub(r"\s+", " ", str(transcript_text or "")).strip()
+            clear_words = re.findall(r"[a-zA-Z0-9']+", clean_txt)
+            if not clear_words:
+                print(f"   🎙️ [{model_name} | Key #{key_idx + 1}] ({elapsed:.1f}s) -> UNCLEAR (silent/no speech)")
+                return {
+                    "transcript": "",
+                    "gist": "",
+                    "clarity": "UNCLEAR",
+                    "uncertain_parts": "",
+                    "minor_uncertain": "",
+                    "missing_context": False,
+                    "context_gap": "",
+                    "tone": "casual",
+                    "engine": model_name,
+                }
+
+            print(
+                f"   🎙️ [{model_name} | Key #{key_idx + 1}] ({elapsed:.1f}s, {len(vocab)} vocab) "
+                f"transcript='{clean_txt[:160]}'"
+            )
+            return {
+                "transcript": clean_txt,
+                "gist": "",
+                "clarity": "CLEAR",
+                "uncertain_parts": "",
+                "minor_uncertain": "",
+                "missing_context": False,
+                "context_gap": "",
+                "tone": "casual",
+                "engine": model_name,
+            }
+
+        return None
+
+    def transcribe_and_audit_audio(self, audio_path: str, recent_history: str = "", chat_name: str = "", sender: str = ""):
+        """
+        Pass-1 Voice Note Transcriber:
+        1. Priority #1: Dedicated Gemini Transcribe 1 ASR lane (`gemini-transcribe-1` -> `gemini-3.5-transcribe`)
+           with Nigerian Pidgin / UNN / chat custom_vocabulary (~1-2s latency, separate free-tier quota, 0 main-model burn).
+        2. Seamless Fallback: Multimodal full-context listener on main Gemini lane if all ASR slots fail.
         """
         if not audio_path or not os.path.exists(audio_path) or os.path.getsize(audio_path) <= 0:
             return None
 
+        # --- PRIORITY #1: GEMINI TRANSCRIBE 1 (DEDICATED SPEECH-TO-TEXT ASR) ---
+        try:
+            asr_result = self.transcribe_audio_dedicated(
+                audio_path,
+                recent_history=recent_history,
+                chat_name=chat_name,
+                sender=sender,
+            )
+            if asr_result is not None:
+                return asr_result
+        except Exception as e:
+            print(f"   ⚠️ [Voice Transcribe] Dedicated ASR fallback triggered: {e}")
+
+        # --- FALLBACK: MULTIMODAL FULL-CONTEXT LISTENER ---
         history_snippet = str(recent_history or "").strip()[-1400:] or "(no recent chat context)"
         audit_prompt = (
             "You are an expert Nigerian speech-to-text transcriber for WhatsApp voice notes.\n"
@@ -1959,7 +2487,7 @@ class AIBrain:
                 return None
             audit = self._parse_audio_audit(raw)
             print(
-                f"   🎙️ [Audio Audit] clarity={audit['clarity']} | missing_context={audit['missing_context']} "
+                f"   🎙️ [Audio Audit Fallback] clarity={audit['clarity']} | missing_context={audit['missing_context']} "
                 f"| transcript='{audit['transcript'][:150]}'"
                 + (f" | gist='{audit['gist'][:110]}'" if audit.get("gist") else "")
                 + (f" | uncertain='{audit['uncertain_parts'][:70]}'" if audit["uncertain_parts"] else "")
@@ -2618,7 +3146,12 @@ class AIBrain:
             if cached_same_audit and not wants_relisten:
                 audio_audit = cached_same_audit
             else:
-                audio_audit = self.transcribe_and_audit_audio(audio_path, recent_history=full_history)
+                audio_audit = self.transcribe_and_audit_audio(
+                    audio_path,
+                    recent_history=full_history,
+                    chat_name=chat_name,
+                    sender=sender,
+                )
                 if audio_audit:
                     t_clean = audio_audit.get("transcript") or ""
                     self.set_last_audio(chat_name, audio_path=audio_path, transcript=t_clean, audit=audio_audit)

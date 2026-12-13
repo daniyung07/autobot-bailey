@@ -929,7 +929,12 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                 except Exception:
                     recent_hist = ""
                 audio_audit = (
-                    brain.transcribe_and_audit_audio(active_audio_path, recent_history=recent_hist)
+                    brain.transcribe_and_audit_audio(
+                        active_audio_path,
+                        recent_history=recent_hist,
+                        chat_name=group_name,
+                        sender=sender,
+                    )
                     if hasattr(brain, "transcribe_and_audit_audio")
                     else None
                 )
