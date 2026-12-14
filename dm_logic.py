@@ -195,16 +195,23 @@ def deliver_generated_media(bot, brain, sender, reply, quote_id=None, is_admin=F
                 else:
                     print("   ⚠️ [Media] Image generated but WhatsApp attachment upload failed.")
                     if not remaining:
-                        remaining = "i generate the image finish but whatsapp upload no gree go through, try again"
+                        remaining = (
+                            "image generated but whatsapp upload failed, try again"
+                            if is_admin
+                            else "network acting up, pic didnt upload right now"
+                        )
             else:
                 print(f"   ❌ [Media] Image generation failed: {err}")
                 err_low = str(err or "").lower()
-                if "timed out" in err_low or "worker" in err_low:
-                    remaining = "free image queue is busy right now, try again in a minute"
-                elif "quota" in err_low or "429" in err_low or "resource_exhausted" in err_low:
-                    remaining = "image model quota is full on the current api key, try again in a bit or add a paid key"
+                if is_admin:
+                    if "timed out" in err_low or "worker" in err_low:
+                        remaining = "free image fallback queue timed out right now (Gemini native image gen needs billing), try again in a bit"
+                    elif "quota" in err_low or "429" in err_low or "resource_exhausted" in err_low:
+                        remaining = "image model quota is full on the current api key, try again in a bit or add a paid key"
+                    else:
+                        remaining = "image generation isnt working right now, i can send a pdf instead if you want"
                 else:
-                    remaining = "image generation isnt working right now, i can send a pdf instead if you want"
+                    remaining = "cant sketch or render that right now, not on my laptop"
 
     # 2. Handle [CREATE_PDF: <title> | <content>]
     raw_spec, pdf_span = _extract_balanced_tag(remaining, "CREATE_PDF")

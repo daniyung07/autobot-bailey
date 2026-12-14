@@ -10,6 +10,7 @@ Features:
 """
 
 import argparse
+import hmac
 import html
 import json
 import os
@@ -307,6 +308,106 @@ def _format_inbound_media_info(m: dict) -> str:
         return " · ".join(parts)
 
     return ""
+
+
+def _get_or_create_automation_key(rotate: bool = False) -> tuple:
+    """
+    Returns (api_key: str, env_locked: bool) for external automation webhooks
+    (POST /api/admin/notify and POST /api/send). Uses UDO_AUTOMATION_KEY env var if set,
+    otherwise auto-generates and persists a secure key in SQLite bot_state.
+    """
+    env_key = str(os.getenv("UDO_AUTOMATION_KEY") or "").strip()
+    if env_key:
+        return env_key, True
+    if not rotate:
+        existing = str(db.get_state("automation_api_key", "") or "").strip()
+        if existing:
+            return existing, False
+    new_key = "udo_auto_" + secrets.token_urlsafe(24)
+    db.set_state("automation_api_key", new_key)
+    return new_key, False
+
+
+def _send_automation_whatsapp(
+    bot,
+    processor,
+    target: str = "Nexus-prime",
+    message: str = "",
+    title: str = "",
+    as_pdf: bool = False,
+    pdf_title: str = "",
+    pdf_content: str = "",
+):
+    """
+    Delivers an automation text briefing or PDF directly to Admin ('Nexus-prime')
+    or any specified WhatsApp target without disturbing active chats.
+    Returns (http_status: int, resp_dict: dict).
+    """
+    clean_target = str(target or "").strip() or "Nexus-prime"
+    clean_msg = str(message or "").strip()
+    clean_title = str(title or "").strip()
+    clean_pdf_content = str(pdf_content or "").strip()
+    clean_pdf_title = str(pdf_title or clean_title or "Automation Report").strip()
+
+    if not clean_msg and not clean_pdf_content:
+        return 400, {"ok": False, "error": "Provide 'message' (or 'pdf_content') in the JSON body."}
+
+    if clean_title and clean_msg and not clean_msg.startswith("*"):
+        final_text = f"*{clean_title}*\n\n{clean_msg}"
+    else:
+        final_text = clean_msg or f"*{clean_title}*"
+
+    worker_st = bot.get_status() or {}
+    if not worker_st.get("connected"):
+        return 503, {"ok": False, "error": "WhatsApp worker is not connected right now."}
+
+    want_pdf = bool(as_pdf or clean_pdf_content)
+    pdf_path = None
+    if want_pdf:
+        try:
+            from pdf_generator import PDFGenerator
+            body_for_pdf = clean_pdf_content or clean_msg
+            pdf_path = PDFGenerator().create_pdf(clean_pdf_title, body_for_pdf)
+        except Exception as pdf_err:
+            return 500, {"ok": False, "error": f"Failed to generate PDF: {pdf_err}"}
+
+    with processor._process_lock:
+        prev_jid = getattr(bot, "current_jid", "")
+        prev_contact = getattr(bot, "current_contact", "")
+        prev_msg_id = getattr(bot, "current_msg_id", "")
+        try:
+            if not bot.search_and_open_chat(clean_target):
+                return 404, {"ok": False, "error": f"Could not resolve WhatsApp target '{clean_target}'."}
+
+            is_grp = str(getattr(bot, "current_jid", "") or "").endswith("@g.us")
+            if want_pdf and pdf_path and os.path.exists(pdf_path):
+                caption = final_text[:950] if clean_msg else clean_pdf_title
+                sent = bool(
+                    bot.media_handler.send_attachment(
+                        pdf_path,
+                        caption=caption,
+                        as_document=True,
+                    )
+                )
+            else:
+                sent = bool(bot.send_msg(final_text, typing_time=0.0, is_group=is_grp))
+
+            if not sent:
+                return 502, {"ok": False, "error": f"WhatsApp delivery failed for '{clean_target}'."}
+
+            preview = (clean_pdf_title if want_pdf else final_text).replace("\n", " ")[:120]
+            record_activity("out", f"Automation -> {clean_target}", preview)
+            return 200, {
+                "ok": True,
+                "sent": True,
+                "target": clean_target,
+                "pdf": os.path.basename(pdf_path) if (want_pdf and pdf_path) else "",
+                "chars": len(final_text),
+            }
+        finally:
+            bot.current_jid = prev_jid
+            bot.current_contact = prev_contact
+            bot.current_msg_id = prev_msg_id
 
 
 class UdoBaileysProcessor:
@@ -1760,6 +1861,27 @@ def _start_callback_and_monitor_server(
                 return None
             return user
 
+        def _require_owner_or_automation_auth(self, query_params=None):
+            expected_key, _ = _get_or_create_automation_key(rotate=False)
+            candidates = []
+            for hdr in ("X-Automation-Key", "X-Udo-Key", "X-API-Key"):
+                v = str(self.headers.get(hdr) or "").strip()
+                if v:
+                    candidates.append(v)
+            auth_h = str(self.headers.get("Authorization") or "").strip()
+            if auth_h.lower().startswith("bearer "):
+                bv = auth_h[7:].strip()
+                if bv:
+                    candidates.append(bv)
+            if isinstance(query_params, dict):
+                qv = str((query_params.get("key") or [""])[0] or "").strip()
+                if qv:
+                    candidates.append(qv)
+            for cand in candidates:
+                if expected_key and hmac.compare_digest(cand, expected_key):
+                    return {"id": 0, "username": "automation", "role": "automation"}
+            return self._require_auth(require_owner=True)
+
         def _session_cookie_header(self, token: str, clear: bool = False):
             is_https = (
                 str(self.headers.get("X-Forwarded-Proto") or "").lower() == "https"
@@ -2067,6 +2189,29 @@ def _start_callback_and_monitor_server(
                 if self.command != "HEAD":
                     self.wfile.write(pdf_bytes)
                 return
+
+            if path_only == "/api/automation/config":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                api_key, env_locked = _get_or_create_automation_key(rotate=False)
+                pub_dom = str(os.getenv("RAILWAY_PUBLIC_DOMAIN") or "").strip()
+                host_hdr = str(self.headers.get("Host") or "").strip()
+                if pub_dom:
+                    base_url = f"https://{pub_dom}"
+                elif host_hdr:
+                    proto = str(self.headers.get("X-Forwarded-Proto") or "http").strip()
+                    base_url = f"{proto}://{host_hdr}"
+                else:
+                    base_url = "https://autobot-web-production-215cee2a.up.railway.app"
+                return self._send_json(200, {
+                    "ok": True,
+                    "base_url": base_url,
+                    "endpoint_admin": f"{base_url}/api/admin/notify",
+                    "endpoint_send": f"{base_url}/api/send",
+                    "api_key": api_key,
+                    "env_locked": env_locked,
+                })
 
             if path_only == "/qr.png":
                 user = self._require_auth(require_owner=True)
@@ -2648,6 +2793,63 @@ def _start_callback_and_monitor_server(
                     "message": "Token Usage Audit PDF sent to Admin on WhatsApp!",
                     "summary": summary,
                 })
+            if path_only in ("/api/admin/notify", "/api/send"):
+                caller = self._require_owner_or_automation_auth(query_params=query_params)
+                if not caller:
+                    return
+                payload, err = self._read_json_body(max_bytes=524288)
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                default_target = "Nexus-prime"
+                target = str(payload.get("target") or payload.get("to") or payload.get("phone") or default_target).strip()
+                msg_body = str(
+                    payload.get("message")
+                    or payload.get("text")
+                    or payload.get("summary")
+                    or payload.get("body")
+                    or ""
+                ).strip()
+                title = str(payload.get("title") or "").strip()
+                as_pdf = bool(payload.get("as_pdf"))
+                pdf_title = str(payload.get("pdf_title") or "").strip()
+                pdf_content = str(payload.get("pdf_content") or "").strip()
+                code, resp_obj = _send_automation_whatsapp(
+                    bot,
+                    processor,
+                    target=target,
+                    message=msg_body,
+                    title=title,
+                    as_pdf=as_pdf,
+                    pdf_title=pdf_title,
+                    pdf_content=pdf_content,
+                )
+                return self._send_json(code, resp_obj)
+            if path_only == "/api/automation/rotate-key":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                api_key, env_locked = _get_or_create_automation_key(rotate=True)
+                if env_locked:
+                    return self._send_json(409, {
+                        "ok": False,
+                        "error": "Key is managed by Railway env var UDO_AUTOMATION_KEY. Update it in Railway Variables to rotate.",
+                        "api_key": api_key,
+                        "env_locked": True,
+                    })
+                record_activity("sys", "Automation API", "Rotated Automation Webhook Key")
+                return self._send_json(200, {"ok": True, "api_key": api_key, "env_locked": False, "message": "Automation key rotated."})
+            if path_only == "/api/automation/test":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                code, resp_obj = _send_automation_whatsapp(
+                    bot,
+                    processor,
+                    target="Nexus-prime",
+                    title="Automation Webhook Connected",
+                    message="Your Project Udo webhook is live and ready to deliver AI news & scheduled briefings straight to Admin.",
+                )
+                return self._send_json(code, resp_obj)
 
             # Internal worker -> Python endpoints require shared X-Udo-Secret
             if secret and self.headers.get("X-Udo-Secret", "") != secret:

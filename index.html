@@ -1122,6 +1122,40 @@
       <section class="card">
         <div class="card-head">
           <div>
+            <h2>Automation Webhook API (Send to Admin / WhatsApp)</h2>
+            <p class="sub">Let Antigravity automations, cron jobs, or scripts POST short briefings or PDFs straight to your WhatsApp Admin (<code>Nexus-prime</code>) or any contact.</p>
+          </div>
+          <span class="badge ok">POST API</span>
+        </div>
+        <div class="key-form" style="margin-top:0.75rem;">
+          <div class="field-group">
+            <label class="field-label" for="auto-endpoint-val">Admin Notify Endpoint <span>(POST JSON: <code>{"title","message"}</code> or <code>{"as_pdf":true}</code>)</span></label>
+            <div class="input-row">
+              <input type="text" id="auto-endpoint-val" readonly value="Loading..." aria-label="Automation endpoint URL" />
+              <button type="button" class="btn btn-sm" onclick="copyAutomationEndpoint()">Copy URL</button>
+            </div>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="auto-key-val">Automation Key <span>(header <code>X-Automation-Key</code> or <code>Authorization: Bearer</code>)</span></label>
+            <div class="input-row">
+              <input type="password" id="auto-key-val" readonly value="" placeholder="Owner login required" aria-label="Automation webhook key" />
+              <button type="button" id="btn-auto-reveal" class="btn btn-sm" onclick="toggleAutomationKeyVisibility()">Show</button>
+              <button type="button" class="btn btn-sm" onclick="copyAutomationKey()">Copy Key</button>
+              <button type="button" id="btn-auto-rotate" class="btn btn-sm" onclick="rotateAutomationKey()">Rotate</button>
+            </div>
+          </div>
+          <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+            <button type="button" id="btn-auto-test" class="btn btn-primary btn-sm" onclick="testAutomationWebhook()">Send Test to Admin</button>
+            <button type="button" class="btn btn-blue btn-sm" onclick="copyAiNewsPrompt()">Copy Crisp AI News Prompt</button>
+          </div>
+          <div id="auto-status" class="notice ok"></div>
+          <div id="auto-error" class="notice err"></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
             <h2>Learned Groups &amp; Overrides</h2>
             <p class="sub">Groups where you chat get marked <strong>Learned Active</strong> automatically; groups where you stay quiet stay <strong>Passive (Mentions Only)</strong>. Override any group below.</p>
           </div>
@@ -1596,6 +1630,7 @@
         loadKeys();
       } else if (activeTab === 'settings') {
         loadBotSettings();
+        loadAutomationConfig();
         loadGroups();
       }
     }
@@ -2631,6 +2666,116 @@
         sel
       );
     });
+
+    let cachedAutoEndpoint = '';
+    let cachedAutoKey = '';
+
+    function showAutoNotice(okMsg, errMsg) {
+      const okEl = document.getElementById('auto-status');
+      const errEl = document.getElementById('auto-error');
+      if (okEl) { okEl.textContent = okMsg || ''; okEl.style.display = okMsg ? 'block' : 'none'; }
+      if (errEl) { errEl.textContent = errMsg || ''; errEl.style.display = errMsg ? 'block' : 'none'; }
+    }
+
+    async function loadAutomationConfig() {
+      const epEl = document.getElementById('auto-endpoint-val');
+      const keyEl = document.getElementById('auto-key-val');
+      if (!epEl || !keyEl) return;
+      try {
+        const r = await apiFetch('/api/automation/config', { cache: 'no-store' });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.ok) {
+          epEl.value = location.origin + '/api/admin/notify';
+          keyEl.value = '';
+          return;
+        }
+        cachedAutoEndpoint = d.endpoint_admin || (location.origin + '/api/admin/notify');
+        cachedAutoKey = d.api_key || '';
+        epEl.value = cachedAutoEndpoint;
+        keyEl.value = cachedAutoKey;
+      } catch (e) {}
+    }
+
+    function toggleAutomationKeyVisibility() {
+      const keyEl = document.getElementById('auto-key-val');
+      const btn = document.getElementById('btn-auto-reveal');
+      if (!keyEl || !btn) return;
+      const show = keyEl.type === 'password';
+      keyEl.type = show ? 'text' : 'password';
+      btn.textContent = show ? 'Hide' : 'Show';
+    }
+
+    function copyAutomationEndpoint() {
+      const val = cachedAutoEndpoint || (document.getElementById('auto-endpoint-val') || {}).value || '';
+      if (!val) return;
+      copyText(val);
+      showAutoNotice('Copied Admin Notify Endpoint URL!', '');
+    }
+
+    function copyAutomationKey() {
+      const val = cachedAutoKey || (document.getElementById('auto-key-val') || {}).value || '';
+      if (!val) {
+        showAutoNotice('', 'Sign in as the owner first to view your Automation Key.');
+        return;
+      }
+      copyText(val);
+      showAutoNotice('Copied Automation Key!', '');
+    }
+
+    function copyAiNewsPrompt() {
+      const ep = cachedAutoEndpoint || (document.getElementById('auto-endpoint-val') || {}).value || 'https://autobot-web-production-215cee2a.up.railway.app/api/admin/notify';
+      const key = cachedAutoKey || '<YOUR_AUTOMATION_KEY>';
+      const prompt = [
+        'Find the top 4-5 biggest AI news stories from the last 24-48 hours (Google AI, OpenAI, Anthropic, Meta, DeepMind).',
+        'Write an ULTRA-CONCISE WhatsApp briefing — strictly 4 to 5 bullet points, MAXIMUM 1 short sentence (under 18 words) per bullet, NO paragraphs, NO links, NO intro/outro fluff.',
+        'Format each bullet as: • *Headline:* one short punchy line.',
+        `Then immediately send it to my WhatsApp Admin by running curl -sS -X POST "${ep}" -H "Content-Type: application/json" -H "X-Automation-Key: ${key}" -d '{"title":"AI News Brief","message":"<YOUR_BULLETS_HERE>"}'.`,
+        'Do NOT inspect repositories, Drive, or Gmail — just search the web and POST the short summary.'
+      ].join('\n');
+      copyText(prompt);
+      showAutoNotice('Copied crisp AI News Automation Prompt (with your live endpoint & key)!', '');
+    }
+
+    async function rotateAutomationKey() {
+      const btn = document.getElementById('btn-auto-rotate');
+      showAutoNotice('', '');
+      if (btn) { btn.disabled = true; btn.textContent = 'Rotating...'; }
+      try {
+        const r = await apiFetch('/api/automation/rotate-key', { method: 'POST' });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.ok) {
+          showAutoNotice('', d.error || 'Could not rotate automation key.');
+        } else {
+          cachedAutoKey = d.api_key || '';
+          const keyEl = document.getElementById('auto-key-val');
+          if (keyEl) keyEl.value = cachedAutoKey;
+          showAutoNotice('Automation Key rotated! Update any saved automations with the new key.', '');
+        }
+      } catch (e) {
+        showAutoNotice('', 'Network error rotating key.');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Rotate'; }
+      }
+    }
+
+    async function testAutomationWebhook() {
+      const btn = document.getElementById('btn-auto-test');
+      showAutoNotice('', '');
+      if (btn) { btn.disabled = true; btn.textContent = 'Sending Test...'; }
+      try {
+        const r = await apiFetch('/api/automation/test', { method: 'POST' });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.ok) {
+          showAutoNotice('', d.error || 'Could not deliver test message to Admin.');
+        } else {
+          showAutoNotice('Test message delivered to Admin (Nexus-prime) on WhatsApp!', '');
+        }
+      } catch (e) {
+        showAutoNotice('', 'Network error sending test message.');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Send Test to Admin'; }
+      }
+    }
 
     let tokenLogFilter = 'media';
     let lastTokenUsageData = null;
