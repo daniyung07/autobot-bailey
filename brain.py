@@ -5442,7 +5442,12 @@ class AIBrain:
             else:
                 # Pass 1 failed unexpectedly — seamlessly fall back to single-pass inline audio
                 final_context_msg += " [SYSTEM_NOTE: Voice Note/Audio attached directly. Listen carefully to the entire audio and reply naturally to their main point.]"
-        elif cached_audio and re.search(r"\b(?:vn|voice\s*note|audio|transcribe|what\s+did\s+(?:i|he|she|they)\s+say)\b", low_msg):
+        elif cached_audio and re.search(
+            r"\b(?:vn|voice\s*note|audio|transcrib\w*|transcript\w*|exact\s+words|word\s+for\s+word|"
+            r"the\s+one\s+i\s+sent|what\s+did\s+(?:i|he|she|they)\s+say|"
+            r"what\s+(?:was|is)\s+(?:in|on)\s+(?:the|that)\s+(?:vn|voice\s*note|audio))\b",
+            low_msg,
+        ):
             if isinstance(cached_audio.get("audit"), dict):
                 audio_audit = cached_audio["audit"]
             if cached_audio.get("transcript"):
@@ -5655,6 +5660,7 @@ class AIBrain:
         )
 
         audio_instr = ""
+        is_transcript_req = False
         if audio_audit:
             a_transcript = audio_audit.get("transcript") or ""
             a_gist = audio_audit.get("gist") or ""
@@ -5664,8 +5670,23 @@ class AIBrain:
             a_missing_ctx = bool(audio_audit.get("missing_context"))
             a_ctx_gap = audio_audit.get("context_gap") or ""
             a_tone = audio_audit.get("tone") or "casual"
+            is_transcript_req = bool(
+                a_transcript
+                and (
+                    re.search(
+                        r"\b(?:transcript\w*|transcrib\w*|word\s+for\s+word|exact\s+words|"
+                        r"what\s+did\s+(?:i|he|she|they)\s+say|write\s+(?:it|that)\s+out)\b",
+                        low_msg,
+                    )
+                    or re.search(
+                        r"\b(?:transcript\w*|transcrib\w*)\s+(?:of|for)\s+(?:this|the)\s+(?:voice\s*note|vn|audio|video)\b|"
+                        r"\bgive\s+me\s+(?:the\s+)?(?:correct\s+|exact\s+)?transcript\b",
+                        a_transcript.lower(),
+                    )
+                )
+            )
 
-            if wants_full_detail:
+            if wants_full_detail or is_transcript_req:
                 unc_info = a_uncertain or a_minor_unc
                 uncertain_note = (
                     f" Note if any small part sounded slightly fuzzy ({unc_info}) without fabricating words."
@@ -5673,10 +5694,12 @@ class AIBrain:
                     else ""
                 )
                 audio_instr = (
-                    "**VOICE NOTE TRANSCRIPT REQUEST (HONEST & ACCURATE):**\n"
-                    f"- Verbatim Transcript Heard: \"{a_transcript or '[unclear audio]'}\"\n"
+                    "**VOICE NOTE TRANSCRIPT REQUEST (HIGHEST PRIORITY — GIVE EXACT VERIFIED TEXT):**\n"
+                    f"- Verified Verbatim Transcript Heard: \"{a_transcript or '[unclear audio]'}\"\n"
                     f"- Audio Clarity: {a_clarity}\n"
-                    f"- Action: Tell them {lang_style_hint} what you heard in the voice note (preserving the exact words they spoke).{uncertain_note} NEVER fabricate words that weren't heard."
+                    "- **ACTION:** Reply DIRECTLY with that exact verified transcript in plain chat text (preserving their exact words). "
+                    "ONLY put it inside `[CREATE_PDF: ...]` if they explicitly asked for a PDF file — otherwise just send the transcript directly as normal text.\n"
+                    f"- **STRICTLY FORBIDDEN:** NEVER say 'send the audio file over', NEVER say 'thought you sent a new one', NEVER write placeholders like '(Processing the provided audio...)', and NEVER break character with 'As an AI'.{uncertain_note}"
                 )
             elif a_clarity == "PARTIAL":
                 if is_group:
@@ -5810,8 +5833,8 @@ class AIBrain:
             "- NEVER say you cannot upload/generate images or PDFs. You CAN directly create and upload both images and PDFs to WhatsApp!\n"
             "- **TO GENERATE & SEND AN IMAGE:** Output `[GENERATE_IMAGE: <detailed English visual prompt describing the exact image to draw>]` plus an optional super-short casual caption (e.g. `[GENERATE_IMAGE: A cinematic futuristic cyber-lion glowing in emerald neon light at night] here you go`).\n"
             "  - If the user asks you to 'generate an image', 'send one image', 'draw ...', or says 'try' / 'anything' after asking if you can upload/generate an image, IMMEDIATELY output `[GENERATE_IMAGE: ...]` with a cool, fun visual prompt instead of joking around or stalling!\n"
-            "- **TO CREATE & SEND A PDF DOCUMENT:** Output `[CREATE_PDF: <Short Title> | <Complete exhaustive well-structured document text>]` plus an optional short note (e.g. `[CREATE_PDF: Full Scene Breakdown | ## Setting\\n... ] check the pdf`).\n"
-            "  - Inside `[CREATE_PDF: ...]`, NEVER summarize! Include EVERY single visible detail, section (`## Heading`), bullet (`- item`), timestamp, and verbatim text line completely. Use real line breaks.\n"
+            "- **TO CREATE & SEND A PDF DOCUMENT:** ONLY use `[CREATE_PDF: <Short Title> | <Complete exhaustive well-structured document text>]` when the user actually asks for a PDF/document (or a full multi-section breakdown/assignment). Add an optional short note (e.g. `[CREATE_PDF: Full Scene Breakdown | ## Setting\\n... ] check the pdf`).\n"
+            "  - Inside `[CREATE_PDF: ...]`, NEVER summarize, NEVER put placeholders like '(Processing...)', and NEVER break character with 'As an AI'! Include real complete content with headings (`## Heading`), bullets (`- item`), and real line breaks.\n"
         )
 
         cross_chat_instr = (
@@ -6044,6 +6067,35 @@ class AIBrain:
                     reply_text = reply_text.replace(full_span, "").strip()
             except Exception as e:
                 print(f"   ⚠️ Transcript extraction note: {e}")
+
+        # 2B. Hard Verified Transcript Rescue Guard (never ask for the audio file or send fake AI-placeholder PDF!)
+        if reply_text and extracted_transcript and is_transcript_req:
+            rep_low = reply_text.lower()
+            bad_transcript_reply = bool(
+                re.search(
+                    r"(?:send\s+(?:the\s+|me\s+the\s+)?(?:audio|voice\s*note|vn|file)|"
+                    r"thought\s+you\s+sent\s+a\s+new|"
+                    r"as\s+an\s+ai\b|processing\s+the\s+provided|generating\s+the\s+transcript|"
+                    r"based\s+on\s+the\s+audio\s+content\s+provided)",
+                    rep_low,
+                )
+            )
+            # Also ensure the model actually included the real transcript words rather than dodging!
+            t_words = [w for w in re.findall(r"[a-z0-9']+", extracted_transcript.lower()) if len(w) >= 3]
+            if not bad_transcript_reply and t_words:
+                hits = sum(1 for w in t_words if w in rep_low)
+                if (hits / float(len(t_words))) < 0.45:
+                    bad_transcript_reply = True
+            if bad_transcript_reply:
+                asked_pdf = bool(re.search(r"\bpdf\b", f"{low_msg} {extracted_transcript.lower()}"))
+                if asked_pdf:
+                    reply_text = (
+                        f"[CREATE_PDF: Voice Note Transcript | ## Voice Note Transcript\n\n{extracted_transcript}] "
+                        "here is the transcript"
+                    )
+                else:
+                    reply_text = f'"{extracted_transcript}"'
+                print(f"   🛡️ [Transcript Rescue] Enforced verified VN transcript directly: '{extracted_transcript[:90]}'")
 
         # --- ORIGINAL CONTACT SAVING LOGIC (COMMENTED OUT) ---
         # if reply_text and "[CONTACT:" in reply_text:

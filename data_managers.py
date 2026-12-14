@@ -813,17 +813,38 @@ class HistoryManager:
 
         return final_output
 
-    def get_full_context(self, chat_name, limit=150):
+    def get_full_context(self, chat_name, limit=150, max_line_chars=650, max_total_chars=5500):
         filename = f"{self._sanitize_filename(chat_name)}.txt"
         filepath = os.path.join(Config.LOGS_DIR, filename)
-        context = ""
-        if os.path.exists(filepath):
-            try:
-                with open(filepath, "r", encoding="utf-8") as f:
-                    context = "".join(f.readlines()[-limit:])
-            except Exception:
-                pass
-        return context
+        if not os.path.exists(filepath):
+            return ""
+        try:
+            with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
+                raw_lines = f.readlines()[-limit:]
+            cleaned = []
+            for raw in raw_lines:
+                ln = raw.rstrip("\r\n")
+                if not ln.strip():
+                    continue
+                # Preserve voice note transcripts and short media memories in full; trim giant HTML/code dumps
+                is_vn_mem = "[Voice Note" in ln or "[Photo Sent" in ln
+                cap = 1400 if is_vn_mem else max_line_chars
+                if len(ln) > cap:
+                    ln = ln[:cap].rstrip() + " ... [trimmed long message]"
+                cleaned.append(ln)
+            # Keep the most recent lines within max_total_chars so recent turns & VN transcripts never get drowned out
+            kept_rev = []
+            total = 0
+            for ln in reversed(cleaned):
+                ln_len = len(ln) + 1
+                if kept_rev and (total + ln_len) > max_total_chars:
+                    break
+                kept_rev.append(ln)
+                total += ln_len
+            kept_rev.reverse()
+            return ("\n".join(kept_rev) + "\n") if kept_rev else ""
+        except Exception:
+            return ""
 
     def get_raw_log_for_compression(self, chat_name):
         """Reads the ENTIRE log file for compression."""

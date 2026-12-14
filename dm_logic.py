@@ -219,6 +219,29 @@ def deliver_generated_media(bot, brain, sender, reply, quote_id=None, is_admin=F
 
         pdf_body = pdf_body.replace("\\n", "\n").strip()
 
+        # Hard Anti-Placeholder / Anti-"As an AI" Guard: never ship a fake/slop PDF!
+        slop_pdf_re = re.compile(
+            r"(?:as\s+an\s+ai\b|processing\s+the\s+provided|generating\s+the\s+transcript|"
+            r"based\s+on\s+the\s+audio\s+content\s+provided|\[insert\s+|placeholder\s+text|"
+            r"i\s+am\s+an\s+ai\b|i\s+cannot\s+directly\s+listen)",
+            re.IGNORECASE,
+        )
+        if pdf_body and slop_pdf_re.search(pdf_body):
+            print(f"   🛡️ [PDF Guard] Blocked placeholder/AI-slop PDF ('{pdf_title[:50]}').")
+            is_transcript_pdf = bool(re.search(r"\b(?:transcript|audio|voice)\b", f"{pdf_title} {pdf_body}", re.IGNORECASE))
+            real_t = ""
+            if is_transcript_pdf and hasattr(brain, "get_last_audio_cached"):
+                c_aud = brain.get_last_audio_cached(current_chat) or brain.get_last_audio_cached(sender) or {}
+                real_t = str(c_aud.get("transcript") or "").strip()
+            if real_t:
+                print(f"   ✅ [PDF Guard] Recovered real cached VN transcript directly: '{real_t[:100]}'")
+                remaining = f'"{real_t}"'
+                pdf_body = ""
+            else:
+                pdf_body = ""
+                if not remaining or slop_pdf_re.search(remaining):
+                    remaining = "send it again, didnt load properly on my side"
+
         if pdf_body:
             if not is_admin and hasattr(bot, "should_abort_reply") and bot.should_abort_reply():
                 return True, "[OWNER_MANUAL_REPLY]"
@@ -871,7 +894,11 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
     # Audio follow-up (STRICTLY PER-CHAT — never leaks another contact's voice note!)
     if not audio_path and getattr(Config, "ENABLE_AUDIO_ANALYSIS_DM", True):
         if re.search(
-            r"\b(?:analyse\s+the\s+audio|analyze\s+the\s+audio|listen\s+to\s+the\s+audio|voice\s*note|vn|transcribe|what\s+did\s+(?:i|the\s+voice\s*note|he|she|they)\s+say|listen\s+again)\b",
+            r"\b(?:analyse\s+the\s+audio|analyze\s+the\s+audio|listen\s+to\s+the\s+audio|"
+            r"voice\s*note|vn|transcrib\w*|transcript\w*|exact\s+words|word\s+for\s+word|"
+            r"what\s+did\s+(?:i|the\s+voice\s*note|he|she|they)\s+say|"
+            r"what\s+(?:was|is)\s+(?:in|on)\s+(?:the|that)\s+(?:vn|voice\s*note|audio)|"
+            r"the\s+one\s+i\s+sent|listen\s+again)\b",
             message.lower(),
         ):
             cached_aud = brain.get_last_audio_cached(contact) if hasattr(brain, "get_last_audio_cached") else None
