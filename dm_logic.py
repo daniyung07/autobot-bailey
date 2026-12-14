@@ -80,7 +80,7 @@ def deliver_generated_media(
     [GENERATE_IMAGE: <prompt>], and [CREATE_PDF: <title> | <content>] tags natively via Baileys.
     Returns (handled: bool, summary_or_clean_reply: str).
     """
-    if not reply or (not re.search(r"\[(?:ALERT_REPLY|CROSS_CHAT_SEND|GENERATE_IMAGE|CREATE_PDF)\s*:", reply, re.IGNORECASE)):
+    if not reply or (not re.search(r"\[(?:ALERT_REPLY|QUOTE_REPLY|CROSS_CHAT_SEND|GENERATE_IMAGE|CREATE_PDF)\s*:", reply, re.IGNORECASE)):
         return False, reply
 
     handled_any = False
@@ -122,6 +122,7 @@ def deliver_generated_media(
             reply_to_id=src_msg_id,
             expected_quote_text=src_text,
             is_group=src_is_grp,
+            require_quote=bool(src_is_grp and src_msg_id),
         )
         if ok:
             handled_any = True
@@ -167,13 +168,57 @@ def deliver_generated_media(
                     quote_text=admin_quote_text,
                     quoted_msg_id=admin_quoted_msg_id,
                     user_text=admin_user_msg,
-                    max_age_sec=7200,
+                    max_age_sec=86400,
                 )
 
         if matched_alert:
             _send_alert_quote_reply(matched_alert, out_msg)
         else:
             cc_failed.append((raw_ref, "alert_not_found"))
+
+    # 0A-2. Handle [QUOTE_REPLY: <Chat Name> | <Sender> | <Quote Hint> | <Message>] (Far-previous non-alert message!)
+    for _ in range(2):
+        raw_qr, qr_span = _extract_balanced_tag(remaining, "QUOTE_REPLY")
+        if not qr_span:
+            break
+        remaining = remaining.replace(qr_span, "", 1).strip()
+        if not is_admin or not raw_qr or "|" not in raw_qr:
+            continue
+        parts = [p.strip() for p in raw_qr.split("|")]
+        if len(parts) < 3:
+            continue
+        if len(parts) == 3:
+            qr_chat, qr_hint, out_msg = parts[0], parts[1], parts[2]
+            qr_sender = ""
+        else:
+            qr_chat, qr_sender, qr_hint = parts[0], parts[1], parts[2]
+            out_msg = "|".join(parts[3:]).strip()
+        if not qr_chat or not out_msg:
+            continue
+
+        hist_msg = None
+        if db_ref is not None and hasattr(db_ref, "find_chat_message_for_quote"):
+            hist_msg = db_ref.find_chat_message_for_quote(
+                chat_name=qr_chat,
+                sender_hint=qr_sender,
+                text_hint=qr_hint,
+            )
+            if not hist_msg and qr_sender:
+                hist_msg = db_ref.find_chat_message_for_quote(chat_name=qr_chat, sender_hint=qr_sender)
+        if hist_msg:
+            _send_alert_quote_reply(
+                {
+                    "source_chat": hist_msg.get("chat_name") or qr_chat,
+                    "source_jid": hist_msg.get("chat_jid") or "",
+                    "is_group": bool(hist_msg.get("is_group")),
+                    "sender": hist_msg.get("sender") or qr_sender or qr_chat,
+                    "source_msg_id": hist_msg.get("msg_id") or "",
+                    "source_text": hist_msg.get("text") or qr_hint,
+                },
+                out_msg,
+            )
+        else:
+            cc_failed.append((qr_chat, "quote_message_not_found"))
 
     # 0B. Handle [CROSS_CHAT_SEND: <Target Name or Phone> | <Message>] (up to 2 per turn)
     for _ in range(2):
@@ -218,7 +263,7 @@ def deliver_generated_media(
                 quote_text=admin_quote_text,
                 quoted_msg_id=admin_quoted_msg_id,
                 user_text=admin_user_msg,
-                max_age_sec=3600,
+                max_age_sec=86400,
             )
             if auto_alert:
                 scope_str = "Group" if auto_alert.get("is_group") else "DM"
@@ -278,7 +323,13 @@ def deliver_generated_media(
         remaining = "i cant message people about money or sensitive details like that"
     elif cc_failed and cc_sent_count == 0:
         bad_target, bad_err = cc_failed[0]
-        if any(tok in bad_err.lower() for tok in ("not found", "could not find", "resolve")):
+        bad_err_l = bad_err.lower()
+        if "quote_" in bad_err_l:
+            remaining = (
+                f"couldnt lock onto the exact original message to quote in {bad_target} ({bad_err}), "
+                "so i didnt send an unquoted reply"
+            )
+        elif any(tok in bad_err_l for tok in ("not found", "could not find", "resolve")):
             remaining = f"i couldnt find {bad_target} on my whatsapp"
         elif not remaining:
             remaining = f"tried replying {bad_target} but it didnt go through right now"
@@ -389,7 +440,7 @@ def deliver_generated_media(
                     remaining = "pdf generation hit small issue, try again"
 
     # Strip any stray unclosed tags defensively
-    for stray_tag in ("ALERT_REPLY", "CROSS_CHAT_SEND", "GENERATE_IMAGE", "CREATE_PDF"):
+    for stray_tag in ("ALERT_REPLY", "QUOTE_REPLY", "CROSS_CHAT_SEND", "GENERATE_IMAGE", "CREATE_PDF"):
         _, span = _extract_balanced_tag(remaining, stray_tag)
         while span:
             remaining = remaining.replace(span, "", 1).strip()
@@ -667,7 +718,8 @@ def _is_benign_dm_closer(message: str) -> bool:
 
 
 def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=None, document_path=None, audio_path=None,
-              quote_id=None, quote_text=None, should_quote=False, media_seconds=0, newer_dm_probe=None, quoted_msg_id=""):
+              quote_id=None, quote_text=None, should_quote=False, media_seconds=0, newer_dm_probe=None, quoted_msg_id="",
+              media_is_animated=False):
     print(f"   👤 Processing DM Logic for: {contact}")
 
     def _dm_alert_meta(src_text=None):
@@ -965,9 +1017,49 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         return "[Document Notified]"
 
     if "[Sticker]" in message:
-        print("   🤡 Sticker detected. Sending emoji reaction.")
-        bot.react_to_message(quote_element)
-        return "[Reaction Sent]"
+        non_sticker_txt = message.replace("[Sticker]", "").strip()
+        if not non_sticker_txt:
+            if vip_image is not None and hasattr(brain, "analyze_sticker_and_decide"):
+                print("   🎭 Sticker detected — analyzing visual/text content via Gemma 4...")
+                stk_res = brain.analyze_sticker_and_decide(
+                    vip_image,
+                    chat_name=contact,
+                    sender=sender,
+                    quote_text=quote_text or "",
+                    is_group=False,
+                    is_admin=is_super_admin,
+                    is_animated=bool(media_is_animated),
+                )
+                stk_desc = stk_res.get("description") or ""
+                stk_act = stk_res.get("action") or "ignore"
+                stk_emoji = stk_res.get("emoji") or ""
+                stk_reply = stk_res.get("reply") or ""
+                print(
+                    f"   🎭 [Sticker Decision] Seen='{stk_desc[:90]}' -> "
+                    f"action={stk_act}, emoji={stk_emoji or '-'}, reply='{stk_reply[:60]}'"
+                )
+                if hasattr(bot, "should_abort_reply") and bot.should_abort_reply():
+                    print("   ✋ [Sticker] Owner already replied manually. Suppressing.")
+                    return "[OWNER_MANUAL_REPLY]"
+                if stk_act in ("react", "react_and_reply") and stk_emoji:
+                    bot.react_to_message(quote_element, emoji_char=stk_emoji)
+                if stk_act in ("reply", "react_and_reply") and stk_reply:
+                    delay = 0.0 if is_super_admin else calculate_typing_delay(stk_reply)
+                    bot.send_msg(
+                        stk_reply,
+                        quote_el=quote_element if should_quote else None,
+                        typing_time=delay,
+                        reply_to_id=quote_id if should_quote else None,
+                        is_group=False,
+                    )
+                    return stk_reply
+                if stk_act == "react" and stk_emoji:
+                    return f"[Reaction Sent: {stk_emoji}]"
+                return "[Sticker Ignored]"
+            print("   🎭 Sticker detected (image unavailable) — staying silent instead of blind random reaction.")
+            return "[Sticker Unreadable]"
+        # Sticker arrived in a burst alongside real text — let full DM multimodal reply see BOTH the sticker & text!
+        print("   🎭 Sticker + text burst detected — passing sticker image & text into full DM context.")
 
     if message == "[Content Not Read]" or not message.strip():
         if not vip_image and not document_path and not audio_path:

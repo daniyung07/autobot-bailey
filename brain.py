@@ -399,6 +399,28 @@ class AIBrain:
                     return _clean(val)
             except Exception:
                 pass
+            if txt.startswith("{") or '"description"' in txt:
+                try:
+                    import json as _json
+                    m_j = re.search(r"\{.*\}", txt, re.DOTALL)
+                    if m_j:
+                        obj = _json.loads(m_j.group(0))
+                        if isinstance(obj, dict) and obj.get("description"):
+                            desc_s = str(obj.get("description") or "").strip()
+                            act_s = str(obj.get("action") or "").strip()
+                            emo_s = str(obj.get("emoji") or "").strip()
+                            rep_s = str(obj.get("reply") or "").strip()
+                            tail = []
+                            if emo_s and "react" in act_s:
+                                tail.append(f"React {emo_s}")
+                            if rep_s and "reply" in act_s:
+                                tail.append(f'Reply "{rep_s}"')
+                            if not tail and act_s == "ignore":
+                                tail.append("Silent")
+                            suffix = f" ({' + '.join(tail)})" if tail else ""
+                            return _clean(f"{desc_s}{suffix}")
+                except Exception:
+                    pass
 
         if is_audio:
             try:
@@ -427,7 +449,7 @@ class AIBrain:
 
         # Fallback: clean output itself (covers describe_owner_image, describe_image, wants_full_detail, YouTube follow-ups)
         stripped = txt
-        for tag in ("VISUAL_ANALYSIS", "VIDEO_ANALYSIS", "TRANSCRIPT", "GENERATE_IMAGE", "CROSS_CHAT_SEND", "ALERT_REPLY"):
+        for tag in ("VISUAL_ANALYSIS", "VIDEO_ANALYSIS", "TRANSCRIPT", "GENERATE_IMAGE", "CROSS_CHAT_SEND", "ALERT_REPLY", "QUOTE_REPLY"):
             try:
                 _, span = cls.extract_bracket_tag(stripped, tag)
                 if span:
@@ -556,9 +578,12 @@ class AIBrain:
                 except Exception:
                     pass
 
-            # --- AUTOMATIC ADMIN REPORT FOR IMAGE, AUDIO/VN & VIDEO ANALYSIS ---
+            # --- AUTOMATIC ADMIN REPORT FOR IMAGE, STICKER, AUDIO/VN & VIDEO ANALYSIS ---
             is_media_report = final_cat in (
-                "image_analysis", "owner_image_analysis", "audio_analysis", "owner_audio_analysis", "video_analysis"
+                "image_analysis", "owner_image_analysis",
+                "sticker_analysis", "owner_sticker_analysis",
+                "audio_analysis", "owner_audio_analysis",
+                "video_analysis",
             ) or u["image_tokens"] > 0 or u["audio_tokens"] > 0 or is_vid_call
             if is_media_report:
                 try:
@@ -570,10 +595,13 @@ class AIBrain:
                     )
                     is_audio_card = ("audio" in final_cat or u["audio_tokens"] > 0)
                     is_video_card = (not is_audio_card) and (final_cat == "video_analysis" or is_vid_call)
+                    is_sticker_card = (not is_audio_card) and (not is_video_card) and ("sticker" in final_cat)
                     if is_audio_card:
                         header = "🎙️ *VOICE NOTE TOKEN USAGE*" + (" *(Your Outgoing VN)*" if owner_flag else "")
                     elif is_video_card:
                         header = "🎬 *VIDEO ANALYSIS TOKEN USAGE*"
+                    elif is_sticker_card:
+                        header = "🎭 *STICKER ANALYSIS TOKEN USAGE*" + (" *(Your Outgoing Sticker)*" if owner_flag else "")
                     else:
                         header = "🖼️ *IMAGE ANALYSIS TOKEN USAGE*" + (" *(Your Outgoing Photo)*" if owner_flag else "")
 
@@ -597,6 +625,8 @@ class AIBrain:
                             card_lines.append(f'📝 *Transcript:* "{clip}"')
                         elif is_video_card:
                             card_lines.append(f"🎬 *Video Analysis:* {clip}")
+                        elif is_sticker_card:
+                            card_lines.append(f"🎭 *Sticker Seen:* {clip}")
                         else:
                             card_lines.append(f"🔎 *Visual Analysis:* {clip}")
 
@@ -604,8 +634,8 @@ class AIBrain:
                     combined_shown = False
                     if u["image_tokens"] > 0:
                         tok_bits.append(f"• Image Tokens: *{u['image_tokens']:,}*")
-                    elif "image" in final_cat and u["prompt_tokens"] > 0:
-                        tok_bits.append(f"• Prompt Tokens (Image+Text): *{u['prompt_tokens']:,}*")
+                    elif ("image" in final_cat or "sticker" in final_cat) and u["prompt_tokens"] > 0:
+                        tok_bits.append(f"• Prompt Tokens (Visual+Text): *{u['prompt_tokens']:,}*")
                         combined_shown = True
                     if u["audio_tokens"] > 0:
                         tok_bits.append(f"• Audio Tokens: *{u['audio_tokens']:,}*")
@@ -705,6 +735,244 @@ class AIBrain:
             desc = f"Text visible in image: {clean_ocr}"
         return desc[:2000]
 
+    @staticmethod
+    def prepare_visual_image(image_source, max_frame_side: int = 384):
+        """
+        Loads/normalizes any image or WhatsApp WebP sticker (static OR animated) into a clean
+        RGB PIL Image ready for vision models:
+        - Transparent stickers (RGBA/LA/P) are composited onto light-neutral #E8ECEF so BOTH
+          black sticker text and white-outlined meme text stay 100% legible.
+        - Animated WebP stickers extract up to 3 representative frames (start, middle, end)
+          stitched horizontally into a compact storyboard so the vision model sees the motion.
+        """
+        if image_source is None:
+            return None
+        try:
+            from PIL import Image
+        except Exception:
+            return image_source if not isinstance(image_source, str) else None
+
+        opened_here = False
+        im = None
+        try:
+            if isinstance(image_source, str):
+                if not os.path.exists(image_source):
+                    return None
+                im = Image.open(image_source)
+                opened_here = True
+            else:
+                im = image_source
+
+            def _to_clean_rgb(frame_img):
+                has_alpha = (
+                    frame_img.mode in ("RGBA", "LA")
+                    or (frame_img.mode == "P" and "transparency" in (frame_img.info or {}))
+                )
+                if has_alpha:
+                    rgba = frame_img.convert("RGBA")
+                    bg = Image.new("RGBA", rgba.size, (232, 236, 239, 255))
+                    return Image.alpha_composite(bg, rgba).convert("RGB")
+                if frame_img.mode != "RGB":
+                    return frame_img.convert("RGB")
+                return frame_img.copy()
+
+            n_frames = int(getattr(im, "n_frames", 1) or 1)
+            is_anim = bool(getattr(im, "is_animated", False)) and n_frames > 1
+            if is_anim:
+                indices = [0, n_frames // 2, n_frames - 1] if n_frames >= 3 else [0, n_frames - 1]
+                seen_idx = []
+                for idx in indices:
+                    if idx not in seen_idx:
+                        seen_idx.append(idx)
+                frames = []
+                for idx in seen_idx:
+                    try:
+                        im.seek(idx)
+                        fr = _to_clean_rgb(im)
+                        fr.thumbnail((max_frame_side, max_frame_side))
+                        frames.append(fr)
+                    except Exception:
+                        continue
+                if len(frames) >= 2:
+                    gap = 6
+                    total_w = sum(f.width for f in frames) + gap * (len(frames) - 1)
+                    max_h = max(f.height for f in frames)
+                    strip = Image.new("RGB", (total_w, max_h), (232, 236, 239))
+                    x = 0
+                    for f in frames:
+                        y = (max_h - f.height) // 2
+                        strip.paste(f, (x, y))
+                        x += f.width + gap
+                    return strip
+                if frames:
+                    return frames[0]
+
+            im.load()
+            return _to_clean_rgb(im)
+        except Exception as e:
+            print(f"   ⚠️ [Visual Prep] Could not normalize image/sticker: {e}")
+            return None
+        finally:
+            if opened_here and im is not None:
+                try:
+                    im.close()
+                except Exception:
+                    pass
+
+    def analyze_sticker_and_decide(
+        self,
+        pil_img,
+        chat_name: str,
+        sender: str,
+        quote_text: str = "",
+        is_group: bool = False,
+        is_admin: bool = False,
+        is_animated: bool = False,
+    ) -> dict:
+        """
+        Actually SEES a WhatsApp sticker (static or animated storyboard) using Gemma 4 vision
+        (0 flagship Gemini quota burned!), reads any text written on it, understands the meme/emotion
+        against recent chat context, saves it to visual memory, and picks the genuinely right
+        reaction emoji and/or short human reply (never blindly slapping ❤️ on crying/roast stickers!).
+        """
+        import json as _json
+
+        fallback = {"description": "", "action": "ignore", "emoji": "", "reply": ""}
+        clean_img = self.prepare_visual_image(pil_img)
+        if clean_img is None:
+            return fallback
+
+        recent_hist = ""
+        try:
+            recent_hist = self.history.get_formatted_history(chat_name, limit=10) or ""
+        except Exception:
+            recent_hist = ""
+
+        # Check chat-specific language preference (no_pidgin_chats / vibe_style)
+        lang_hint = "Match the exact language/tone of the recent chat (English if English, light Pidgin ONLY if they used Pidgin)."
+        try:
+            db_ref = getattr(self.history, "db", None)
+            if db_ref is not None and hasattr(db_ref, "get_bot_settings"):
+                bs = db_ref.get_bot_settings()
+                no_pidgin = [str(x).strip().lower() for x in (bs.get("no_pidgin_chats") or []) if str(x).strip()]
+                c_low = str(chat_name or "").lower()
+                s_low = str(sender or "").lower()
+                if any(np in c_low or np in s_low for np in no_pidgin) or bs.get("vibe_style") in ("casual_english", "pure_english"):
+                    lang_hint = "STRICT ENGLISH ONLY (ZERO Pidgin words in this chat)."
+        except Exception:
+            pass
+
+        anim_note = (
+            "NOTE: This is an ANIMATED sticker shown as a 3-frame storyboard (start -> middle -> end)."
+            if is_animated
+            else "NOTE: This is a static WhatsApp sticker."
+        )
+        quote_line = f'Replying to message: "{quote_text}"\n' if quote_text else ""
+        prompt = (
+            "You are Daniel (a chill Nigerian university guy) on WhatsApp.\n"
+            f"Chat: {chat_name} ({'Group' if is_group else 'DM'}) | Sender: {sender}\n"
+            f"{anim_note}\n"
+            f"{quote_line}"
+            f"Recent chat history:\n{recent_hist[-1800:] or '(empty)'}\n\n"
+            "Look carefully at the attached sticker image (read ANY text printed on it, notice the exact meme, facial expression, gesture, and vibe in the context of the chat above).\n"
+            "Then decide the most NATURAL human WhatsApp response for Daniel:\n"
+            "- **action**: pick ONE of:\n"
+            "  * `react` — send ONE emoji reaction that genuinely matches the sticker (best for casual meme/reaction stickers).\n"
+            "  * `reply` — send a super short casual reply (2–10 words) when the sticker has text/a joke/question/roast/dramatic banter worth answering.\n"
+            "  * `react_and_reply` — BOTH react with a matching emoji AND send a short 2–8 word banter reply (great for funny/dramatic clapback stickers!).\n"
+            "  * `ignore` — stay silent if it's just a dead-end closing sticker and replying would feel forced.\n"
+            "- **EMOJI RULES (CRITICAL!):**\n"
+            "  * **NEVER** put ❤️ on a crying, screaming, angry, roasting, dramatic, sarcastic, side-eye, shocked, or meme sticker! ❤️ is ONLY for genuinely affectionate/love/wholesome/thank-you stickers.\n"
+            "  * Match the real vibe: dramatic crying/funny/roast -> 😂 or 😭 or 💀; side-eye/skeptical/shade -> 🤨 or 👀 or 😂; shocked -> 😳 or 💀; thanks/respect -> 🙏 or 👍; sweet/wholesome -> ❤️.\n"
+            "- **REPLY RULES (if action includes reply):**\n"
+            f"  * {lang_hint}\n"
+            "  * Short lowercase human text (2–10 words max). NEVER use 'lol', 'lmao', 'lmfao', or 'rofl'.\n"
+            "  * Do NOT be a yes-man or describe the sticker robotically ('Haha nice crying sticker!'). Play along naturally like a real friend (e.g. for a dramatic crying sticker after calling them dramatic: 'see drama', 'you just proved my point', 'calm down abeg').\n\n"
+            "Output ONLY valid compact JSON (no markdown fences, no commentary):\n"
+            '{"description": "factual description of sticker + any exact text on it", "action": "react|reply|react_and_reply|ignore", "emoji": "😂", "reply": ""}'
+        )
+
+        raw = ""
+        try:
+            raw = self._generate_gemma_fallback(
+                prompt,
+                image_data=clean_img,
+                long_output=False,
+                deep_work=False,
+                category="sticker_analysis",
+            )
+            if not raw:
+                raw = self.run_antigravity_agent(
+                    prompt_text=prompt,
+                    image_data=clean_img,
+                    task_label="Antigravity:sticker_analysis",
+                    timeout=45.0,
+                )
+        except Exception as e:
+            print(f"   ⚠️ [Sticker Analysis] Vision error in '{chat_name}': {e}")
+
+        if not raw or not str(raw).strip():
+            return fallback
+
+        txt = str(raw).strip()
+        parsed = None
+        try:
+            m_json = re.search(r"\{.*\}", txt, re.DOTALL)
+            if m_json:
+                parsed = _json.loads(m_json.group(0))
+        except Exception:
+            parsed = None
+
+        if not isinstance(parsed, dict):
+            return fallback
+
+        desc = re.sub(r"\s+", " ", str(parsed.get("description") or "")).strip()[:400]
+        action = str(parsed.get("action") or "react").strip().lower()
+        if action not in ("react", "reply", "react_and_reply", "ignore"):
+            action = "react"
+        emoji = str(parsed.get("emoji") or "").strip()[:8]
+        reply = str(parsed.get("reply") or "").strip()
+        if reply:
+            reply = self._strip_forbidden_slang(reply).strip()
+            if reply.upper() in ("[IGNORE]", "IGNORE", "NONE", "NULL"):
+                reply = ""
+
+        # Hard anti-blind-heart guardrail: never allow ❤️ on crying/dramatic/roast/angry/sarcastic stickers!
+        bad_heart_mood = re.search(
+            r"\b(?:cry|crying|scream|screaming|dramatic|angry|mad|annoyed|side[\s-]?eye|roast|sarcas|mock|"
+            r"disgust|shock|eyeroll|eye[\s-]?roll|slap|fight|skull|dead|cringe|clown|pain|suffering|tears|tantrum)\b",
+            desc.lower(),
+        )
+        if emoji in ("❤️", "❤", "♥️", "😍", "🥰") and bad_heart_mood:
+            emoji = "😂"
+
+        if action in ("react", "react_and_reply") and not emoji:
+            emoji = "😂" if bad_heart_mood else "👍"
+        if action == "reply" and not reply:
+            action = "react" if emoji else "ignore"
+        if action == "react_and_reply" and not reply:
+            action = "react" if emoji else "ignore"
+
+        # Save what the sticker actually showed into visual memory & chat history!
+        if desc:
+            try:
+                self.set_last_image(chat_name, clean_img)
+                self.set_image_analysis(chat_name, f"Sticker from {sender}: {desc}")
+                self.history.save_chat(
+                    chat_name,
+                    "System",
+                    f"[Sticker Visual ({sender})]: {desc}",
+                )
+            except Exception:
+                pass
+
+        return {
+            "description": desc,
+            "action": action,
+            "emoji": emoji,
+            "reply": reply,
+        }
+
     def analyze_owner_outgoing_media(
         self,
         chat_name: str,
@@ -717,9 +985,10 @@ class AIBrain:
         ts_str: str = "",
         is_group: bool = False,
         media_seconds: int = 0,
+        media_type: str = "",
     ) -> str:
         """
-        Downloads/analyzes Daniel's own manually sent photos, voice notes, and documents,
+        Downloads/analyzes Daniel's own manually sent photos, stickers, voice notes, and documents,
         caches them in RAM (`last_image_cache`, `image_analysis_cache`, `last_audio_cache`),
         and saves thorough transcripts/descriptions into chat history so Udo understands
         follow-up replies about anything Daniel sent!
@@ -764,39 +1033,58 @@ class AIBrain:
                     self.set_last_audio(chat_name, audio_path=audio_path)
                     print(f"   ⚠️ [Owner VN] Audio in '{chat_name}' had no clear speech/transcript.")
 
-            # 2. Owner's Outgoing Photo -> Pillow Cache + Exhaustive Vision Breakdown
+            # 2. Owner's Outgoing Photo or Sticker -> Pillow Cache + Vision Breakdown
             if image_path and os.path.exists(image_path) and os.path.getsize(image_path) > 0:
+                is_owner_sticker = (str(media_type or "").lower() == "sticker") or image_path.lower().endswith(".webp")
                 img_kb = os.path.getsize(image_path) / 1024.0
                 self.set_usage_context(
                     chat_name=chat_name,
                     sender="You (Manual)",
                     is_group=is_group,
-                    media_info=f"Photo · {img_kb:.1f} KB",
+                    media_info=f"{'Sticker' if is_owner_sticker else 'Photo'} · {img_kb:.1f} KB",
                     is_owner_media=True,
                 )
-                pil_img = None
-                try:
-                    from PIL import Image
-                    with Image.open(image_path) as raw_im:
-                        pil_img = raw_im.copy()
-                except Exception as img_err:
-                    print(f"   ⚠️ [Owner Photo] Could not open '{image_path}': {img_err}")
-
+                pil_img = self.prepare_visual_image(image_path)
                 if pil_img is not None:
                     self.set_last_image(chat_name, pil_img)
-                    desc = self.describe_owner_image(pil_img, caption=caption, chat_name=chat_name)
-                    if desc:
-                        self.set_image_analysis(chat_name, desc)
-                        cap_tag = f"(Caption: {caption}) " if caption else ""
-                        self.history.save_chat(
-                            chat_name,
-                            "Me",
-                            f"[Photo Sent by You {cap_tag}(Visual Analysis)]: {desc}",
-                            quote=quote_text or None,
-                            timestamp=ts_str or None,
+                    if is_owner_sticker:
+                        stk_prompt = (
+                            "Daniel (the WhatsApp owner) just manually sent this sticker in a chat.\n"
+                            "Describe in 1 concise factual sentence what the sticker shows (character/person, facial expression/vibe, and any exact text printed on it)."
                         )
-                        print(f"   🖼️ [Owner Photo Recorded] '{chat_name}': {desc[:120]}...")
-                        summary_parts.append(f"Analyzed your photo: {desc[:70]}")
+                        desc = self._generate_gemma_fallback(
+                            stk_prompt,
+                            image_data=pil_img,
+                            long_output=False,
+                            deep_work=False,
+                            category="owner_sticker_analysis",
+                        )
+                        desc = re.sub(r"\s+", " ", str(desc or "")).strip()[:500]
+                        if desc:
+                            self.set_image_analysis(chat_name, f"Sticker sent by You: {desc}")
+                            self.history.save_chat(
+                                chat_name,
+                                "Me",
+                                f"[Sticker Sent by You (Visual)]: {desc}",
+                                quote=quote_text or None,
+                                timestamp=ts_str or None,
+                            )
+                            print(f"   🎭 [Owner Sticker Recorded] '{chat_name}': {desc[:120]}")
+                            summary_parts.append(f"Analyzed your sticker: {desc[:70]}")
+                    else:
+                        desc = self.describe_owner_image(pil_img, caption=caption, chat_name=chat_name)
+                        if desc:
+                            self.set_image_analysis(chat_name, desc)
+                            cap_tag = f"(Caption: {caption}) " if caption else ""
+                            self.history.save_chat(
+                                chat_name,
+                                "Me",
+                                f"[Photo Sent by You {cap_tag}(Visual Analysis)]: {desc}",
+                                quote=quote_text or None,
+                                timestamp=ts_str or None,
+                            )
+                            print(f"   🖼️ [Owner Photo Recorded] '{chat_name}': {desc[:120]}...")
+                            summary_parts.append(f"Analyzed your photo: {desc[:70]}")
 
             # 3. Owner's Outgoing Document -> Extract Text & Save to History
             if document_path and os.path.exists(document_path) and os.path.getsize(document_path) > 0:
@@ -1094,7 +1382,7 @@ class AIBrain:
         if not text or wants_full_detail or is_coding_or_assignment:
             return text, False, ""
         if re.search(
-            r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
+            r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|QUOTE_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
             text,
             re.IGNORECASE,
         ):
@@ -1513,7 +1801,7 @@ class AIBrain:
         if not txt or full_detail_mode:
             return txt
         if re.search(
-            r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
+            r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|QUOTE_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
             txt,
             re.IGNORECASE,
         ):
@@ -1586,7 +1874,7 @@ class AIBrain:
         if not txt or "```" in txt:
             return txt
         if re.search(
-            r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
+            r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|QUOTE_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
             txt,
             re.IGNORECASE,
         ):
@@ -5734,25 +6022,33 @@ class AIBrain:
             try:
                 db_ref = getattr(self.history, "db", None)
                 if db_ref is not None and hasattr(db_ref, "get_recent_admin_alerts"):
-                    rec_alerts = db_ref.get_recent_admin_alerts(max_age_sec=7200, limit=6)
+                    rec_alerts = list(db_ref.get_recent_admin_alerts(max_age_sec=86400, limit=10) or [])
                     matched_al = None
                     if hasattr(db_ref, "find_matching_admin_alert"):
                         matched_al = db_ref.find_matching_admin_alert(
                             quote_text=quote_text or "",
                             quoted_msg_id=quoted_msg_id or "",
                             user_text=clean_user_msg,
-                            max_age_sec=3600,
+                            max_age_sec=86400,
                         )
+                    if matched_al and all(a.get("id") != matched_al.get("id") for a in rec_alerts):
+                        rec_alerts.insert(0, matched_al)
                     if rec_alerts:
                         al_lines = ["\n*** 📢 RECENT ADMIN ALERTS (QUOTE-REPLY DIRECTLY BACK IN ORIGINAL GROUP OR DM!) ***"]
                         now_ep = time.time()
                         for al in rec_alerts:
-                            age_min = max(0, int((now_ep - float(al.get("created_at") or now_ep)) / 60))
+                            age_sec = max(0, int(now_ep - float(al.get("created_at") or now_ep)))
+                            if age_sec >= 86400:
+                                age_lbl = f"{age_sec // 86400}d ago"
+                            elif age_sec >= 3600:
+                                age_lbl = f"{age_sec // 3600}h ago"
+                            else:
+                                age_lbl = f"{age_sec // 60}m ago"
                             scope_lbl = f"GROUP '{al['source_chat']}'" if al.get("is_group") else f"DM '{al['source_chat']}'"
                             status_lbl = " [already replied]" if al.get("replied") else ""
                             focus_lbl = " 👈 [LIKELY TARGET OF DANIEL'S REPLY!]" if (matched_al and matched_al.get("id") == al.get("id")) else ""
                             al_lines.append(
-                                f"- Alert #{al['id']} ({age_min}m ago{status_lbl}): In {scope_lbl}, "
+                                f"- Alert #{al['id']} ({age_lbl}{status_lbl}): In {scope_lbl}, "
                                 f"sender '{al['sender']}' sent: \"{al['source_text'][:180]}\"{focus_lbl}"
                             )
                         alerts_block = "\n".join(al_lines) + "\n"
@@ -5764,11 +6060,12 @@ class AIBrain:
                 "1. **NO SECRETS:** You are talking to your creator. **NEVER** output `[PERSONAL_ALARM]`. Give a chill answer like 'you own the database'.\n"
                 "2. **META-QUESTIONS:** If he asks about your behavior, talk about your code honestly in clean casual English.\n"
                 "3. **TREAT AS EQUAL:** Do NOT ass-kiss. NEVER call him 'Boss', 'Sir', or 'Creator' in your replies. Speak to him like a normal friend.\n"
-                "4. **REPLYING TO ADMIN ALERTS (QUOTE-REPLY IN ORIGINAL GROUP OR DM — CRITICAL!):**\n"
-                "   - If Daniel tells you to reply to / tell / answer someone from a recent Admin Alert below (e.g. 'Tell Emma whatever you want to tell him', 'tell him I was joking', 'reply him yes', or swipe-replying to an alert):\n"
+                "4. **REPLYING TO ADMIN ALERTS & FAR-PREVIOUS MESSAGES (NATIVE QUOTE-REPLY IN ORIGINAL GROUP OR DM — CRITICAL!):**\n"
+                "   - If Daniel tells you to reply to / tell / answer someone from an Admin Alert below (e.g. 'Tell Emma whatever you want to tell him', 'tell him I was joking', 'reply him yes', or swipe-replying to ANY alert — even an older one):\n"
                 "   - **ALWAYS output `[ALERT_REPLY: <Alert ID> | <Natural WhatsApp reply as Daniel>]`** alongside a short confirmation to Daniel (e.g. `alright quote-replied him in IT settings [ALERT_REPLY: 42 | nothing serious, just teasing you]`)!\n"
-                "   - **HOW IT WORKS:** If the alert came from a **GROUP** (like `IT settings`), `[ALERT_REPLY: <ID> | ...]` automatically goes back into **THAT GROUP** and **QUOTE-REPLIES** that person's exact message! If the alert came from a **DM**, it automatically goes back into **THAT DM** and **QUOTE-REPLIES** their exact message!\n"
-                "   - **NEVER** DM someone privately when the alert came from a Group (unless Daniel explicitly says 'DM him' / 'inbox him' / 'privately')!\n"
+                "   - If Daniel asks you to go back and quote-reply an older message from another Group/DM that is NOT in the Alert list above, output **`[QUOTE_REPLY: <Exact Group or Contact Name> | <Sender Name> | <Keywords from their message> | <Natural WhatsApp reply as Daniel>]`**.\n"
+                "   - **HOW IT WORKS:** If the message came from a **GROUP** (like `IT settings`), Udo goes back into **THAT GROUP** and **QUOTE-REPLIES** that person's exact message (backed by a persistent disk quote store)! If it came from a **DM**, Udo goes back into **THAT DM** and **QUOTE-REPLIES** their exact message!\n"
+                "   - **NEVER** DM someone privately when the message/alert came from a Group (unless Daniel explicitly says 'DM him' / 'inbox him' / 'privately')!\n"
                 "   - **READ THE REAL CONTEXT FIRST:** Ground your reply in what that person actually said in the alert & connected group/DM chat history — NEVER invent random unrelated messages!\n"
                 f"{alerts_block}"
             )
@@ -6506,7 +6803,7 @@ class AIBrain:
                 reply_text
                 and not wants_full_detail
                 and not is_coding_or_assignment
-                and not re.search(r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD)", reply_text, re.IGNORECASE)
+                and not re.search(r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|QUOTE_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD)", reply_text, re.IGNORECASE)
             ):
                 _chat_l = str(chat_name or "").lower()
                 _is_crush = any(v in _chat_l for v in (["royalty", "babe", "my love"] + [x.lower() for x in Config.DM_VIPS]))

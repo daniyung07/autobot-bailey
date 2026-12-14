@@ -56,6 +56,7 @@ const AUTH_DIR = path.resolve(args["auth-dir"] || process.env.BAILEYS_AUTH_DIR |
 const AUTH_BACKUP_DIR = path.join(DATA_DIR, "baileys_auth_backup");
 const LOCK_FILE = path.join(AUTH_DIR, ".worker.lock");
 const DIR_FILE = path.join(DATA_DIR, "jid_directory.json");
+const QUOTE_STORE_FILE = path.join(DATA_DIR, "quote_store.json");
 const VERSION_CACHE_FILE = path.join(PROJECT_DIR, "baileys_worker", "_baileys_version_cache.json");
 const QR_FILE = path.resolve(args["qr-file"] || process.env.WHATSAPP_QR_FILE || path.join(PROJECT_DIR, "whatsapp_qr.png"));
 const DOWNLOADS_DIR = path.resolve(args["downloads-dir"] || path.join(PROJECT_DIR, "downloads"));
@@ -206,11 +207,13 @@ function sanitizeFilename(name, fallback = "file") {
   return (cleaned || fallback).slice(0, 120);
 }
 
-// --- BOUNDED CACHES + PERSISTENT JID DIRECTORY ---
-const MAX_RAW_MSGS = 3000;
+// --- BOUNDED CACHES + PERSISTENT JID DIRECTORY & QUOTE STORE ---
+const MAX_RAW_MSGS = 8000;
+const MAX_PERSISTED_QUOTES = 15000;
 const MAX_DOWNLOADED_MEDIA = 500;
 const MAX_AUDIO_SECONDS = Math.max(1, Number(process.env.MAX_VOICE_NOTE_SECONDS || "60"));
-const rawMessageById = new Map();       // msgId -> full WAMessage
+const rawMessageById = new Map();       // msgId -> full WAMessage (RAM)
+const quoteStubById = new Map();        // msgId -> lightweight Baileys WAMessage stub (persisted on /data)
 const downloadedMediaById = new Map();  // msgId -> { file_path, media_type, bytes, mime }
 const lastMessageByChat = new Map();    // chatJid -> latest incoming WAMessage
 const sentMessageIds = new Set();       // our own outgoing IDs
@@ -242,7 +245,11 @@ async function downloadMessageMediaToDisk(sock, msg, expectedType = "") {
   if (msgId && downloadedMediaById.has(msgId)) {
     const cached = downloadedMediaById.get(msgId);
     if (cached?.file_path && fs.existsSync(cached.file_path)) {
-      if (!expectedType || cached.media_type === expectedType) {
+      const typeOk =
+        !expectedType ||
+        cached.media_type === expectedType ||
+        (expectedType === "image" && cached.media_type === "sticker");
+      if (typeOk) {
         return { ok: true, ...cached, cached: true };
       }
     } else {
@@ -258,6 +265,7 @@ async function downloadMessageMediaToDisk(sock, msg, expectedType = "") {
   let filePrefix = "file";
   let fallbackExt = ".bin";
   let explicitName = "";
+  let isAnimated = false;
 
   if (content.audioMessage) {
     const audioSecs = Number(content.audioMessage.seconds || 0);
@@ -282,6 +290,14 @@ async function downloadMessageMediaToDisk(sock, msg, expectedType = "") {
     targetDir = IMAGES_DIR;
     filePrefix = "img";
     fallbackExt = ".jpg";
+  } else if (content.stickerMessage) {
+    detectedType = "sticker";
+    mime = String(content.stickerMessage.mimetype || "image/webp");
+    maxBytes = 5 * 1024 * 1024;
+    targetDir = IMAGES_DIR;
+    filePrefix = "stk";
+    fallbackExt = ".webp";
+    isAnimated = Boolean(content.stickerMessage.isAnimated);
   } else if (content.documentMessage) {
     detectedType = "document";
     mime = String(content.documentMessage.mimetype || "application/octet-stream");
@@ -294,7 +310,11 @@ async function downloadMessageMediaToDisk(sock, msg, expectedType = "") {
     return { ok: false, error: "no_downloadable_media" };
   }
 
-  if (expectedType && expectedType !== detectedType) {
+  if (
+    expectedType &&
+    expectedType !== detectedType &&
+    !(expectedType === "image" && detectedType === "sticker")
+  ) {
     return { ok: false, error: `media_type_mismatch:${detectedType}` };
   }
 
@@ -325,6 +345,7 @@ async function downloadMessageMediaToDisk(sock, msg, expectedType = "") {
     media_type: detectedType,
     bytes: buf.length,
     mime,
+    is_animated: isAnimated,
   };
   if (msgId) rememberDownloadedMedia(msgId, info);
   return { ok: true, ...info, cached: false };
@@ -445,6 +466,180 @@ function scheduleSaveDirectory() {
   }, 1500);
 }
 
+let quoteSaveTimer = null;
+let quoteStoreDirty = false;
+
+function buildLightQuoteStub(msg) {
+  try {
+    const k = msg?.key;
+    if (!k?.id || !k?.remoteJid || !msg?.message) return null;
+    const key = {
+      remoteJid: String(k.remoteJid),
+      id: String(k.id),
+      fromMe: Boolean(k.fromMe),
+    };
+    if (k.participant) key.participant = String(k.participant);
+    if (k.participantAlt) key.participantAlt = String(k.participantAlt);
+    if (k.remoteJidAlt) key.remoteJidAlt = String(k.remoteJidAlt);
+
+    const isVo = isViewOnceWrapper(msg.message);
+    const content = unwrapNormalMessage(msg.message);
+    if (!content || typeof content !== "object") return null;
+
+    const pickMentions = (carrier) => {
+      const m = carrier?.contextInfo?.mentionedJid;
+      return Array.isArray(m) && m.length > 0 ? { contextInfo: { mentionedJid: m.slice(0, 25).map(String) } } : {};
+    };
+
+    let lightMsg = null;
+    if (typeof content.conversation === "string") {
+      lightMsg = { conversation: content.conversation.slice(0, 1000) };
+    } else if (content.extendedTextMessage) {
+      lightMsg = {
+        extendedTextMessage: {
+          text: String(content.extendedTextMessage.text || "").slice(0, 1000),
+          ...pickMentions(content.extendedTextMessage),
+        },
+      };
+    } else if (content.imageMessage) {
+      lightMsg = {
+        imageMessage: {
+          mimetype: String(content.imageMessage.mimetype || "image/jpeg"),
+          ...(content.imageMessage.caption ? { caption: String(content.imageMessage.caption).slice(0, 600) } : {}),
+          ...pickMentions(content.imageMessage),
+        },
+      };
+    } else if (content.videoMessage) {
+      lightMsg = {
+        videoMessage: {
+          mimetype: String(content.videoMessage.mimetype || "video/mp4"),
+          seconds: Number(content.videoMessage.seconds || 0),
+          ...(content.videoMessage.caption ? { caption: String(content.videoMessage.caption).slice(0, 600) } : {}),
+          ...pickMentions(content.videoMessage),
+        },
+      };
+    } else if (content.audioMessage) {
+      lightMsg = {
+        audioMessage: {
+          mimetype: String(content.audioMessage.mimetype || "audio/ogg; codecs=opus"),
+          seconds: Number(content.audioMessage.seconds || 0),
+          ptt: Boolean(content.audioMessage.ptt),
+        },
+      };
+    } else if (content.stickerMessage) {
+      lightMsg = {
+        stickerMessage: {
+          mimetype: String(content.stickerMessage.mimetype || "image/webp"),
+          isAnimated: Boolean(content.stickerMessage.isAnimated),
+        },
+      };
+    } else if (content.documentMessage) {
+      lightMsg = {
+        documentMessage: {
+          mimetype: String(content.documentMessage.mimetype || "application/octet-stream"),
+          fileName: String(content.documentMessage.fileName || "document").slice(0, 180),
+          ...(content.documentMessage.caption ? { caption: String(content.documentMessage.caption).slice(0, 500) } : {}),
+        },
+      };
+    } else if (content.locationMessage || content.liveLocationMessage) {
+      const loc = content.locationMessage || content.liveLocationMessage;
+      lightMsg = {
+        locationMessage: {
+          degreesLatitude: Number(loc.degreesLatitude || 0),
+          degreesLongitude: Number(loc.degreesLongitude || 0),
+          ...(loc.name ? { name: String(loc.name).slice(0, 120) } : {}),
+          ...(loc.address ? { address: String(loc.address).slice(0, 200) } : {}),
+        },
+      };
+    } else if (content.buttonsResponseMessage?.selectedDisplayText) {
+      lightMsg = {
+        buttonsResponseMessage: {
+          selectedDisplayText: String(content.buttonsResponseMessage.selectedDisplayText).slice(0, 300),
+        },
+      };
+    } else if (content.listResponseMessage?.title) {
+      lightMsg = {
+        listResponseMessage: {
+          title: String(content.listResponseMessage.title).slice(0, 300),
+        },
+      };
+    } else {
+      const txt = extractTextFromContent(content);
+      if (txt) {
+        lightMsg = { conversation: txt.slice(0, 1000) };
+      } else {
+        return null;
+      }
+    }
+
+    if (isVo) {
+      lightMsg = { viewOnceMessageV2: { message: lightMsg } };
+    }
+
+    const tsNum = Number(msg.messageTimestamp?.low ?? msg.messageTimestamp ?? 0) || Math.floor(Date.now() / 1000);
+    return {
+      key,
+      message: lightMsg,
+      messageTimestamp: tsNum,
+      ...(msg.pushName ? { pushName: String(msg.pushName).slice(0, 80) } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function loadPersistentQuoteStore() {
+  try {
+    if (!fs.existsSync(QUOTE_STORE_FILE)) return;
+    const data = JSON.parse(fs.readFileSync(QUOTE_STORE_FILE, "utf8"));
+    const items = Array.isArray(data?.items) ? data.items : [];
+    for (const stub of items) {
+      const sid = stub?.key?.id;
+      if (sid && stub?.key?.remoteJid && stub?.message) {
+        quoteStubById.set(String(sid), stub);
+      }
+    }
+    while (quoteStubById.size > MAX_PERSISTED_QUOTES) {
+      const oldestKey = quoteStubById.keys().next().value;
+      if (!oldestKey) break;
+      quoteStubById.delete(oldestKey);
+    }
+    log("Loaded persistent quote store (%d message stubs).", quoteStubById.size);
+  } catch (err) {
+    logWarn("Persistent quote store load skipped: %s", err?.message || err);
+  }
+}
+
+function flushPersistentQuoteStore() {
+  if (quoteSaveTimer) {
+    clearTimeout(quoteSaveTimer);
+    quoteSaveTimer = null;
+  }
+  if (!quoteStoreDirty) return;
+  quoteStoreDirty = false;
+  try {
+    const payload = {
+      updated_at: new Date().toISOString(),
+      count: quoteStubById.size,
+      items: Array.from(quoteStubById.values()),
+    };
+    const tmp = `${QUOTE_STORE_FILE}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(payload), "utf8");
+    fs.renameSync(tmp, QUOTE_STORE_FILE);
+  } catch (err) {
+    logWarn("Persistent quote store write failed: %s", err?.message || err);
+  }
+}
+
+function scheduleSaveQuoteStore() {
+  quoteStoreDirty = true;
+  if (quoteSaveTimer) return;
+  quoteSaveTimer = setTimeout(() => {
+    quoteSaveTimer = null;
+    flushPersistentQuoteStore();
+  }, 2500);
+}
+
 function cacheRawMessage(msg) {
   const id = msg?.key?.id;
   const chatJid = msg?.key?.remoteJid ? (jidNormalizedUser(msg.key.remoteJid) || msg.key.remoteJid) : "";
@@ -453,6 +648,16 @@ function cacheRawMessage(msg) {
     if (rawMessageById.size > MAX_RAW_MSGS) {
       const oldestKey = rawMessageById.keys().next().value;
       if (oldestKey) rawMessageById.delete(oldestKey);
+    }
+    const stub = buildLightQuoteStub(msg);
+    if (stub) {
+      if (quoteStubById.has(id)) quoteStubById.delete(id);
+      quoteStubById.set(id, stub);
+      if (quoteStubById.size > MAX_PERSISTED_QUOTES) {
+        const oldestStubKey = quoteStubById.keys().next().value;
+        if (oldestStubKey) quoteStubById.delete(oldestStubKey);
+      }
+      scheduleSaveQuoteStore();
     }
   }
   if (chatJid && !msg?.key?.fromMe) {
@@ -655,16 +860,30 @@ async function sendWithPreservedQuoteMentions(sock, jid, content, sendOpts) {
 
 function verifyQuotedMessage(replyToId, jid, extraChatJids, expectedQuoteText, requireQuote) {
   if (!replyToId) {
-    return requireQuote ? { ok: false, reason: "quote_missing_id" } : { ok: true, quoted: null };
+    return requireQuote ? { ok: false, reason: "quote_missing_id" } : { ok: true, quoted: null, source: "" };
   }
-  const quoted = rawMessageById.get(replyToId);
+  let quoted = rawMessageById.get(replyToId);
+  let source = quoted ? "ram" : "";
   if (!quoted) {
-    return requireQuote ? { ok: false, reason: "quote_not_in_cache" } : { ok: true, quoted: null };
+    quoted = quoteStubById.get(replyToId);
+    if (quoted) source = "disk";
+  }
+  if (!quoted) {
+    return requireQuote ? { ok: false, reason: "quote_not_in_cache" } : { ok: true, quoted: null, source: "" };
   }
   const qRawJid = quoted?.key?.remoteJid || "";
+  const qAltJid = quoted?.key?.remoteJidAlt || "";
   const qNormJid = qRawJid ? (jidNormalizedUser(qRawJid) || qRawJid) : "";
-  const allowedKeys = chatLookupKeys([jid, ...(Array.isArray(extraChatJids) ? extraChatJids : [])]);
-  const qKeys = chatLookupKeys([qRawJid, qNormJid]);
+  const qAltNorm = qAltJid ? (jidNormalizedUser(qAltJid) || qAltJid) : "";
+  const qMappedPhone = (qNormJid && lidToPhoneMap.get(qNormJid)) || (qRawJid && lidToPhoneMap.get(qRawJid)) || "";
+  const allowedList = [jid, ...(Array.isArray(extraChatJids) ? extraChatJids : [])];
+  for (const cand of [...allowedList]) {
+    const nc = cand ? (jidNormalizedUser(cand) || cand) : "";
+    const mp = (nc && lidToPhoneMap.get(nc)) || "";
+    if (mp) allowedList.push(mp);
+  }
+  const allowedKeys = chatLookupKeys(allowedList);
+  const qKeys = chatLookupKeys([qRawJid, qNormJid, qAltJid, qAltNorm, qMappedPhone]);
   let sameChat = false;
   for (const k of qKeys) {
     if (allowedKeys.has(k)) {
@@ -701,7 +920,7 @@ function verifyQuotedMessage(replyToId, jid, extraChatJids, expectedQuoteText, r
       }
     }
   }
-  return { ok: true, quoted };
+  return { ok: true, quoted, source };
 }
 
 function extractLocationFromContent(content) {
@@ -1307,22 +1526,32 @@ function startControlServer() {
         }
 
         const sendOpts = {};
+        let quoteSource = "";
         const expectedQuoteText = String(body.expected_quote_text || "").trim();
         const requireQuote = Boolean(body.require_quote);
         if (replyToId || requireQuote) {
           const qCheck = verifyQuotedMessage(replyToId, jid, [readJid, ...extraJids], expectedQuoteText, requireQuote);
           if (!qCheck.ok) {
             log(`Quote guard blocked /send-text (${qCheck.reason}) for ${jid} replyToId=${replyToId}`);
-            return sendJson(res, 200, { ok: false, aborted: qCheck.reason });
+            return sendJson(res, 200, { ok: false, aborted: qCheck.reason, quoted_attached: false });
           }
-          if (qCheck.quoted) sendOpts.quoted = qCheck.quoted;
+          if (qCheck.quoted) {
+            sendOpts.quoted = qCheck.quoted;
+            quoteSource = qCheck.source || "ram";
+          }
         }
 
         trackPendingBotSend([jid, readJid, ...extraJids], text);
         const sent = await sendWithPreservedQuoteMentions(activeSock, jid, { text }, sendOpts);
         trackSentId(sent?.key?.id);
+        if (sent?.key?.id) cacheRawMessage(sent);
         scheduleIdleUnavailable(activeSock);
-        return sendJson(res, 200, { ok: true, id: sent?.key?.id || "" });
+        return sendJson(res, 200, {
+          ok: true,
+          id: sent?.key?.id || "",
+          quoted_attached: Boolean(sendOpts.quoted),
+          quote_source: quoteSource,
+        });
       }
 
       if (req.method === "POST" && pathname === "/send-file") {
@@ -1360,13 +1589,17 @@ function startControlServer() {
         const fileName = path.basename(filePath);
         const mimetype = guessMimeFromPath(filePath);
         const sendOpts = {};
+        let quoteSource = "";
         if (replyToId || requireQuote) {
           const qCheck = verifyQuotedMessage(replyToId, jid, [readJid, ...extraJids], expectedQuoteText, requireQuote);
           if (!qCheck.ok) {
             log(`Quote guard blocked /send-file (${qCheck.reason}) for ${jid} replyToId=${replyToId}`);
-            return sendJson(res, 200, { ok: false, aborted: qCheck.reason });
+            return sendJson(res, 200, { ok: false, aborted: qCheck.reason, quoted_attached: false });
           }
-          if (qCheck.quoted) sendOpts.quoted = qCheck.quoted;
+          if (qCheck.quoted) {
+            sendOpts.quoted = qCheck.quoted;
+            quoteSource = qCheck.source || "ram";
+          }
         }
 
         let payload;
@@ -1392,8 +1625,14 @@ function startControlServer() {
         trackPendingBotSend([jid, readJid, ...extraJids], caption || "");
         const sent = await sendWithPreservedQuoteMentions(activeSock, jid, payload, sendOpts);
         trackSentId(sent?.key?.id);
+        if (sent?.key?.id) cacheRawMessage(sent);
         scheduleIdleUnavailable(activeSock);
-        return sendJson(res, 200, { ok: true, id: sent?.key?.id || "" });
+        return sendJson(res, 200, {
+          ok: true,
+          id: sent?.key?.id || "",
+          quoted_attached: Boolean(sendOpts.quoted),
+          quote_source: quoteSource,
+        });
       }
 
       if (req.method === "POST" && pathname === "/react") {
@@ -1408,7 +1647,9 @@ function startControlServer() {
         const readJid = body.read_jid ? (jidNormalizedUser(body.read_jid) || body.read_jid) : jid;
         const extraJids = Array.isArray(body.extra_jids) ? body.extra_jids : [];
         const abortAfterMs = Number(body.abort_if_owner_replied_after_ms || 0);
-        const raw = (msgId && rawMessageById.get(msgId)) || (jid && lastMessageByChat.get(jid));
+        const raw =
+          (msgId && (rawMessageById.get(msgId) || quoteStubById.get(msgId))) ||
+          (jid && lastMessageByChat.get(jid));
         if (!jid || !raw?.key) {
           return sendJson(res, 400, { ok: false, error: "target message key not found" });
         }
@@ -1430,7 +1671,9 @@ function startControlServer() {
         }
         const jid = body.jid ? (jidNormalizedUser(body.jid) || body.jid) : "";
         const msgId = String(body.msg_id || "").trim();
-        const raw = (msgId && rawMessageById.get(msgId)) || (jid && lastMessageByChat.get(jid));
+        const raw =
+          (msgId && (rawMessageById.get(msgId) || quoteStubById.get(msgId))) ||
+          (jid && lastMessageByChat.get(jid));
         if (!jid || !raw?.key) {
           return sendJson(res, 400, { ok: false, error: "chat or message not found for mark-unread" });
         }
@@ -1496,6 +1739,7 @@ function shutdown(reason = "Stopped", exitCode = 0) {
   connStatus = "STOPPED";
   if (idleOfflineTimer) clearTimeout(idleOfflineTimer);
   if (dirSaveTimer) clearTimeout(dirSaveTimer);
+  flushPersistentQuoteStore();
   unlinkSafe(QR_FILE);
   releaseAuthLock();
   log("Shutting down (code=%d): %s", exitCode, reason);
@@ -2258,6 +2502,9 @@ async function startSocket() {
             ownerMediaType = "video";
           } else if (content.stickerMessage) {
             ownerMediaType = "sticker";
+            if (!isGroup) {
+              downloadKind = "sticker";
+            }
           } else if (outLoc) {
             ownerMediaType = "location";
           }
@@ -2274,7 +2521,7 @@ async function startSocket() {
           } else if (ownerMediaType === "video") {
             displayOut = ownerText ? `[Video Sent by You] ${ownerText}` : "[Video Sent by You]";
           } else if (ownerMediaType === "sticker") {
-            displayOut = "[Sticker]";
+            displayOut = "[Sticker Sent by You]";
           } else if (ownerMediaType === "location") {
             const locLabel = [outLoc?.name, outLoc?.address].filter(Boolean).join(" - ");
             displayOut = locLabel ? `[Location Shared: ${locLabel}]` : "[Location Shared]";
@@ -2300,7 +2547,7 @@ async function startSocket() {
             timestamp_epoch: msgTs,
           });
 
-          // Asynchronously download owner's outgoing photo / voice note / document so Python analyzes & records it!
+          // Asynchronously download owner's outgoing photo / sticker / voice note / document so Python analyzes & records it!
           if (downloadKind) {
             (async () => {
               try {
@@ -2324,7 +2571,7 @@ async function startSocket() {
                     media_seconds: ownerMediaSeconds,
                     media_filename: ownerMediaFilename,
                     media_followup: true,
-                    image_path: downloadKind === "image" ? dl.file_path : "",
+                    image_path: (downloadKind === "image" || downloadKind === "sticker") ? dl.file_path : "",
                     audio_path: downloadKind === "audio" ? dl.file_path : "",
                     document_path: downloadKind === "document" ? dl.file_path : "",
                     is_group: isGroup,
@@ -2408,6 +2655,7 @@ async function startSocket() {
         let mediaSeconds = 0;
         let mediaBytes = 0;
         let mediaFilename = "";
+        let mediaIsAnimated = false;
         let quoteText = "";
         let quotedMsgId = "";
         let quotedMediaType = "";
@@ -2493,6 +2741,27 @@ async function startSocket() {
           const idTag = sanitizeFilename(msg.key.id || String(Date.now()), "msg").slice(-10);
 
           if (content.stickerMessage) {
+            mediaType = "sticker";
+            mediaMime = String(content.stickerMessage.mimetype || "image/webp");
+            mediaBytes = Number(content.stickerMessage.fileLength?.low ?? content.stickerMessage.fileLength ?? 0);
+            mediaIsAnimated = Boolean(content.stickerMessage.isAnimated);
+            if (!isGroup) {
+              try {
+                const dl = await downloadMessageMediaToDisk(sock, msg, "sticker");
+                if (dl.ok && dl.file_path) {
+                  imagePath = dl.file_path;
+                  mediaBytes = dl.bytes || mediaBytes;
+                  log(
+                    "Downloaded DM %s sticker (%s KB): %s",
+                    mediaIsAnimated ? "animated" : "static",
+                    (dl.bytes / 1024).toFixed(1),
+                    path.basename(imagePath)
+                  );
+                }
+              } catch (err) {
+                logWarn("Sticker download skipped: %s", err?.message || err);
+              }
+            }
             text = text || "[Sticker]";
           } else if (content.videoMessage) {
             mediaType = "video";
@@ -2588,6 +2857,7 @@ async function startSocket() {
           media_seconds: mediaSeconds,
           media_bytes: mediaBytes,
           media_filename: mediaFilename,
+          media_is_animated: mediaIsAnimated,
         });
       } catch (err) {
         logWarn("Inbound error: %s", err?.message || err);
@@ -2603,6 +2873,7 @@ async function startSocket() {
 
 acquireAuthLock();
 loadPersistentDirectory();
+loadPersistentQuoteStore();
 startSocket().catch((err) => {
   logWarn("Fatal startup error: %s", err?.message || err);
   shutdown("Fatal startup error", 42);

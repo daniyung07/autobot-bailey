@@ -275,6 +275,24 @@ class UdoDB:
             c.execute('''CREATE INDEX IF NOT EXISTS idx_admin_alerts_admin_msg
                          ON admin_alerts(admin_msg_id)''')
 
+            # 17. Chat Message ID Index (maps historical messages across all chats -> WhatsApp msg_id for far-previous quotes)
+            c.execute('''CREATE TABLE IF NOT EXISTS chat_msg_index (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            created_at REAL NOT NULL,
+                            msg_id TEXT NOT NULL,
+                            chat_name TEXT NOT NULL,
+                            chat_jid TEXT DEFAULT '',
+                            is_group INTEGER DEFAULT 0,
+                            sender TEXT DEFAULT '',
+                            text TEXT DEFAULT ''
+                        )''')
+            c.execute('''CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_msg_unique_id
+                         ON chat_msg_index(msg_id)''')
+            c.execute('''CREATE INDEX IF NOT EXISTS idx_chat_msg_chat_time
+                         ON chat_msg_index(chat_name, created_at DESC)''')
+            c.execute('''CREATE INDEX IF NOT EXISTS idx_chat_msg_jid_time
+                         ON chat_msg_index(chat_jid, created_at DESC)''')
+
             conn.commit()
         finally:
             conn.close()
@@ -2056,9 +2074,9 @@ class UdoDB:
                             COALESCE(SUM(thoughts_tokens), 0),
                             COALESCE(SUM(output_tokens), 0),
                             COALESCE(SUM(total_tokens), 0),
-                            COALESCE(SUM(CASE WHEN category IN ('image_analysis', 'owner_image_analysis') OR image_tokens > 0 THEN 1 ELSE 0 END), 0),
+                            COALESCE(SUM(CASE WHEN category IN ('image_analysis', 'owner_image_analysis', 'sticker_analysis', 'owner_sticker_analysis') OR image_tokens > 0 THEN 1 ELSE 0 END), 0),
                             COALESCE(SUM(CASE WHEN category IN ('audio_analysis', 'owner_audio_analysis') OR audio_tokens > 0 THEN 1 ELSE 0 END), 0),
-                            COALESCE(SUM(CASE WHEN category IN ('image_analysis', 'owner_image_analysis') OR image_tokens > 0 THEN total_tokens ELSE 0 END), 0),
+                            COALESCE(SUM(CASE WHEN category IN ('image_analysis', 'owner_image_analysis', 'sticker_analysis', 'owner_sticker_analysis') OR image_tokens > 0 THEN total_tokens ELSE 0 END), 0),
                             COALESCE(SUM(CASE WHEN category IN ('audio_analysis', 'owner_audio_analysis') OR audio_tokens > 0 THEN total_tokens ELSE 0 END), 0),
                             COALESCE(SUM(CASE WHEN category = 'video_analysis' THEN 1 ELSE 0 END), 0),
                             COALESCE(SUM(CASE WHEN category = 'video_analysis' THEN total_tokens ELSE 0 END), 0)
@@ -2167,7 +2185,7 @@ class UdoDB:
                            thoughts_tokens, output_tokens, total_tokens, latency_ms, media_info,
                            COALESCE(content_summary, '')
                     FROM token_usage_logs
-                    WHERE category IN ('image_analysis', 'owner_image_analysis', 'audio_analysis', 'owner_audio_analysis', 'video_analysis')
+                    WHERE category IN ('image_analysis', 'owner_image_analysis', 'sticker_analysis', 'owner_sticker_analysis', 'audio_analysis', 'owner_audio_analysis', 'video_analysis')
                        OR image_tokens > 0 OR audio_tokens > 0
                     ORDER BY created_at DESC, id DESC
                     LIMIT 40
@@ -2465,13 +2483,13 @@ class UdoDB:
         quote_text: str = "",
         quoted_msg_id: str = "",
         user_text: str = "",
-        max_age_sec: int = 3600,
+        max_age_sec: int = 86400,
     ):
         """
         Finds the exact Admin Alert Daniel is replying to:
-        1. Exact WhatsApp swipe-reply match via quoted_msg_id == admin_msg_id.
-        2. Quote-text match (when Daniel swipe-replied to an alert bubble).
-        3. Name/sender/chat match against recent alerts (prefers unreplied, newest first;
+        1. Exact WhatsApp swipe-reply match via quoted_msg_id == admin_msg_id (UNLIMITED age).
+        2. Quote-text match (when Daniel swipe-replied to an alert bubble, checks recent + archive up to 200 alerts).
+        3. Name/sender/chat match against alerts within max_age_sec (default 24h; prefers unreplied, newest first;
            supports short prefixes like 'emma' -> 'EMMANUEL Class Rep').
         """
         import re as _re
@@ -2481,14 +2499,19 @@ class UdoDB:
             if exact:
                 return exact
 
-        alerts = self.get_recent_admin_alerts(max_age_sec=max_age_sec, limit=15)
-        if not alerts:
-            return None
+        alerts = self.get_recent_admin_alerts(max_age_sec=max_age_sec, limit=40)
 
-        # 2. Match quote_text if Daniel swipe-replied to an alert bubble
+        # 2. Match quote_text if Daniel swipe-replied to an alert bubble (even if >24h old!)
         q_low = str(quote_text or "").strip().lower()
         if q_low and len(q_low) >= 6:
-            for a in alerts:
+            search_pool = list(alerts)
+            if len(search_pool) < 200:
+                archive_alerts = self.get_recent_admin_alerts(max_age_sec=365 * 86400, limit=200)
+                seen_ids = {a["id"] for a in search_pool}
+                for aa in archive_alerts:
+                    if aa["id"] not in seen_ids:
+                        search_pool.append(aa)
+            for a in search_pool:
                 st = str(a.get("source_text") or "").strip().lower()
                 at = str(a.get("alert_text") or "").strip().lower()
                 sc = str(a.get("source_chat") or "").strip().lower()
@@ -2499,6 +2522,9 @@ class UdoDB:
                     return a
                 if sc and sn and (sc in q_low) and (sn[:12] in q_low):
                     return a
+
+        if not alerts:
+            return None
 
         # 3. Match target_hint or user_text against sender / source_chat (unreplied first, then replied)
         probe_str = " ".join(x for x in (str(target_hint or "").strip(), str(user_text or "").strip()) if x).lower()
@@ -2540,15 +2566,164 @@ class UdoDB:
                 if len(pw) >= 4 and ((s_clean and pw in s_clean) or (c_clean and pw in c_clean)):
                     return a
 
-        # 3B. Pronoun-only fallback ("reply him", "tell him I'm busy", "answer her") -> latest alert within 15 min
+        # 3B. Pronoun-only fallback ("reply him", "tell him I'm busy", "answer her") -> latest alert within 20 min
         pronoun_reply = bool(
             not target_hint
             and _re.search(r"\b(?:reply|tell|answer|respond\s+to)\s+(?:him|her|them)\b", probe_str)
         )
-        if pronoun_reply and ordered and (time.time() - float(ordered[0].get("created_at") or 0.0)) <= 900.0:
+        if pronoun_reply and ordered and (time.time() - float(ordered[0].get("created_at") or 0.0)) <= 1200.0:
             return ordered[0]
 
         return None
+
+    # --- CHAT MESSAGE ID INDEX (FAR-PREVIOUS QUOTE-REPLY LOOKUP) ---
+    def record_chat_message_id(
+        self,
+        msg_id: str,
+        chat_name: str,
+        chat_jid: str = "",
+        is_group: bool = False,
+        sender: str = "",
+        text: str = "",
+        created_at: float = None,
+    ):
+        mid = str(msg_id or "").strip()
+        cname = str(chat_name or "").strip()
+        if not mid or not cname:
+            return False
+        ts = float(created_at or time.time())
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    INSERT OR REPLACE INTO chat_msg_index
+                        (created_at, msg_id, chat_name, chat_jid, is_group, sender, text)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        ts,
+                        mid[:120],
+                        cname[:160],
+                        str(chat_jid or "").strip()[:120],
+                        1 if is_group else 0,
+                        str(sender or "").strip()[:160],
+                        str(text or "").strip()[:600],
+                    ),
+                )
+                # Keep table bounded to latest 20,000 indexed messages (lightweight ~3 MB max)
+                c.execute("SELECT COUNT(*) FROM chat_msg_index")
+                cnt = int((c.fetchone() or [0])[0] or 0)
+                if cnt > 20500:
+                    c.execute(
+                        """
+                        DELETE FROM chat_msg_index
+                        WHERE id NOT IN (
+                            SELECT id FROM chat_msg_index ORDER BY created_at DESC, id DESC LIMIT 20000
+                        )
+                        """
+                    )
+                conn.commit()
+                return True
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return False
+
+    def find_chat_message_for_quote(
+        self,
+        chat_name: str = "",
+        chat_jid: str = "",
+        sender_hint: str = "",
+        text_hint: str = "",
+        limit: int = 250,
+    ):
+        """
+        Finds a historical WhatsApp message (msg_id, chat_jid, text, sender) from chat_msg_index
+        so Udo can accurately native quote-reply even far-previous messages that weren't Admin Alerts.
+        """
+        import re as _re
+
+        cname = str(chat_name or "").strip().lower()
+        cjid = str(chat_jid or "").strip()
+        if not cname and not cjid:
+            return None
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                if cjid:
+                    c.execute(
+                        """
+                        SELECT msg_id, chat_name, chat_jid, is_group, sender, text, created_at
+                        FROM chat_msg_index
+                        WHERE chat_jid = ? OR LOWER(chat_name) = ?
+                        ORDER BY created_at DESC, id DESC
+                        LIMIT ?
+                        """,
+                        (cjid, cname, max(20, int(limit or 250))),
+                    )
+                else:
+                    c.execute(
+                        """
+                        SELECT msg_id, chat_name, chat_jid, is_group, sender, text, created_at
+                        FROM chat_msg_index
+                        WHERE LOWER(chat_name) = ? OR LOWER(chat_name) LIKE ?
+                        ORDER BY created_at DESC, id DESC
+                        LIMIT ?
+                        """,
+                        (cname, f"%{cname}%", max(20, int(limit or 250))),
+                    )
+                return c.fetchall()
+            finally:
+                conn.close()
+
+        try:
+            rows = self._execute_with_retry(op)
+        except Exception:
+            return None
+        if not rows:
+            return None
+
+        s_hint = _re.sub(r"[^a-z0-9]", "", str(sender_hint or "").lower())
+        t_words = [w for w in _re.findall(r"[a-z0-9]{3,}", str(text_hint or "").lower()) if w not in ("the", "and", "for", "that", "this", "with", "you")]
+
+        best_row = None
+        best_score = -1
+        for r in rows:
+            mid, r_chat, r_jid, r_grp, r_sender, r_text, r_ts = r
+            score = 0
+            rs_clean = _re.sub(r"[^a-z0-9]", "", str(r_sender or "").lower())
+            rt_low = str(r_text or "").lower()
+            if s_hint:
+                if s_hint in rs_clean or rs_clean in s_hint:
+                    score += 4
+                else:
+                    continue
+            if t_words:
+                hits = sum(1 for w in t_words if w in rt_low)
+                if hits == 0:
+                    continue
+                score += hits * 3
+            if score > best_score:
+                best_score = score
+                best_row = {
+                    "msg_id": mid,
+                    "chat_name": r_chat,
+                    "chat_jid": r_jid,
+                    "is_group": bool(r_grp),
+                    "sender": r_sender,
+                    "text": r_text,
+                    "created_at": float(r_ts or 0.0),
+                }
+        return best_row
+
 
 
 

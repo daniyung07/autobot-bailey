@@ -519,8 +519,11 @@ class BaileysBot:
             return False
         if res and res.get("ok"):
             self.last_sent_msg_id = str(res.get("id") or "")
+            quoted_ok = bool(res.get("quoted_attached")) if "quoted_attached" in res else bool(target_reply_id)
+            quote_src = str(res.get("quote_source") or "")
+            self.last_quote_attached = quoted_ok
             self.pending_read_ids = []
-            q_tag = " [Quoted]" if target_reply_id else ""
+            q_tag = f" [Quoted{f':{quote_src}' if quote_src else ''}]" if quoted_ok else (" [Unquoted]" if target_reply_id else "")
             print(f"   ✅ [Baileys] Sent{q_tag}: {clean_text}")
             self._emit_activity("out", self.current_contact, clean_text)
             return True
@@ -600,7 +603,7 @@ class BaileysBot:
             timeout=35.0,
         )
         if isinstance(res, dict) and res.get("ok") and res.get("file_path"):
-            if res.get("media_type") == "image":
+            if res.get("media_type") in ("image", "sticker"):
                 self.last_image_path = res["file_path"]
             return res
         return res if isinstance(res, dict) else {"ok": False, "error": "download_failed"}
@@ -698,6 +701,7 @@ class BaileysBot:
         reply_to_id: str = "",
         expected_quote_text: str = "",
         is_group: bool = None,
+        require_quote: bool = None,
     ):
         """
         Sends a cross-chat message (or native WhatsApp quote-reply) directly to another contact
@@ -729,6 +733,8 @@ class BaileysBot:
 
         typing_segments = self.pacer.build_typing_segments_ms(clean_text, 1.4)
         clean_reply_id = str(reply_to_id or "").strip()
+        target_is_group = (is_group is True) or target_jid.endswith("@g.us")
+        strict_quote = bool(target_is_group and clean_reply_id) if require_quote is None else bool(require_quote and clean_reply_id)
         payload = {
             "jid": target_jid,
             "text": clean_text,
@@ -738,17 +744,21 @@ class BaileysBot:
         if clean_reply_id:
             payload["reply_to_id"] = clean_reply_id
             payload["expected_quote_text"] = str(expected_quote_text or "")
-            payload["require_quote"] = False
+            payload["require_quote"] = strict_quote
 
         res = self._post("/send-text", payload, timeout=max(30.0, (sum(typing_segments) / 1000.0) + 20.0))
         if isinstance(res, dict) and res.get("ok"):
             if hasattr(self.pacer, "record_sent"):
                 self.pacer.record_sent(target_jid)
-            q_tag = " [Quoted]" if clean_reply_id else ""
-            scope_tag = " (Group)" if (is_group is True or target_jid.endswith("@g.us")) else ""
+            quoted_ok = bool(res.get("quoted_attached")) if "quoted_attached" in res else bool(clean_reply_id)
+            quote_src = str(res.get("quote_source") or "")
+            self.last_quote_attached = quoted_ok
+            q_tag = f" [Quoted{f':{quote_src}' if quote_src else ''}]" if quoted_ok else (" [Unquoted fallback]" if clean_reply_id else "")
+            scope_tag = " (Group)" if target_is_group else ""
             print(f"   🔗 [Cross-Chat] Sent{q_tag} to '{canonical_name}'{scope_tag} ({target_jid}): {clean_text[:120]}")
             self._emit_activity("out", f"Cross-Chat -> {canonical_name}", clean_text)
             return True, target_jid, canonical_name, ""
+        self.last_quote_attached = False
         err = (res or {}).get("error", (res or {}).get("aborted", "send_failed")) if isinstance(res, dict) else "send_failed"
         print(f"   ❌ [Cross-Chat] Send to '{canonical_name}' failed: {err}")
         return False, target_jid, canonical_name, str(err)

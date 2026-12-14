@@ -1257,7 +1257,51 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
 
     # --- 5. EXECUTE REPLY ---
     if should_reply:
-        if "[sticker]" in msg_lower and not is_mentioned:
+        if "[sticker]" in msg_lower:
+            if not is_mentioned:
+                return None
+            # Direct reply to Udo with a sticker in a Group -> download on-demand and analyze via Gemma 4!
+            if quote_id and hasattr(bot, "download_media") and hasattr(brain, "analyze_sticker_and_decide"):
+                dl = bot.download_media(quote_id, "sticker")
+                if isinstance(dl, dict) and dl.get("ok") and dl.get("file_path"):
+                    stk_img = brain.prepare_visual_image(dl["file_path"])
+                    if stk_img is not None:
+                        print(f"   🎭 [Group Sticker] Analyzing direct-reply sticker from {sender} via Gemma 4...")
+                        stk_res = brain.analyze_sticker_and_decide(
+                            stk_img,
+                            chat_name=group_name,
+                            sender=sender,
+                            quote_text=quote_text or "",
+                            is_group=True,
+                            is_admin=False,
+                            is_animated=bool(dl.get("is_animated")),
+                        )
+                        stk_act = stk_res.get("action") or "ignore"
+                        stk_emoji = stk_res.get("emoji") or ""
+                        stk_reply = stk_res.get("reply") or ""
+                        print(
+                            f"   🎭 [Group Sticker Decision] '{stk_res.get('description', '')[:80]}' -> "
+                            f"action={stk_act}, emoji={stk_emoji or '-'}, reply='{stk_reply[:50]}'"
+                        )
+                        if hasattr(bot, "should_abort_reply") and bot.should_abort_reply():
+                            return "[OWNER_MANUAL_REPLY]"
+                        if stk_act in ("react", "react_and_reply") and stk_emoji:
+                            bot.react_to_message(quote_id, emoji_char=stk_emoji)
+                        if stk_act in ("reply", "react_and_reply") and stk_reply:
+                            sent_ok = bot.send_msg(
+                                stk_reply,
+                                quote_el=quote_id,
+                                typing_time=calculate_typing_delay(stk_reply),
+                                reply_to_id=quote_id,
+                                is_group=True,
+                                expected_quote_text="",
+                            )
+                            if sent_ok:
+                                _record_group_any_reply(group_name, is_organic=False)
+                                return stk_reply
+                        if stk_act == "react" and stk_emoji:
+                            _record_group_any_reply(group_name, is_organic=False)
+                            return f"[Reaction Sent: {stk_emoji}]"
             return None
 
         if locked_quote["msg_id"]:

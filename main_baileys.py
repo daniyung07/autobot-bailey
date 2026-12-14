@@ -173,6 +173,12 @@ def _load_pil_image(image_path: str):
     if not image_path or not os.path.exists(image_path):
         return None
     try:
+        prepared = AIBrain.prepare_visual_image(image_path)
+        if prepared is not None:
+            return prepared
+    except Exception:
+        pass
+    try:
         img = Image.open(image_path)
         img.load()
         return img
@@ -288,6 +294,12 @@ def _format_inbound_media_info(m: dict) -> str:
             parts.append(f"{m_sec}s VN")
         else:
             parts.append("Voice Note")
+        if m_bytes > 0:
+            parts.append(f"{m_bytes / 1024.0:.1f} KB")
+        return " · ".join(parts)
+
+    if m_type == "sticker":
+        parts = ["Animated Sticker" if m.get("media_is_animated") else "Sticker"]
         if m_bytes > 0:
             parts.append(f"{m_bytes / 1024.0:.1f} KB")
         return " · ".join(parts)
@@ -638,6 +650,7 @@ class UdoBaileysProcessor:
                 return
 
             owner_media_sec = int(ev.get("media_seconds") or 0)
+            owner_media_type = str(ev.get("media_type") or "").strip().lower()
 
             def _analyze_owner_media_bg():
                 try:
@@ -652,6 +665,7 @@ class UdoBaileysProcessor:
                         ts_str=ts_str,
                         is_group=is_group,
                         media_seconds=owner_media_sec,
+                        media_type=owner_media_type,
                     )
                     if summary:
                         record_activity("sys", contact, summary)
@@ -923,6 +937,16 @@ class UdoBaileysProcessor:
                 ts_str = datetime.fromtimestamp(ev.get("timestamp_epoch") or time.time()).strftime("[%d/%m/%y %H:%M]")
                 if raw_text:
                     db.mark_message_processed(sender_name, ts_str, raw_text)
+                    if ev.get("msg_id") and hasattr(db, "record_chat_message_id"):
+                        db.record_chat_message_id(
+                            msg_id=str(ev.get("msg_id") or ""),
+                            chat_name=contact,
+                            chat_jid=resolved_chat_jid or chat_jid,
+                            is_group=is_group,
+                            sender=sender_name,
+                            text=raw_text,
+                            created_at=float(ev.get("timestamp_epoch") or time.time()),
+                        )
                     try:
                         self.brain.history.backfill_history(
                             contact,
@@ -1085,6 +1109,7 @@ class UdoBaileysProcessor:
                 "media_seconds": int(ev.get("media_seconds") or 0),
                 "media_bytes": int(ev.get("media_bytes") or 0),
                 "media_filename": str(ev.get("media_filename") or "").strip(),
+                "media_is_animated": bool(ev.get("media_is_animated")),
                 "ts_epoch": float(ts_epoch or time.time()),
                 "received_at": float(ev.get("_received_at") or ts_epoch or time.time()),
                 "group_seq": int(ev.get("_group_seq") or 0),
@@ -1092,6 +1117,16 @@ class UdoBaileysProcessor:
                 "element": msg_id,
             }
             msgs_to_process.append(item)
+            if msg_id and hasattr(db, "record_chat_message_id"):
+                db.record_chat_message_id(
+                    msg_id=msg_id,
+                    chat_name=contact,
+                    chat_jid=resolved_chat_jid or chat_jid,
+                    is_group=is_group,
+                    sender=sender_name,
+                    text=raw_orig_text or text,
+                    created_at=float(ts_epoch or time.time()),
+                )
             if is_group and msg_id:
                 self._record_recent_group_msg(
                     resolved_chat_jid or chat_jid,
@@ -1187,6 +1222,8 @@ class UdoBaileysProcessor:
                     first_msg["media_seconds"] = int(m["media_seconds"])
                 if m.get("media_type"):
                     first_msg["media_type"] = m["media_type"]
+                if m.get("media_is_animated"):
+                    first_msg["media_is_animated"] = True
                 if int(m.get("dm_seq") or 0) > int(first_msg.get("dm_seq") or 0):
                     first_msg["dm_seq"] = int(m["dm_seq"])
                 if m.get("id"):
@@ -1291,7 +1328,11 @@ class UdoBaileysProcessor:
                         re.search(r"\b(?:by\s+\d|at\s+\d|tomorrow|tonight|later|in\s+\d+\s*(?:min|hr|hour)|privately|private\s+chat|his\s+dm|her\s+dm|their\s+dm|inbox)\b", low_admin_txt)
                     )
                     is_open_compose = bool(
-                        re.search(r"\b(?:whatever\s+you\s+want|what\s+ever\s+you\s+want|anything\s+you\s+want|reply\s+(?:him|her|them)|answer\s+(?:him|her|them))\b", low_admin_txt)
+                        re.search(
+                            r"\b(?:whatever\s+you\s+want|what\s+ever\s+you\s+want|anything\s+you\s+want|"
+                            r"reply\s+(?:him|her|them)|answer\s+(?:him|her|them)|quote[\s-]?reply|tag\s+(?:his|her|their)\s+message)\b",
+                            low_admin_txt,
+                        )
                     )
                     has_admin_quote = bool(m.get("quoted_msg_id") or m.get("quote"))
                     matched_recent_alert = None
@@ -1300,7 +1341,7 @@ class UdoBaileysProcessor:
                             quote_text=m.get("quote") or "",
                             quoted_msg_id=m.get("quoted_msg_id") or "",
                             user_text=raw_admin_txt,
-                            max_age_sec=3600,
+                            max_age_sec=86400,
                         )
                     if has_admin_quote or is_open_compose or matched_recent_alert:
                         print(
@@ -1541,6 +1582,7 @@ class UdoBaileysProcessor:
                         media_seconds=int(m.get("media_seconds") or 0),
                         newer_dm_probe=lambda _seq=dm_seq_m, _jid=chat_jid: self.get_newer_dm_msg_count(_jid, _seq),
                         quoted_msg_id=m.get("quoted_msg_id") or "",
+                        media_is_animated=bool(m.get("media_is_animated")),
                     )
                 finally:
                     self.brain.clear_usage_context()
