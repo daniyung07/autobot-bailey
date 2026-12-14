@@ -54,14 +54,32 @@ class AdminNotifier:
                 )
 
             # 4. Send all queued messages
+            hist_mgr = None
+            try:
+                from data_managers import HistoryManager
+                hist_mgr = HistoryManager()
+            except Exception:
+                hist_mgr = None
+
             for msg in pending:
                 raw_msg = str(msg or "").strip()
                 # Telemetry/usage cards already carry their own clear header; avoid false emergency sirens
-                if raw_msg.startswith(("📊", "🖼️", "🎙️", "🎬", "📄")):
+                is_telemetry_card = raw_msg.startswith(("📊", "🖼️", "🎙️", "🎬", "📄"))
+                if is_telemetry_card:
                     final_msg = raw_msg
                 else:
                     final_msg = f"🚨 *UDO SYSTEM ALERT* 🚨\n\n{raw_msg}"
                 bot.send_msg(final_msg, typing_time=0.0)
+                # Persist operational alerts (mentions, alarms, deliveries) to Admin chat history
+                # so replying right under an alert gives Udo full context of who/which group was alerted.
+                if (not is_telemetry_card) and hist_mgr is not None and raw_msg:
+                    try:
+                        compact_alert = " | ".join(
+                            ln.strip() for ln in raw_msg.splitlines() if ln.strip()
+                        )[:320]
+                        hist_mgr.save_chat(admin_name, "Me", f"[Admin Alert]: {compact_alert}")
+                    except Exception:
+                        pass
                 time.sleep(0.6)
 
             print("   ✅ Admin Notifications Sent Successfully.")

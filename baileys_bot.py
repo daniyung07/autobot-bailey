@@ -721,7 +721,8 @@ class BaileysBot:
         }
         res = self._post("/send-text", payload, timeout=max(30.0, (sum(typing_segments) / 1000.0) + 20.0))
         if isinstance(res, dict) and res.get("ok"):
-            self.pacer.record_sent(target_jid)
+            if hasattr(self.pacer, "record_sent"):
+                self.pacer.record_sent(target_jid)
             print(f"   🔗 [Cross-Chat] Sent to '{canonical_name}' ({target_jid}): {clean_text[:120]}")
             self._emit_activity("out", f"Cross-Chat -> {canonical_name}", clean_text)
             return True, target_jid, canonical_name, ""

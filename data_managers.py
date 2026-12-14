@@ -552,18 +552,23 @@ class HistoryManager:
         self,
         current_chat: str,
         query_text: str = "",
+        sender: str = "",
+        is_group: bool = False,
         recent_chats_limit: int = 5,
-        lines_per_recent_chat: int = 5,
-        max_search_hits: int = 10,
-        max_chars: int = 3400,
+        lines_per_recent_chat: int = 6,
+        max_search_hits: int = 12,
+        max_chars: int = 4800,
     ) -> str:
         """
-        Connects ALL chats (DMs + Groups) into shared live memory:
+        Connects ALL chats (DMs + Groups + Admin) into shared live memory:
         1. Open cross-chat relays (so when a target replies, Udo reports back to the requester).
-        2. Targeted cross-chat search (if the current message mentions a person, group, or topic
-           discussed in another chat, pulls those exact lines + saved facts).
-        3. Recent cross-chat pulse (last few substantive messages across the most recently active
-           other chats, including Daniel's own manual replies, photos, and voice notes).
+        2. Bidirectional Person Link:
+           - In a DM with Person X -> pulls X's recent lines & surrounding replies from active groups (e.g. IT settings).
+           - In a Group replying to Sender X -> pulls recent DM lines with X (if a DM log exists).
+        3. Targeted cross-chat entity & keyword search (matches 4+ char names like 'emma', 'dave',
+           expands matched contact names like 'emmanuel' to also pull their recent group exchanges).
+        4. Deeper recent multi-chat pulse (last 12 substantive lines from the top 2 hottest chats,
+           last 6 from the next 3) so ongoing drama/context never scrolls out in 30 seconds.
         """
         sections = []
         cur_clean = re.sub(r"[^a-z0-9]", "", str(current_chat or "").lower())
@@ -614,8 +619,17 @@ class HistoryManager:
             "una", "wey", "don", "shey", "abi", "sef", "sha", "omo", "bro", "guy", "man", "boss",
             "okay", "yeah", "yes", "nah", "not", "but", "all", "any", "get", "got", "one", "two",
             "check", "help", "message", "text", "reply", "chat", "talk", "talking", "photo", "voice",
-            "note", "image", "attached", "quoting", "replying",
+            "note", "image", "attached", "quoting", "replying", "ever", "want", "whatever", "class",
+            "rep", "group", "admin", "system", "unknown",
         }
+
+        def _extract_name_tokens(raw_name: str) -> list:
+            toks = []
+            for w in re.findall(r"[a-zA-Z]{4,}", str(raw_name or "").lower()):
+                if w not in stopwords and w not in toks:
+                    toks.append(w)
+            return toks[:3]
+
         raw_tokens = re.findall(r"[a-zA-Z0-9]{3,}", str(query_text or "").lower())
         query_tokens = []
         seen_tok = set()
@@ -634,14 +648,86 @@ class HistoryManager:
                 continue
             other_files.append((base, os.path.join(Config.LOGS_DIR, f)))
 
+        # Pre-load tail lines of the top 30 recently active chats once (fast, small files)
+        loaded_chats = []
+        for c_name, c_path in other_files[:30]:
+            try:
+                with open(c_path, "r", encoding="utf-8", errors="ignore") as fh:
+                    lines = [ln.strip() for ln in fh.readlines()[-150:] if ln.strip()]
+                loaded_chats.append((c_name, lines))
+            except Exception:
+                continue
+
+        # --- 1B. BIDIRECTIONAL PERSON LINK (DM <-> GROUP FOR THE ACTIVE CONVERSATION PARTNER) ---
+        person_link_blocks = []
+        linked_chat_names = set()
+        person_name = str(sender or "").strip() if is_group else str(current_chat or "").strip()
+        person_tokens = _extract_name_tokens(person_name)
+        person_clean = re.sub(r"[^a-z0-9]", "", person_name.lower())
+
+        if person_tokens and person_name.lower() not in ("nexus-prime", "admin", "me", "you"):
+            if is_group:
+                # In a Group replying to Sender X -> pull X's DM history if available
+                for c_name, lines in loaded_chats:
+                    c_clean = re.sub(r"[^a-z0-9]", "", c_name.lower())
+                    c_words = set(re.findall(r"[a-z0-9]{4,}", c_name.lower()))
+                    if (person_clean and c_clean == person_clean) or any(
+                        pt in c_words or (len(pt) >= 4 and pt in c_clean) for pt in person_tokens
+                    ):
+                        tail = [ln for ln in lines if not ln.endswith(": [Sticker]")][-8:]
+                        if tail:
+                            linked_chat_names.add(c_name)
+                            person_link_blocks.append(
+                                f"--- DM with {c_name} ---\n" + "\n".join(ln[:240] for ln in tail)
+                            )
+                        break
+            else:
+                # In a DM with Person X -> pull X's recent lines (+ adjacent replies) from recently active groups
+                for c_name, lines in loaded_chats[:12]:
+                    sub_lines = [ln for ln in lines if not ln.endswith(": [Sticker]")]
+                    if not sub_lines:
+                        continue
+                    recent_slice = sub_lines[-80:]
+                    hit_indices = []
+                    for idx_ln, ln in enumerate(recent_slice):
+                        ln_low = ln.lower()
+                        if any(pt in ln_low for pt in person_tokens):
+                            hit_indices.append(idx_ln)
+                    if hit_indices:
+                        # Grab a compact context window around the latest mentions/messages of this person
+                        chosen_idx = set()
+                        for hi in hit_indices[-4:]:
+                            for off in (-1, 0, 1):
+                                j = hi + off
+                                if 0 <= j < len(recent_slice):
+                                    chosen_idx.add(j)
+                        snippet = [recent_slice[j][:240] for j in sorted(chosen_idx)[-8:]]
+                        if snippet:
+                            person_link_blocks.append(
+                                f"--- {c_name} (Recent exchanges with {person_name}) ---\n" + "\n".join(snippet)
+                            )
+                            if len(person_link_blocks) >= 2:
+                                break
+
+        if person_link_blocks:
+            hdr = (
+                f"*** 🔗 CROSS-CHAT PERSON LINK (DM HISTORY WITH {person_name}) ***"
+                if is_group
+                else f"*** 🔗 CROSS-CHAT PERSON LINK (RECENT GROUP EXCHANGES WITH {person_name}) ***"
+            )
+            sections.append(hdr + "\n" + "\n".join(person_link_blocks))
+
         # --- 2. TARGETED CROSS-CHAT ENTITY & KEYWORD SEARCH ---
         matched_chat_blocks = []
-        matched_chat_names = set()
-        keyword_hits = []  # (score, recency_rank, chat_name, line_text)
+        matched_chat_names = set(linked_chat_names)
+        expanded_tokens = list(query_tokens)
+        keyword_hits = []  # (score, recency_rank, pos_idx, chat_name, line_text)
         user_manager = UserManager()
 
         if query_tokens:
-            for rank_idx, (c_name, c_path) in enumerate(other_files[:35]):
+            # First pass: identify referenced contact/group chats & expand their canonical name tokens
+            # (e.g. 'emma' -> matches 'EMMANUEL Class Rep' -> also search 'emmanuel' inside groups like IT settings!)
+            for c_name, lines in loaded_chats:
                 c_low = c_name.lower()
                 c_clean = re.sub(r"[^a-z0-9]", "", c_low)
                 c_words = set(re.findall(r"[a-z0-9]{3,}", c_low))
@@ -649,14 +735,11 @@ class HistoryManager:
                     (tok in c_words) or (len(tok) >= 4 and (tok in c_clean or (len(c_clean) >= 4 and c_clean in tok)))
                     for tok in query_tokens
                 )
-                try:
-                    with open(c_path, "r", encoding="utf-8", errors="ignore") as fh:
-                        lines = [ln.strip() for ln in fh.readlines()[-150:] if ln.strip()]
-                except Exception:
-                    continue
-
-                if name_hit and len(matched_chat_blocks) < 3:
+                if name_hit and c_name not in matched_chat_names and len(matched_chat_blocks) < 3:
                     matched_chat_names.add(c_name)
+                    for alias_tok in _extract_name_tokens(c_name):
+                        if alias_tok not in expanded_tokens:
+                            expanded_tokens.append(alias_tok)
                     tail = [ln for ln in lines if not ln.endswith(": [Sticker]")][-8:]
                     facts = user_manager.get_facts(c_name)
                     block_lines = [f"--- Referenced Chat: {c_name} ---"]
@@ -666,18 +749,18 @@ class HistoryManager:
                     for ln in tail:
                         block_lines.append(ln[:260])
                     matched_chat_blocks.append("\n".join(block_lines))
-                    continue
 
-                # Content search in the 25 most recently active chats
-                if rank_idx < 25:
-                    for pos_idx, ln in enumerate(lines[-100:]):
-                        if ln.endswith(": [Sticker]"):
-                            continue
-                        ln_low = ln.lower()
-                        score = sum(1 for tok in query_tokens if tok in ln_low)
-                        if score >= 2 or (score == 1 and any(len(tok) >= 5 and tok in ln_low for tok in query_tokens)):
-                            # Prefer multi-token hits and fresher lines
-                            keyword_hits.append((score, -rank_idx, pos_idx, c_name, ln[:240]))
+            # Second pass: content search across the 25 most recently active chats using expanded tokens
+            for rank_idx, (c_name, lines) in enumerate(loaded_chats[:25]):
+                if c_name in matched_chat_names:
+                    continue
+                sub_lines = [ln for ln in lines if not ln.endswith(": [Sticker]")][-100:]
+                for pos_idx, ln in enumerate(sub_lines):
+                    ln_low = ln.lower()
+                    score = sum(1 for tok in expanded_tokens if tok in ln_low)
+                    if score >= 2 or (score == 1 and any(len(tok) >= 4 and tok in ln_low for tok in expanded_tokens)):
+                        # Prefer multi-token hits and fresher lines
+                        keyword_hits.append((score, -rank_idx, pos_idx, c_name, ln[:240]))
 
         if matched_chat_blocks:
             sections.append(
@@ -705,21 +788,18 @@ class HistoryManager:
 
         # --- 3. RECENT MULTI-CHAT PULSE (CONNECTED RECENT ACTIVITY) ---
         pulse_blocks = []
-        for c_name, c_path in other_files:
+        for c_name, lines in loaded_chats:
             if c_name in matched_chat_names:
                 continue
             if len(pulse_blocks) >= recent_chats_limit:
                 break
-            try:
-                with open(c_path, "r", encoding="utf-8", errors="ignore") as fh:
-                    lines = [ln.strip() for ln in fh.readlines()[-20:] if ln.strip()]
-                substantive = [ln for ln in lines if not ln.endswith(": [Sticker]")][-lines_per_recent_chat:]
-                if substantive:
-                    pulse_blocks.append(
-                        f"--- {c_name} ---\n" + "\n".join(ln[:220] for ln in substantive)
-                    )
-            except Exception:
-                continue
+            # Deeper context (12 lines) for the top 2 hottest active chats so live group threads don't get cut off
+            depth = 12 if len(pulse_blocks) < 2 else lines_per_recent_chat
+            substantive = [ln for ln in lines if not ln.endswith(": [Sticker]")][-depth:]
+            if substantive:
+                pulse_blocks.append(
+                    f"--- {c_name} ---\n" + "\n".join(ln[:220] for ln in substantive)
+                )
 
         if pulse_blocks:
             sections.append(

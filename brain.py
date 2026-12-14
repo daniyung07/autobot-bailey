@@ -5745,6 +5745,8 @@ class AIBrain:
                 connected_context = self.history.get_connected_chat_context(
                     chat_name,
                     query_text=f"{quote_text or ''} {clean_user_msg}",
+                    sender=sender,
+                    is_group=is_group,
                 )
             except Exception as cc_err:
                 print(f"   ⚠️ [Connected Chats] Context lookup error: {cc_err}")
@@ -6080,10 +6082,11 @@ class AIBrain:
 
         cross_chat_instr = (
             "**CONNECTED CHATS & CROSS-CHAT FULFILLMENT (ALL CHATS SHARE LIVE MEMORY):**\n"
-            "1. **USE REAL INFO FROM OTHER CHATS:** Check `CROSS-CHAT MEMORY HITS`, `RECENT MULTI-CHAT PULSE`, and `ACTIVE CROSS-CHAT RELAY` above. "
-            "If someone in ANOTHER chat already gave useful info relevant to what this person is asking (or Daniel discussed/sent something in another chat), use that real info naturally — never say you don't know when another chat already told you!\n"
-            "2. **FULFILL CROSS-CHAT REQUESTS:** If the user asks you to ask, tell, remind, or check something with ANOTHER person or group (e.g. 'help me ask Philip if class is holding', 'tell Bebe I'm on my way'), "
+            "1. **USE REAL INFO FROM OTHER CHATS (DM ↔ GROUP ↔ ADMIN):** Check `CROSS-CHAT PERSON LINK`, `CROSS-CHAT CONTEXT`, `CROSS-CHAT MEMORY HITS`, `RECENT ACTIVITY IN OTHER CONNECTED CHATS`, `ACTIVE CROSS-CHAT RELAY`, and any recent `[Admin Alert]` lines in HISTORY. "
+            "If this person was JUST talking to you in a group (e.g. `IT settings`) and now DMs you — or Daniel replied right under an alert — connect the dots immediately and NEVER act clueless or invent unrelated topics!\n"
+            "2. **FULFILL CROSS-CHAT REQUESTS (GROUNDED IN REAL CONTEXT):** If the user asks you to ask, tell, remind, or message ANOTHER person or group (e.g. 'help me ask Philip if class is holding', 'tell Emma whatever you want to tell him'), "
             "OR if an `ACTIVE CROSS-CHAT RELAY` above shows someone was waiting for this chat's answer and this message answers it:\n"
+            "   - **GROUND IT IN REAL RECENT CONTEXT:** First read what actually just happened with that person across recent `[Admin Alert]` lines, `CROSS-CHAT MEMORY HITS`, and recent group/DM threads! NEVER invent a random unrelated message (like 'whats the update for tomorrow') when there was an actual recent conversation or alert about them.\n"
             "   - Output `[CROSS_CHAT_SEND: <Exact Target Contact/Group Name or Phone> | <Short natural WhatsApp message as Daniel>]` alongside a brief natural reply for THIS chat (e.g. `alright let me ask him now [CROSS_CHAT_SEND: Philip | yo is class still holding today?]`).\n"
             "   - **STRICT SAFETY RULE:** NEVER use `[CROSS_CHAT_SEND: ...]` for non-admins to ask anyone for money, transfers, bank/account numbers, OPay/PalmPay/aza, OTPs, passwords, or private sensitive info.\n"
             "   - **PRIVACY:** Only reference info from other chats when it is genuinely relevant to the current conversation or explicitly asked about.\n"

@@ -134,6 +134,18 @@ class HumanPacer:
         with self._lock:
             self._last_chat_activity[chat_key] = time.time()
 
+    def record_sent(self, chat_key: str):
+        """Updates last-sent timestamps after an outbound cross-chat or direct delivery succeeds."""
+        now = time.time()
+        with self._lock:
+            self._last_global_send = now
+            if chat_key:
+                self._last_chat_activity[chat_key] = now
+            # Avoid double-counting if wait_for_send_slot already appended within the last 10s
+            if not self._recent_sends or (now - self._recent_sends[-1]) > 10.0:
+                self._prune_window(now)
+                self._recent_sends.append(now)
+
     def get_stats(self) -> dict:
         now = time.time()
         with self._lock:

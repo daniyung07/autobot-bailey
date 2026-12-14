@@ -395,6 +395,12 @@ def _send_automation_whatsapp(
             if not sent:
                 return 502, {"ok": False, "error": f"WhatsApp delivery failed for '{clean_target}'."}
 
+            try:
+                from data_managers import HistoryManager
+                HistoryManager().save_chat(bot.current_contact or clean_target, "Me", final_text[:600])
+            except Exception:
+                pass
+
             preview = (clean_pdf_title if want_pdf else final_text).replace("\n", " ")[:120]
             record_activity("out", f"Automation -> {clean_target}", preview)
             return 200, {
@@ -3051,8 +3057,13 @@ def main():
                             msg_id, target, text = msg
                             print(f"   ⏰ Executing Scheduled Msg to: {target}")
                             if bot.search_and_open_chat(target):
-                                bot.send_msg(text, typing_time=1.5, is_group=False)
+                                sent_sched = bot.send_msg(text, typing_time=1.5, is_group=False)
                                 db.mark_scheduled_message_sent(msg_id)
+                                if sent_sched:
+                                    try:
+                                        brain.history.save_chat(bot.current_contact or target, "Me", text)
+                                    except Exception:
+                                        pass
                                 bot.close_chat()
                                 AdminNotifier.queue_notification(f"✅ Delivered message to *{target}*:\n\"{text}\"")
                             else:
