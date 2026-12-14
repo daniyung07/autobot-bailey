@@ -840,7 +840,7 @@ class AIBrain:
                 return
             api_key = Config.ALL_KEYS[target_idx]
             try:
-                self.analysis_client = genai.Client(api_key=api_key)
+                self.analysis_client = self._make_genai_client(api_key, timeout_ms=20_000)
                 self.analysis_key_index = target_idx
                 self._analysis_active_key_value = api_key
                 self.analysis_model_idx = 0
@@ -854,14 +854,29 @@ class AIBrain:
                 self._analysis_active_key_value = None
                 print(f"   ⚠️ [Message Analysis] Lane init failed: {e}")
 
-    def _make_v1beta_client(self, api_key: str):
-        """Creates a Gemini v1beta client for Gemini Transcribe 1 (gracefully falling back if http_options differs)."""
+    def _make_genai_client(self, api_key: str, timeout_ms: int = 45_000, api_version: str = None):
+        """
+        Creates a google-genai Client with an explicit millisecond HTTP timeout.
+        CRITICAL: google-genai defaults HttpOptions.timeout to None (overriding httpx timeout
+        to infinite wait), so omitting timeout can freeze the bot indefinitely on stalled sockets.
+        """
         if genai is None:
             return None
+        opts = {"timeout": int(timeout_ms)}
+        if api_version:
+            opts["api_version"] = api_version
         try:
-            return genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
+            http_opt = types.HttpOptions(**opts) if (types is not None and hasattr(types, "HttpOptions")) else opts
+            return genai.Client(api_key=api_key, http_options=http_opt)
         except Exception:
-            return genai.Client(api_key=api_key)
+            try:
+                return genai.Client(api_key=api_key, http_options=opts)
+            except Exception:
+                return genai.Client(api_key=api_key)
+
+    def _make_v1beta_client(self, api_key: str):
+        """Creates a Gemini v1beta client with 60s timeout for Gemini Transcribe 1."""
+        return self._make_genai_client(api_key, timeout_ms=60_000, api_version="v1beta")
 
     def _configure_transcribe_lane(self, reset_cooldowns: bool = False):
         """Initializes the dedicated Gemini Transcribe 1 ASR lane with independent key/model rotation."""
@@ -1013,7 +1028,7 @@ class AIBrain:
             print(f"   💎 Brain Online (Using Key #{self.backup_key_index + 1} of {len(Config.ALL_KEYS)})")
             api_key = Config.ALL_KEYS[self.backup_key_index]
             try:
-                self.client = genai.Client(api_key=api_key)
+                self.client = self._make_genai_client(api_key, timeout_ms=45_000)
                 self._active_key_value = api_key
                 self.last_error = ""
             except Exception as e:
@@ -1076,7 +1091,7 @@ class AIBrain:
 
             new_key = Config.ALL_KEYS[target_idx]
             try:
-                self.client = genai.Client(api_key=new_key)
+                self.client = self._make_genai_client(new_key, timeout_ms=45_000)
                 self.backup_key_index = target_idx
                 self._active_key_value = new_key
                 self.last_error = ""
@@ -1170,7 +1185,7 @@ class AIBrain:
                 new_key = Config.ALL_KEYS[self.backup_key_index]
                 if genai is not None:
                     try:
-                        self.client = genai.Client(api_key=new_key)
+                        self.client = self._make_genai_client(new_key, timeout_ms=45_000)
                         self._active_key_value = new_key
                         rotated_key = True
                         print(f"   🔄 Rotated to Key #{self.backup_key_index + 1} of {len(Config.ALL_KEYS)}.")
@@ -1195,7 +1210,7 @@ class AIBrain:
         return max(pair_cd, model_cd)
 
     def _mark_quota_or_overload(self, key_idx: int, model_idx: int, err_msg: str = ""):
-        """Records smart cooldown for daily 429s, RPM 429s, and transient 503 spikes so we skip doomed slots immediately."""
+        """Records smart cooldown for daily 429s, RPM 429s, and transient 503/504/timeout spikes so we skip doomed slots immediately."""
         now = time.time()
         low = str(err_msg or "").lower()
         retry_sec = 0
@@ -1214,8 +1229,9 @@ class AIBrain:
                     cd = max(retry_sec or 45, 30)
                 self._pair_cooldown_until[(key_idx, model_idx)] = now + cd
                 self._stepped_down_on_503 = False
-            elif "503" in low or "unavailable" in low or "overloaded" in low:
-                # 503 spikes are transient global capacity blips; ride fallback for 90s then recover smoothly
+            elif ("503" in low or "504" in low or "unavailable" in low or "overloaded" in low or
+                  "deadline_exceeded" in low or "readtimeout" in low or "timed out" in low or "timeout" in low):
+                # 503/504/timeout spikes are transient global capacity blips; ride fallback for 90s then recover smoothly
                 self._model_overload_until[model_idx] = now + 90.0
                 if model_idx == 0 and float(self._pair_cooldown_until.get((key_idx, 0), 0.0)) <= now:
                     self._stepped_down_on_503 = True
@@ -1309,7 +1325,7 @@ class AIBrain:
             self.backup_key_index = (self.backup_key_index + 1) % len(Config.ALL_KEYS)
             new_key = Config.ALL_KEYS[self.backup_key_index]
             try:
-                self.client = genai.Client(api_key=new_key)
+                self.client = self._make_genai_client(new_key, timeout_ms=45_000)
                 self._active_key_value = new_key
                 print(f"   🔄 Rotated to Key #{self.backup_key_index + 1} of {len(Config.ALL_KEYS)}.")
             except Exception as e:
@@ -1374,7 +1390,7 @@ class AIBrain:
                 new_key = Config.ALL_KEYS[self.analysis_key_index]
                 if genai is not None:
                     try:
-                        self.analysis_client = genai.Client(api_key=new_key)
+                        self.analysis_client = self._make_genai_client(new_key, timeout_ms=20_000)
                         self._analysis_active_key_value = new_key
                         rotated_key = True
                     except Exception as e:
@@ -1556,7 +1572,8 @@ class AIBrain:
                 if ("429" in e_str or "resource_exhausted" in e_str or "quota" in e_str or
                         "rate limit" in e_str or "exhausted" in e_str or
                         "403" in e_str or "permission_denied" in e_str or
-                        "503" in e_str or "unavailable" in e_str or "overloaded" in e_str or
+                        "503" in e_str or "504" in e_str or "unavailable" in e_str or "overloaded" in e_str or
+                        "deadline_exceeded" in e_str or "readtimeout" in e_str or "timed out" in e_str or "timeout" in e_str or
                         "404" in e_str or "not found" in e_str or "deprecated" in e_str or
                         "no longer available" in e_str):
                     self._mark_analysis_quota_or_overload(key_idx, model_idx, e_str)
@@ -2313,7 +2330,7 @@ class AIBrain:
             k_idx = (start_k + k_off) % n_keys
             api_key = keys_snapshot[k_idx]
             try:
-                g_client = genai.Client(api_key=api_key)
+                g_client = self._make_genai_client(api_key, timeout_ms=35_000)
             except Exception:
                 continue
 
@@ -2618,7 +2635,7 @@ class AIBrain:
                     skipped_cached_keys += 1
                     continue
                 try:
-                    img_client = genai.Client(api_key=api_key)
+                    img_client = self._make_genai_client(api_key, timeout_ms=55_000)
                 except Exception as e:
                     last_err = str(e)[:180]
                     continue
@@ -2885,12 +2902,13 @@ class AIBrain:
                         return _try_gemma_overflow()
                     continue
 
-                # Quota, rate limit, capacity spike, or model unavailable
+                # Quota, rate limit, capacity spike, timeout stall, or model unavailable
                 if ("429" in e_str or "resource_exhausted" in e_str or "quota" in e_str or
                         "rate limit" in e_str or "exhausted" in e_str or
                         "403" in e_str or "permission_denied" in e_str or
-                        "503" in e_str or "unavailable" in e_str or "overloaded" in e_str):
-                    print(f"   ⚠️ Quota/Capacity Notice ({e}). Initiating Step-Down Model Rotation...")
+                        "503" in e_str or "504" in e_str or "unavailable" in e_str or "overloaded" in e_str or
+                        "deadline_exceeded" in e_str or "readtimeout" in e_str or "timed out" in e_str or "timeout" in e_str):
+                    print(f"   ⚠️ Quota/Capacity/Timeout Notice ({str(e)[:180]}). Initiating Step-Down Model Rotation...")
                     exhausted_pairs.add((key_idx, model_idx))
                     rotated_key = self.handle_quota_or_capacity_error(
                         e_str, excluded_pairs=exhausted_pairs, invalid_keys=invalid_keys
@@ -3657,12 +3675,13 @@ class AIBrain:
     #     return None
 
     # --- UPDATED IMPLEMENTATION (WITH PHONE NUMBER EXTRACTION) ---
-    def extract_contact_info_from_message(self, message):
+    def extract_contact_info_from_message(self, message, contact_name=None):
         """
         Extracts explicitly stated contact information (Name, Phone, Gender, Post/Role).
         STRICT ZERO-HALLUCINATION & NO ASSUMPTION:
         - Only extracts if the user explicitly introduced themselves or shared contact digits.
         - Ignores conversational phrases ('I am fine', 'I am busy', 'I am coming').
+        - Uses fast Flash-Lite analysis lane (never burns primary reply quota).
         - Returns dict with keys 'name', 'phone', 'gender', 'post' or None.
         """
         if not message or len(message.strip()) < 3:
@@ -3707,7 +3726,17 @@ class AIBrain:
         if extracted_phone and not any(t in msg_lower for t in ["my name", "name is", "call me"]):
             return {"name": None, "phone": extracted_phone, "gender": None, "post": None}
 
-        # 3. LLM Zero-Hallucination Extraction
+        # Skip vague LLM extraction ("i'm hearing", "this is crazy", "i am coming") for already-saved human contacts
+        c_str = str(contact_name or "").strip()
+        is_already_named = bool(c_str) and any(ch.isalpha() for ch in c_str) and not c_str.startswith("+")
+        strong_intro = any(
+            t in msg_lower
+            for t in ("my name", "names are", "call me", "na me be", "i be ", "class rep", "department", "i'm a ", "i am a ")
+        )
+        if is_already_named and not strong_intro:
+            return None
+
+        # 3. LLM Zero-Hallucination Extraction (Fast Flash-Lite Analysis Lane — never touches Primary Key #1)
         prompt = (
             f"**STRICT ZERO-HALLUCINATION DATA EXTRACTION**\n"
             f"Analyze this WhatsApp message: \"{message}\"\n\n"
@@ -3725,7 +3754,7 @@ class AIBrain:
         )
 
         try:
-            res = self._safe_generate(prompt)
+            res = self.analyze_message_flash(prompt, task_label="Contact Info Extraction")
             if not res:
                 return {"name": None, "phone": extracted_phone, "gender": None, "post": None} if extracted_phone else None
 

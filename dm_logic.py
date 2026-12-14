@@ -454,7 +454,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         # --- UPDATED IMPLEMENTATION (WITH PHONE SUPPORT) ---
         # 2. If the user explicitly provided their name, phone, or identity in this message, update contact_list.xlsx
         if message:
-            extracted_info = brain.extract_contact_info_from_message(message)
+            extracted_info = brain.extract_contact_info_from_message(message, contact_name=contact)
             if extracted_info and (extracted_info.get('name') or extracted_info.get('phone') or extracted_info.get('gender') or extracted_info.get('post')):
                 brain.data.contacts.update_contact_info(
                     contact_identifier=contact,

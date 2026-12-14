@@ -234,6 +234,8 @@ class UdoBaileysProcessor:
         self.pacer = pacer
         self._lock = threading.Lock()
         self._process_lock = threading.Lock()
+        self._processing_started_at = 0.0
+        self._processing_chat = ""
         self._buffers = {}
         self._timers = {}
         self._typing_waits = {}
@@ -695,11 +697,16 @@ class UdoBaileysProcessor:
             return
 
         with self._process_lock:
+            self._processing_started_at = time.time()
+            self._processing_chat = str(events[0].get("contact") or chat_jid)
             try:
                 self._process_batch(chat_jid, events)
             except Exception as err:
                 print(f"   ⚠️ [Baileys] Batch processing error: {err}")
                 traceback.print_exc()
+            finally:
+                self._processing_started_at = 0.0
+                self._processing_chat = ""
 
     def _process_batch(self, chat_jid: str, events: list):
         if pause_mode in ("keyboard", "monitor"):
@@ -2500,6 +2507,21 @@ def main():
 
         while True:
             time.sleep(5)
+            # Self-healing stuck-processing watchdog: if any chat turn ever wedges _process_lock > 210s,
+            # exit cleanly so Railway auto-restarts Udo in ~3s instead of staying silently frozen!
+            proc_started = float(getattr(processor, "_processing_started_at", 0.0) or 0.0)
+            if proc_started > 0.0 and (time.time() - proc_started) > 210.0:
+                stuck_sec = int(time.time() - proc_started)
+                stuck_chat = getattr(processor, "_processing_chat", "unknown") or "unknown"
+                print(
+                    f"🚨 [Watchdog] Processing stuck on '{stuck_chat}' for {stuck_sec}s (>210s) — "
+                    f"restarting container cleanly so Udo resumes immediately!",
+                    flush=True,
+                )
+                sys.stdout.flush()
+                sys.stderr.flush()
+                os._exit(1)
+
             if not schedule_started:
                 st = bot.get_status()
                 if st.get("connected"):
