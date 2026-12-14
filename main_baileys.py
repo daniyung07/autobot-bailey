@@ -298,6 +298,16 @@ def _format_inbound_media_info(m: dict) -> str:
             parts.append(f"{m_bytes / 1024.0:.1f} KB")
         return " · ".join(parts)
 
+    if m_type == "video" or m.get("video_path"):
+        parts = []
+        lbl = "GIF" if m.get("media_is_animated") else "Video"
+        parts.append(f"{m_sec}s {lbl}" if m_sec > 0 else lbl)
+        if m_bytes >= 1024 * 1024:
+            parts.append(f"{m_bytes / (1024.0 * 1024.0):.2f} MB")
+        elif m_bytes > 0:
+            parts.append(f"{m_bytes / 1024.0:.1f} KB")
+        return " · ".join(parts)
+
     if m_type == "sticker":
         parts = ["Animated Sticker" if m.get("media_is_animated") else "Sticker"]
         if m_bytes > 0:
@@ -638,19 +648,21 @@ class UdoBaileysProcessor:
         media_followup = bool(ev.get("media_followup"))
         image_path = str(ev.get("image_path") or "").strip()
         audio_path = str(ev.get("audio_path") or "").strip()
+        video_path = str(ev.get("video_path") or "").strip()
         document_path = str(ev.get("document_path") or "").strip()
         ts_epoch = float(ev.get("timestamp_epoch") or time.time())
         ts_str = datetime.fromtimestamp(ts_epoch).strftime("[%d/%m/%y %H:%M]")
 
-        # Follow-up callback after Baileys finishes downloading Daniel's outgoing photo / VN / document
+        # Follow-up callback after Baileys finishes downloading Daniel's outgoing photo / sticker / video / VN / document
         if media_followup:
-            if not contact or not (image_path or audio_path or document_path):
+            if not contact or not (image_path or audio_path or video_path or document_path):
                 if contact and hasattr(self.brain, "finish_owner_media_pending"):
                     self.brain.finish_owner_media_pending(contact)
                 return
 
             owner_media_sec = int(ev.get("media_seconds") or 0)
             owner_media_type = str(ev.get("media_type") or "").strip().lower()
+            owner_is_anim = bool(ev.get("media_is_animated"))
 
             def _analyze_owner_media_bg():
                 try:
@@ -658,6 +670,7 @@ class UdoBaileysProcessor:
                         chat_name=contact,
                         image_path=image_path,
                         audio_path=audio_path,
+                        video_path=video_path,
                         document_path=document_path,
                         caption=caption,
                         media_filename=media_filename,
@@ -666,6 +679,7 @@ class UdoBaileysProcessor:
                         is_group=is_group,
                         media_seconds=owner_media_sec,
                         media_type=owner_media_type,
+                        media_is_animated=owner_is_anim,
                     )
                     if summary:
                         record_activity("sys", contact, summary)
@@ -1087,6 +1101,7 @@ class UdoBaileysProcessor:
             img_obj = _load_pil_image(img_path) if img_path else None
             doc_path = ev.get("document_path") or None
             aud_path = ev.get("audio_path") or None
+            vid_path = ev.get("video_path") or None
 
             item = {
                 "id": msg_id,
@@ -1104,6 +1119,7 @@ class UdoBaileysProcessor:
                 "image_data": img_obj,
                 "document_path": doc_path,
                 "audio_path": aud_path,
+                "video_path": vid_path,
                 "media_type": str(ev.get("media_type") or "").strip().lower(),
                 "media_mime": str(ev.get("media_mime") or "").strip(),
                 "media_seconds": int(ev.get("media_seconds") or 0),
@@ -1218,8 +1234,12 @@ class UdoBaileysProcessor:
                     first_msg["document_path"] = m["document_path"]
                 if m.get("audio_path"):
                     first_msg["audio_path"] = m["audio_path"]
+                if m.get("video_path"):
+                    first_msg["video_path"] = m["video_path"]
                 if int(m.get("media_seconds") or 0) > 0:
                     first_msg["media_seconds"] = int(m["media_seconds"])
+                if int(m.get("media_bytes") or 0) > 0:
+                    first_msg["media_bytes"] = int(m["media_bytes"])
                 if m.get("media_type"):
                     first_msg["media_type"] = m["media_type"]
                 if m.get("media_is_animated"):
@@ -1553,7 +1573,7 @@ class UdoBaileysProcessor:
                 )
                 should_quote = (
                     (m.get("burst_count", 1) > 1)
-                    or bool(m.get("image_data") or m.get("document_path") or m.get("audio_path"))
+                    or bool(m.get("image_data") or m.get("document_path") or m.get("audio_path") or m.get("video_path"))
                     or is_question
                     or (random.random() < 0.50)
                 )
@@ -1583,6 +1603,8 @@ class UdoBaileysProcessor:
                         newer_dm_probe=lambda _seq=dm_seq_m, _jid=chat_jid: self.get_newer_dm_msg_count(_jid, _seq),
                         quoted_msg_id=m.get("quoted_msg_id") or "",
                         media_is_animated=bool(m.get("media_is_animated")),
+                        video_path=m.get("video_path"),
+                        media_bytes=int(m.get("media_bytes") or 0),
                     )
                 finally:
                     self.brain.clear_usage_context()

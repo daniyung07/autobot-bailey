@@ -2074,12 +2074,12 @@ class UdoDB:
                             COALESCE(SUM(thoughts_tokens), 0),
                             COALESCE(SUM(output_tokens), 0),
                             COALESCE(SUM(total_tokens), 0),
-                            COALESCE(SUM(CASE WHEN category IN ('image_analysis', 'owner_image_analysis', 'sticker_analysis', 'owner_sticker_analysis') OR image_tokens > 0 THEN 1 ELSE 0 END), 0),
+                            COALESCE(SUM(CASE WHEN category NOT IN ('video_analysis', 'owner_video_analysis') AND (category IN ('image_analysis', 'owner_image_analysis', 'sticker_analysis', 'owner_sticker_analysis') OR image_tokens > 0) THEN 1 ELSE 0 END), 0),
                             COALESCE(SUM(CASE WHEN category IN ('audio_analysis', 'owner_audio_analysis') OR audio_tokens > 0 THEN 1 ELSE 0 END), 0),
-                            COALESCE(SUM(CASE WHEN category IN ('image_analysis', 'owner_image_analysis', 'sticker_analysis', 'owner_sticker_analysis') OR image_tokens > 0 THEN total_tokens ELSE 0 END), 0),
+                            COALESCE(SUM(CASE WHEN category NOT IN ('video_analysis', 'owner_video_analysis') AND (category IN ('image_analysis', 'owner_image_analysis', 'sticker_analysis', 'owner_sticker_analysis') OR image_tokens > 0) THEN total_tokens ELSE 0 END), 0),
                             COALESCE(SUM(CASE WHEN category IN ('audio_analysis', 'owner_audio_analysis') OR audio_tokens > 0 THEN total_tokens ELSE 0 END), 0),
-                            COALESCE(SUM(CASE WHEN category = 'video_analysis' THEN 1 ELSE 0 END), 0),
-                            COALESCE(SUM(CASE WHEN category = 'video_analysis' THEN total_tokens ELSE 0 END), 0)
+                            COALESCE(SUM(CASE WHEN category IN ('video_analysis', 'owner_video_analysis') THEN 1 ELSE 0 END), 0),
+                            COALESCE(SUM(CASE WHEN category IN ('video_analysis', 'owner_video_analysis') THEN total_tokens ELSE 0 END), 0)
                         FROM token_usage_logs
                         WHERE created_at >= ?
                         """,
@@ -2185,7 +2185,7 @@ class UdoDB:
                            thoughts_tokens, output_tokens, total_tokens, latency_ms, media_info,
                            COALESCE(content_summary, '')
                     FROM token_usage_logs
-                    WHERE category IN ('image_analysis', 'owner_image_analysis', 'sticker_analysis', 'owner_sticker_analysis', 'audio_analysis', 'owner_audio_analysis', 'video_analysis')
+                    WHERE category IN ('image_analysis', 'owner_image_analysis', 'sticker_analysis', 'owner_sticker_analysis', 'audio_analysis', 'owner_audio_analysis', 'video_analysis', 'owner_video_analysis')
                        OR image_tokens > 0 OR audio_tokens > 0
                     ORDER BY created_at DESC, id DESC
                     LIMIT 40

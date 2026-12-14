@@ -143,6 +143,7 @@ class AIBrain:
         self.last_image_cache = {}
         self.last_link_cache = {}
         self.last_audio_cache = {}
+        self.last_video_cache = {}
         self.configure_initial_key()
 
         # --- RESTORE LAST WORKING MODEL ---
@@ -205,6 +206,26 @@ class AIBrain:
 
     def get_last_audio_cached(self, chat_name, max_age_sec=2700):
         entry = self.last_audio_cache.get(chat_name)
+        if not entry:
+            return None
+        if (time.time() - float(entry.get("saved_at", 0))) > max_age_sec:
+            return None
+        return entry
+
+    def set_last_video(self, chat_name, analysis: str = "", transcript: str = "", duration_sec: float = 0.0, sender: str = ""):
+        """Caches the latest analyzed WhatsApp video breakdown + transcript per chat for follow-up questions."""
+        if not chat_name or not (analysis or transcript):
+            return
+        self.last_video_cache[chat_name] = {
+            "analysis": str(analysis or "").strip(),
+            "transcript": str(transcript or "").strip(),
+            "duration_sec": float(duration_sec or 0.0),
+            "sender": str(sender or "").strip(),
+            "saved_at": time.time(),
+        }
+
+    def get_last_video_cached(self, chat_name, max_age_sec=2700):
+        entry = self.last_video_cache.get(chat_name)
         if not entry:
             return None
         if (time.time() - float(entry.get("saved_at", 0))) > max_age_sec:
@@ -501,13 +522,13 @@ class AIBrain:
 
             is_img_call = bool(has_image or u["image_tokens"] > 0)
             is_aud_call = bool(has_audio or u["audio_tokens"] > 0)
-            is_vid_call = bool(has_video or str(category or "").strip() == "video_analysis")
+            is_vid_call = bool(has_video or str(category or "").strip() in ("video_analysis", "owner_video_analysis"))
             final_cat = str(category or "").strip()
             if not final_cat:
                 if is_aud_call:
                     final_cat = "owner_audio_analysis" if owner_flag else "audio_analysis"
                 elif is_vid_call:
-                    final_cat = "video_analysis"
+                    final_cat = "owner_video_analysis" if owner_flag else "video_analysis"
                 elif is_img_call:
                     final_cat = "owner_image_analysis" if owner_flag else "image_analysis"
                 else:
@@ -583,7 +604,7 @@ class AIBrain:
                 "image_analysis", "owner_image_analysis",
                 "sticker_analysis", "owner_sticker_analysis",
                 "audio_analysis", "owner_audio_analysis",
-                "video_analysis",
+                "video_analysis", "owner_video_analysis",
             ) or u["image_tokens"] > 0 or u["audio_tokens"] > 0 or is_vid_call
             if is_media_report:
                 try:
@@ -594,12 +615,12 @@ class AIBrain:
                         else datetime.fromtimestamp(now_ts).strftime("%d %b %Y, %I:%M:%S %p")
                     )
                     is_audio_card = ("audio" in final_cat or u["audio_tokens"] > 0)
-                    is_video_card = (not is_audio_card) and (final_cat == "video_analysis" or is_vid_call)
+                    is_video_card = (not is_audio_card) and ("video" in final_cat or is_vid_call)
                     is_sticker_card = (not is_audio_card) and (not is_video_card) and ("sticker" in final_cat)
                     if is_audio_card:
                         header = "🎙️ *VOICE NOTE TOKEN USAGE*" + (" *(Your Outgoing VN)*" if owner_flag else "")
                     elif is_video_card:
-                        header = "🎬 *VIDEO ANALYSIS TOKEN USAGE*"
+                        header = "🎬 *VIDEO ANALYSIS TOKEN USAGE*" + (" *(Your Outgoing Video)*" if owner_flag else "")
                     elif is_sticker_card:
                         header = "🎭 *STICKER ANALYSIS TOKEN USAGE*" + (" *(Your Outgoing Sticker)*" if owner_flag else "")
                     else:
@@ -973,11 +994,371 @@ class AIBrain:
             "reply": reply,
         }
 
+    @staticmethod
+    def extract_video_storyboard_and_audio(video_path: str, max_frames: int = 8, is_gif: bool = False) -> dict:
+        """
+        Uses FFmpeg/FFprobe to cheaply split a WhatsApp .mp4 clip (<= 60s) into:
+        1. A crisp timestamped 2-column keyframe storyboard grid (4–8 evenly spaced frames)
+           for Gemma 4 Vision (0 flagship Gemini burn!).
+        2. A compact mono 16kHz audio track ONLY when the clip actually contains an audio stream
+           (for dedicated gemini-transcribe-1 ASR — silent clips/GIFs skip audio extraction!).
+        Caller MUST remove `temp_dir` (shutil.rmtree) when finished.
+        """
+        import subprocess
+        import tempfile
+        import shutil
+        import json as _json
+
+        out = {
+            "ok": False,
+            "storyboard": None,
+            "audio_path": "",
+            "duration_sec": 0.0,
+            "frame_count": 0,
+            "has_audio": False,
+            "temp_dir": "",
+            "error": "",
+        }
+        if not video_path or not os.path.exists(video_path):
+            out["error"] = "missing_video_file"
+            return out
+        ffmpeg_bin = shutil.which("ffmpeg")
+        ffprobe_bin = shutil.which("ffprobe")
+        if not ffmpeg_bin:
+            out["error"] = "ffmpeg_not_installed"
+            return out
+
+        temp_dir = tempfile.mkdtemp(prefix="udo_vid_")
+        out["temp_dir"] = temp_dir
+
+        try:
+            duration = 0.0
+            has_audio = False
+            if ffprobe_bin:
+                try:
+                    pr = subprocess.run(
+                        [
+                            ffprobe_bin, "-v", "error",
+                            "-print_format", "json",
+                            "-show_format", "-show_streams",
+                            video_path,
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=12,
+                    )
+                    if pr.returncode == 0 and pr.stdout.strip():
+                        meta = _json.loads(pr.stdout)
+                        dur_raw = (meta.get("format") or {}).get("duration")
+                        if dur_raw is not None:
+                            try:
+                                duration = max(0.0, float(dur_raw))
+                            except Exception:
+                                duration = 0.0
+                        for st in (meta.get("streams") or []):
+                            if str(st.get("codec_type") or "").lower() == "audio":
+                                has_audio = True
+                            if duration <= 0.0 and st.get("duration") is not None:
+                                try:
+                                    duration = max(duration, float(st.get("duration")))
+                                except Exception:
+                                    pass
+                except Exception:
+                    pass
+
+            if duration <= 0.0:
+                duration = 8.0
+            out["duration_sec"] = round(duration, 2)
+            out["has_audio"] = bool(has_audio and not is_gif)
+
+            if duration <= 8.0:
+                n_frames = min(4, max_frames)
+            elif duration <= 24.0:
+                n_frames = min(6, max_frames)
+            else:
+                n_frames = min(8, max_frames)
+
+            # Evenly spaced timestamps inside [0.15s, duration - 0.25s]
+            if n_frames <= 1 or duration <= 1.0:
+                timestamps = [0.0]
+            else:
+                start_t = min(0.2, duration * 0.05)
+                end_t = max(start_t, duration - min(0.35, duration * 0.06))
+                step = (end_t - start_t) / float(n_frames - 1)
+                timestamps = [round(start_t + i * step, 2) for i in range(n_frames)]
+
+            from PIL import Image, ImageDraw
+
+            extracted_frames = []
+            for idx, ts_sec in enumerate(timestamps):
+                frame_file = os.path.join(temp_dir, f"f_{idx:02d}.jpg")
+                try:
+                    fr = subprocess.run(
+                        [
+                            ffmpeg_bin, "-y",
+                            "-ss", f"{ts_sec:.2f}",
+                            "-i", video_path,
+                            "-frames:v", "1",
+                            "-vf", "scale=384:-2",
+                            "-q:v", "3",
+                            frame_file,
+                        ],
+                        capture_output=True,
+                        timeout=12,
+                    )
+                    if fr.returncode == 0 and os.path.exists(frame_file) and os.path.getsize(frame_file) > 0:
+                        with Image.open(frame_file) as raw_fr:
+                            tile = raw_fr.convert("RGB")
+                        # Draw crisp timestamp badge (e.g. '0:08') in top-left corner
+                        draw = ImageDraw.Draw(tile)
+                        mm = int(ts_sec) // 60
+                        ss = int(ts_sec) % 60
+                        badge = f"{mm}:{ss:02d}"
+                        draw.rectangle([4, 4, 4 + len(badge) * 7 + 8, 20], fill=(0, 0, 0))
+                        draw.text((8, 6), badge, fill=(255, 255, 255))
+                        extracted_frames.append(tile)
+                except Exception:
+                    continue
+
+            if not extracted_frames:
+                out["error"] = "no_frames_extracted"
+                return out
+
+            # Stitch frames into a crisp 2-column chronological storyboard grid
+            cols = 2 if len(extracted_frames) >= 2 else 1
+            rows = (len(extracted_frames) + cols - 1) // cols
+            cell_w = max(f.width for f in extracted_frames)
+            cell_h = max(f.height for f in extracted_frames)
+            pad = 6
+            grid_w = cols * cell_w + (cols + 1) * pad
+            grid_h = rows * cell_h + (rows + 1) * pad
+            grid = Image.new("RGB", (grid_w, grid_h), (24, 28, 34))
+            for idx, tile in enumerate(extracted_frames):
+                r_i = idx // cols
+                c_i = idx % cols
+                x0 = pad + c_i * (cell_w + pad) + (cell_w - tile.width) // 2
+                y0 = pad + r_i * (cell_h + pad) + (cell_h - tile.height) // 2
+                grid.paste(tile, (x0, y0))
+
+            out["storyboard"] = grid
+            out["frame_count"] = len(extracted_frames)
+
+            # Extract compact audio track ONLY if video has audio stream & isn't a silent GIF
+            if out["has_audio"]:
+                aud_ogg = os.path.join(temp_dir, "track.ogg")
+                ar = subprocess.run(
+                    [
+                        ffmpeg_bin, "-y",
+                        "-i", video_path,
+                        "-vn", "-ac", "1", "-ar", "16000",
+                        "-c:a", "libopus", "-b:a", "24k",
+                        aud_ogg,
+                    ],
+                    capture_output=True,
+                    timeout=20,
+                )
+                if ar.returncode == 0 and os.path.exists(aud_ogg) and os.path.getsize(aud_ogg) > 400:
+                    out["audio_path"] = aud_ogg
+                else:
+                    aud_m4a = os.path.join(temp_dir, "track.m4a")
+                    ar2 = subprocess.run(
+                        [
+                            ffmpeg_bin, "-y",
+                            "-i", video_path,
+                            "-vn", "-ac", "1", "-ar", "16000",
+                            "-c:a", "aac", "-b:a", "32k",
+                            aud_m4a,
+                        ],
+                        capture_output=True,
+                        timeout=20,
+                    )
+                    if ar2.returncode == 0 and os.path.exists(aud_m4a) and os.path.getsize(aud_m4a) > 400:
+                        out["audio_path"] = aud_m4a
+
+            out["ok"] = True
+            return out
+        except Exception as e:
+            out["error"] = f"extract_error:{str(e)[:120]}"
+            return out
+
+    def analyze_whatsapp_video(
+        self,
+        video_path: str,
+        chat_name: str,
+        sender: str,
+        caption: str = "",
+        is_group: bool = False,
+        is_owner: bool = False,
+        media_seconds: int = 0,
+        is_gif: bool = False,
+    ) -> dict:
+        """
+        Analyzes a WhatsApp video (<= 60s / <= 16MB) with ZERO flagship Gemini burn:
+        1. Extracts timestamped keyframe storyboard + audio track via FFmpeg.
+        2. If audio exists -> transcribes speech via dedicated `gemini-transcribe-1` ASR lane.
+        3. Sends storyboard grid (+ spoken transcript + caption) to Gemma 4 Vision (Antigravity fallback).
+        4. Saves full scene+speech breakdown into `last_video_cache`, `image_analysis_cache`, and chat history.
+        Returns {"ok": bool, "analysis": str, "transcript": str, "duration_sec": float, "frame_count": int, "error": str}.
+        """
+        import shutil
+
+        result = {
+            "ok": False,
+            "analysis": "",
+            "transcript": "",
+            "duration_sec": float(media_seconds or 0),
+            "frame_count": 0,
+            "error": "",
+        }
+        ext = self.extract_video_storyboard_and_audio(video_path, max_frames=8, is_gif=is_gif)
+        temp_dir = ext.get("temp_dir") or ""
+        try:
+            if not ext.get("ok") or ext.get("storyboard") is None:
+                result["error"] = ext.get("error") or "video_extraction_failed"
+                return result
+
+            storyboard = ext["storyboard"]
+            dur_s = float(ext.get("duration_sec") or media_seconds or 0.0)
+            frame_cnt = int(ext.get("frame_count") or 0)
+            vid_mb = (os.path.getsize(video_path) / (1024.0 * 1024.0)) if os.path.exists(video_path) else 0.0
+            result["duration_sec"] = dur_s
+            result["frame_count"] = frame_cnt
+
+            # Lane 1: Transcribe speech ONLY if video has audio (dedicated gemini-transcribe-1 pool!)
+            transcript = ""
+            aud_track = ext.get("audio_path") or ""
+            if aud_track and os.path.exists(aud_track) and os.path.getsize(aud_track) > 400:
+                try:
+                    aud_kb = os.path.getsize(aud_track) / 1024.0
+                    self.set_usage_context(
+                        chat_name=chat_name,
+                        sender="You (Manual)" if is_owner else sender,
+                        is_group=is_group,
+                        media_info=f"{int(round(dur_s))}s Video Audio · {aud_kb:.1f} KB",
+                        is_owner_media=is_owner,
+                    )
+                    recent_hist = self.history.get_formatted_history(chat_name, limit=8)
+                    audit = self.transcribe_and_audit_audio(
+                        aud_track,
+                        recent_history=recent_hist,
+                        chat_name=chat_name,
+                        sender="Me" if is_owner else sender,
+                    )
+                    t_raw = str((audit or {}).get("transcript") or "").strip()
+                    if t_raw and t_raw.lower() not in ("[unintelligible]", "unintelligible", "(silence)", "(music)"):
+                        transcript = t_raw
+                        result["transcript"] = transcript
+                        print(f"   🎙️ [Video Audio Transcript] ({int(round(dur_s))}s): \"{transcript[:120]}\"")
+                except Exception as aud_err:
+                    print(f"   ⚠️ [Video Audio ASR] Skipped/failed: {aud_err}")
+
+            # Lane 2: Analyze timestamped storyboard frames on Gemma 4 Vision (0 flagship Gemini burn!)
+            kind_lbl = "GIF clip" if is_gif else "WhatsApp video"
+            media_desc = f"{int(round(dur_s))}s {'GIF' if is_gif else 'Video'} ({frame_cnt} frames) · {vid_mb:.2f} MB"
+            self.set_usage_context(
+                chat_name=chat_name,
+                sender="You (Manual)" if is_owner else sender,
+                is_group=is_group,
+                media_info=media_desc,
+                is_owner_media=is_owner,
+            )
+
+            cap_line = f'Sender caption: "{caption}"\n' if caption else ""
+            tr_line = f'Spoken audio transcript from the video: "{transcript[:1200]}"\n' if transcript else "Audio track: silent / music / no clear speech detected.\n"
+            owner_note = (
+                "Daniel (the WhatsApp owner) just manually sent this video in a chat."
+                if is_owner
+                else f"{sender} just sent this {kind_lbl} in {'group ' if is_group else 'DM '}'{chat_name}'."
+            )
+            prompt = (
+                f"{owner_note}\n"
+                f"Duration: ~{int(round(dur_s))} seconds. The attached image is a chronological {frame_cnt}-frame storyboard "
+                "(read left-to-right, top-to-bottom; each tile has a timestamp badge like 0:00, 0:08, 0:16).\n"
+                f"{cap_line}{tr_line}\n"
+                "Write a COMPLETE, DETAILED, factual breakdown of EVERYTHING that happens in this video from start to finish:\n"
+                "- Describe the progression across timestamps (opening -> middle -> climax/ending).\n"
+                "- Transcribe ANY visible on-screen text, captions, scores/HUD (e.g. eFootball match score/player names/goals), memes, chat screenshots, usernames, prices, or signs accurately.\n"
+                "- Describe the people/characters, expressions, actions, setting, and overall joke/vibe/point of the clip.\n"
+                "- Combine what you SEE in the frames with what was SAID in the audio transcript above.\n"
+                "- Output clean factual prose (no intro filler like 'Sure!', no markdown fences)."
+            )
+
+            vis_desc = ""
+            cat_name = "owner_video_analysis" if is_owner else "video_analysis"
+            try:
+                vis_desc = self._generate_gemma_fallback(
+                    prompt,
+                    image_data=storyboard,
+                    long_output=True,
+                    deep_work=False,
+                    category=cat_name,
+                )
+                if not vis_desc:
+                    vis_desc = self.run_antigravity_agent(
+                        prompt_text=prompt,
+                        image_data=storyboard,
+                        task_label=f"Antigravity:{cat_name}",
+                        timeout=75.0,
+                    )
+            except Exception as vis_err:
+                print(f"   ⚠️ [Video Vision] Error in '{chat_name}': {vis_err}")
+
+            vis_clean = re.sub(r"\s+", " ", str(vis_desc or "")).strip()[:2200]
+            if not vis_clean and transcript:
+                vis_clean = f"Video audio transcript: {transcript}"
+            if not vis_clean:
+                result["error"] = "empty_video_analysis"
+                return result
+
+            full_breakdown = vis_clean
+            if transcript and transcript[:40].lower() not in vis_clean.lower():
+                full_breakdown = f"{vis_clean} | Spoken audio: \"{transcript[:600]}\""
+
+            result["ok"] = True
+            result["analysis"] = full_breakdown
+
+            # Persist in RAM caches + chat history so follow-up questions remember every detail!
+            try:
+                self.set_last_image(chat_name, storyboard)
+                self.set_image_analysis(chat_name, f"Video ({int(round(dur_s))}s) from {'You' if is_owner else sender}: {full_breakdown}")
+                self.set_last_video(
+                    chat_name,
+                    analysis=vis_clean,
+                    transcript=transcript,
+                    duration_sec=dur_s,
+                    sender="You" if is_owner else sender,
+                )
+                if is_owner:
+                    cap_tag = f"(Caption: {caption}) " if caption else ""
+                    self.history.save_chat(
+                        chat_name,
+                        "Me",
+                        f"[Video Sent by You {cap_tag}({int(round(dur_s))}s Analysis)]: {full_breakdown[:1400]}",
+                    )
+                else:
+                    self.history.save_chat(
+                        chat_name,
+                        "System",
+                        f"[Video Analysis ({sender}, {int(round(dur_s))}s)]: {full_breakdown[:1400]}",
+                    )
+            except Exception:
+                pass
+
+            print(f"   🎬 [Video Analyzed] '{chat_name}' ({int(round(dur_s))}s, {frame_cnt}f): {full_breakdown[:140]}...")
+            return result
+        finally:
+            if temp_dir and os.path.isdir(temp_dir):
+                try:
+                    shutil.rmtree(temp_dir, ignore_errors=True)
+                except Exception:
+                    pass
+
     def analyze_owner_outgoing_media(
         self,
         chat_name: str,
         image_path: str = "",
         audio_path: str = "",
+        video_path: str = "",
         document_path: str = "",
         caption: str = "",
         media_filename: str = "",
@@ -986,10 +1367,11 @@ class AIBrain:
         is_group: bool = False,
         media_seconds: int = 0,
         media_type: str = "",
+        media_is_animated: bool = False,
     ) -> str:
         """
-        Downloads/analyzes Daniel's own manually sent photos, stickers, voice notes, and documents,
-        caches them in RAM (`last_image_cache`, `image_analysis_cache`, `last_audio_cache`),
+        Downloads/analyzes Daniel's own manually sent photos, stickers, videos (<= 60s), voice notes, and documents,
+        caches them in RAM (`last_image_cache`, `image_analysis_cache`, `last_audio_cache`, `last_video_cache`),
         and saves thorough transcripts/descriptions into chat history so Udo understands
         follow-up replies about anything Daniel sent!
         Returns a short activity summary string (or '' if nothing could be analyzed).
@@ -1085,6 +1467,21 @@ class AIBrain:
                             )
                             print(f"   🖼️ [Owner Photo Recorded] '{chat_name}': {desc[:120]}...")
                             summary_parts.append(f"Analyzed your photo: {desc[:70]}")
+
+            # 2B. Owner's Outgoing Video (<= 60s / <= 16MB) -> FFmpeg Storyboard (Gemma 4) + Audio (Transcribe 1)
+            if video_path and os.path.exists(video_path) and os.path.getsize(video_path) > 0:
+                vres = self.analyze_whatsapp_video(
+                    video_path=video_path,
+                    chat_name=chat_name,
+                    sender="You (Manual)",
+                    caption=caption,
+                    is_group=is_group,
+                    is_owner=True,
+                    media_seconds=int(media_seconds or 0),
+                    is_gif=bool(media_is_animated),
+                )
+                if vres.get("ok") and vres.get("analysis"):
+                    summary_parts.append(f"Analyzed your video: {vres['analysis'][:70]}")
 
             # 3. Owner's Outgoing Document -> Extract Text & Save to History
             if document_path and os.path.exists(document_path) and os.path.getsize(document_path) > 0:
@@ -5821,11 +6218,40 @@ class AIBrain:
                         "Be honest and casual (e.g. 'the link didnt open on my side, whats inside?') — NEVER claim you watched it or forgot."
                     )
 
+        # --- RECENT WHATSAPP VIDEO MEMORY (FOLLOW-UPS ON ANALYZED CLIPS) ---
+        cached_wa_vid = self.get_last_video_cached(chat_name)
+        if (
+            cached_wa_vid
+            and not youtube_url
+            and "[WHATSAPP VIDEO WATCHED" not in final_context_msg
+            and (
+                wants_full_detail
+                or any(
+                    k in low_msg
+                    for k in (
+                        "video", "clip", "reel", "vid", "watch", "saw", "happened", "end",
+                        "he said", "she said", "they said", "describe", "scene", "gif", "goal",
+                    )
+                )
+            )
+        ):
+            v_ana = cached_wa_vid.get("analysis") or ""
+            v_tr = cached_wa_vid.get("transcript") or ""
+            v_dur = int(round(float(cached_wa_vid.get("duration_sec") or 0)))
+            print(f"   🎬 [Video Memory Activated] Answering follow-up from analyzed {v_dur}s video.")
+            final_context_msg += (
+                f"\n\n[RECENT WHATSAPP VIDEO MEMORY ({v_dur}s clip from {cached_wa_vid.get('sender') or sender})]:\n"
+                f"Visuals & Scenes: {v_ana}\n"
+                + (f'Spoken Audio Transcript: "{v_tr}"\n' if v_tr else "")
+                + "(You ALREADY watched this video. Answer accurately from these verified visual & audio details — "
+                  "if they ask for full details, describe EVERY scene and detail without summarizing. NEVER claim you cannot watch videos!)"
+            )
+
         # --- FALLBACK VISUAL MEMORY LOOKUP IF RAW IMAGE IS NO LONGER IN RAM ---
         if not image_data and not youtube_url:
             cached_vis = self.get_image_analysis(chat_name)
             is_very_recent_dm_img = bool((not is_group) and img_saved_at > 0.0 and (time.time() - img_saved_at) < 600.0)
-            if cached_vis and (
+            if cached_vis and "[RECENT WHATSAPP VIDEO MEMORY" not in final_context_msg and "[WHATSAPP VIDEO WATCHED" not in final_context_msg and (
                 wants_full_detail
                 or wants_image_rescan
                 or is_very_recent_dm_img

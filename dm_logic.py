@@ -719,7 +719,7 @@ def _is_benign_dm_closer(message: str) -> bool:
 
 def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=None, document_path=None, audio_path=None,
               quote_id=None, quote_text=None, should_quote=False, media_seconds=0, newer_dm_probe=None, quoted_msg_id="",
-              media_is_animated=False):
+              media_is_animated=False, video_path=None, media_bytes=0):
     print(f"   👤 Processing DM Logic for: {contact}")
 
     def _dm_alert_meta(src_text=None):
@@ -979,19 +979,68 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             )
             return f"VOICENOTE::{sender}"
 
+    analyzed_video_context = ""
     if "[Video Attached]" in message:
-        print("   🎥 Video detected in DM! Holding silently (no excuse) & notifying Admin.")
-        try:
-            bot.mark_as_unread()
-        except Exception:
-            pass
-        AdminNotifier.queue_notification(
-            f"🎥 *Video* from *{sender}* ({contact})\n"
-            f"Context: {message[:100] or '(no caption)'}\n\n"
-            f"👆 *Udo held silently unread (no excuse sent).* Watch and reply on your phone.",
-            meta=_dm_alert_meta(),
-        )
-        return "[VIDEO_ADMIN_HOLD]"
+        if video_path and os.path.exists(video_path) and os.path.getsize(video_path) > 0 and hasattr(brain, "analyze_whatsapp_video"):
+            vid_caption = message.replace("[Video Attached]", "").strip()
+            print(f"   🎬 Video detected in DM ({int(media_seconds or 0)}s) — analyzing frames (Gemma 4) + audio (Transcribe 1)...")
+            vres = brain.analyze_whatsapp_video(
+                video_path=video_path,
+                chat_name=contact,
+                sender=sender,
+                caption=vid_caption,
+                is_group=False,
+                is_owner=False,
+                media_seconds=int(media_seconds or 0),
+                is_gif=bool(media_is_animated),
+            )
+            if vres.get("ok") and vres.get("analysis"):
+                v_dur = int(round(float(vres.get("duration_sec") or media_seconds or 0)))
+                v_tr = vres.get("transcript") or ""
+                analyzed_video_context = (
+                    f"\n\n[WHATSAPP VIDEO WATCHED ({v_dur}s clip from {sender})]:\n"
+                    f"Visuals & Scenes: {vres['analysis']}\n"
+                    + (f'Spoken Audio Transcript: "{v_tr}"\n' if v_tr else "")
+                    + "(You JUST watched this video cleanly. React or reply naturally like a real friend to what actually happened in the video! "
+                      "If they asked 'what happened' or 'describe everything' or 'don't summarize', give EVERY scene and detail clearly. "
+                      "If they sent it with no instruction and intent isn't obvious, react naturally to the actual scene/joke or casually ask what's up. "
+                      "NEVER say you can't watch videos and NEVER bluff!)"
+                )
+            else:
+                print(f"   🎥 Video analysis unavailable ({vres.get('error')}) — holding silently (no excuse) & notifying Admin.")
+                try:
+                    bot.mark_as_unread()
+                except Exception:
+                    pass
+                AdminNotifier.queue_notification(
+                    f"🎥 *Video* from *{sender}* ({contact})\n"
+                    f"Context: {message[:100] or '(no caption)'}\n"
+                    f"Note: Could not extract video ({vres.get('error') or 'failed'}).\n\n"
+                    f"👆 *Udo held silently unread (no excuse sent).* Watch and reply on your phone.",
+                    meta=_dm_alert_meta(),
+                )
+                return "[VIDEO_ADMIN_HOLD]"
+        else:
+            why_bits = []
+            if int(media_seconds or 0) > 60:
+                m_min, m_rem = divmod(int(media_seconds), 60)
+                why_bits.append(f"{m_min}m {m_rem}s > 60s limit")
+            if int(media_bytes or 0) > (16 * 1024 * 1024):
+                why_bits.append(f"{int(media_bytes) / (1024 * 1024):.1f} MB > 16 MB limit")
+            why_line = f"Reason: {', '.join(why_bits)}\n" if why_bits else ""
+            print(f"   🎥 Video held in DM ({', '.join(why_bits) if why_bits else 'not downloaded'})! Holding silently (no excuse) & notifying Admin.")
+            try:
+                bot.mark_as_unread()
+            except Exception:
+                pass
+            AdminNotifier.queue_notification(
+                f"🎥 *Video* from *{sender}* ({contact})\n"
+                f"{why_line}"
+                f"Context: {message[:100] or '(no caption)'}\n\n"
+                f"👆 *Udo held silently unread (no excuse sent).* Watch and reply on your phone.",
+                meta=_dm_alert_meta(),
+            )
+            return "[VIDEO_ADMIN_HOLD]"
 
     if "[View Once Detected]" in message:
         print("   🙈 View Once detected in DM! Holding silently (no excuse) & notifying Admin.")
@@ -1062,7 +1111,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         print("   🎭 Sticker + text burst detected — passing sticker image & text into full DM context.")
 
     if message == "[Content Not Read]" or not message.strip():
-        if not vip_image and not document_path and not audio_path:
+        if not vip_image and not document_path and not audio_path and not analyzed_video_context:
             if not is_super_admin:
                 AdminNotifier.queue_notification(f"⚠️ *Unreadable DM Message from {sender}* ({contact}):\nCould not read message bubble from WhatsApp.")
             return None
@@ -1072,6 +1121,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         full_msg_context = f'{message} (Follow-up on: "{self_quoted_nudge_body}")'
     else:
         full_msg_context = message
+    if analyzed_video_context:
+        full_msg_context = f"{full_msg_context}{analyzed_video_context}"
     img_to_analyze = None
 
     # --- ORIGINAL (COMMENTED OUT) ---

@@ -62,6 +62,7 @@ const QR_FILE = path.resolve(args["qr-file"] || process.env.WHATSAPP_QR_FILE || 
 const DOWNLOADS_DIR = path.resolve(args["downloads-dir"] || path.join(PROJECT_DIR, "downloads"));
 const IMAGES_DIR = path.join(DOWNLOADS_DIR, "images");
 const AUDIO_DIR = path.join(DOWNLOADS_DIR, "audio");
+const VIDEOS_DIR = path.join(DOWNLOADS_DIR, "videos");
 const DOCS_DIR = path.join(DOWNLOADS_DIR, "documents");
 
 const WORKER_PORT = Number(args["worker-port"] || process.env.BAILEYS_WORKER_PORT || "8765");
@@ -94,7 +95,7 @@ const HISTORY_HOURS = Math.max(1, Number(args["history-hours"] || process.env.BA
 const MAX_RECONNECTS = Math.max(3, Number(args["max-reconnects"] || process.env.BAILEYS_MAX_RECONNECTS || "6"));
 const IS_CLOUD_ENV = Boolean(process.env.RAILWAY_ENVIRONMENT || process.env.RAILWAY_PROJECT_ID || process.env.PORT);
 
-for (const dir of [AUTH_DIR, AUTH_BACKUP_DIR, DOWNLOADS_DIR, IMAGES_DIR, AUDIO_DIR, DOCS_DIR]) {
+for (const dir of [AUTH_DIR, AUTH_BACKUP_DIR, DOWNLOADS_DIR, IMAGES_DIR, AUDIO_DIR, VIDEOS_DIR, DOCS_DIR]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
@@ -212,6 +213,8 @@ const MAX_RAW_MSGS = 8000;
 const MAX_PERSISTED_QUOTES = 15000;
 const MAX_DOWNLOADED_MEDIA = 500;
 const MAX_AUDIO_SECONDS = Math.max(1, Number(process.env.MAX_VOICE_NOTE_SECONDS || "60"));
+const MAX_VIDEO_SECONDS = Math.max(1, Number(process.env.MAX_VIDEO_SECONDS || "60"));
+const MAX_VIDEO_BYTES = Math.max(1024 * 1024, Number(process.env.MAX_VIDEO_BYTES || String(16 * 1024 * 1024)));
 const rawMessageById = new Map();       // msgId -> full WAMessage (RAM)
 const quoteStubById = new Map();        // msgId -> lightweight Baileys WAMessage stub (persisted on /data)
 const downloadedMediaById = new Map();  // msgId -> { file_path, media_type, bytes, mime }
@@ -224,6 +227,26 @@ const lidToPhoneMap = new Map();        // lid jid or lid digits -> normalized p
 const groupMetaCache = new Map();       // groupJid -> { subject, announce, fetchedAt }
 const typingStateByChat = new Map();    // chatJid -> { typing: bool, updatedAt: ms, participant: string }
 let socketOnlineSinceMs = 0;
+
+function pruneOldVideos(maxKeep = 25) {
+  try {
+    const files = fs.readdirSync(VIDEOS_DIR)
+      .map((f) => {
+        const full = path.join(VIDEOS_DIR, f);
+        try {
+          const st = fs.statSync(full);
+          return st.isFile() ? { full, mtime: st.mtimeMs } : null;
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.mtime - a.mtime);
+    for (let i = maxKeep; i < files.length; i++) {
+      try { fs.unlinkSync(files[i].full); } catch {}
+    }
+  } catch {}
+}
 
 function rememberDownloadedMedia(msgId, info) {
   if (!msgId || !info?.file_path) return;
@@ -266,6 +289,7 @@ async function downloadMessageMediaToDisk(sock, msg, expectedType = "") {
   let fallbackExt = ".bin";
   let explicitName = "";
   let isAnimated = false;
+  let mediaSeconds = 0;
 
   if (content.audioMessage) {
     const audioSecs = Number(content.audioMessage.seconds || 0);
@@ -283,6 +307,34 @@ async function downloadMessageMediaToDisk(sock, msg, expectedType = "") {
     targetDir = AUDIO_DIR;
     filePrefix = "vn";
     fallbackExt = ".ogg";
+    mediaSeconds = audioSecs;
+  } else if (content.videoMessage) {
+    const videoSecs = Number(content.videoMessage.seconds || 0);
+    const declaredBytes = Number(content.videoMessage.fileLength?.low ?? content.videoMessage.fileLength ?? 0);
+    if (videoSecs > MAX_VIDEO_SECONDS) {
+      return {
+        ok: false,
+        error: "video_too_long",
+        seconds: videoSecs,
+        max_seconds: MAX_VIDEO_SECONDS,
+      };
+    }
+    if (declaredBytes > MAX_VIDEO_BYTES) {
+      return {
+        ok: false,
+        error: "video_too_large",
+        bytes: declaredBytes,
+        max_bytes: MAX_VIDEO_BYTES,
+      };
+    }
+    detectedType = "video";
+    mime = String(content.videoMessage.mimetype || "video/mp4");
+    maxBytes = MAX_VIDEO_BYTES;
+    targetDir = VIDEOS_DIR;
+    filePrefix = "vid";
+    fallbackExt = ".mp4";
+    isAnimated = Boolean(content.videoMessage.gifPlayback);
+    mediaSeconds = videoSecs;
   } else if (content.imageMessage) {
     detectedType = "image";
     mime = String(content.imageMessage.mimetype || "image/jpeg");
@@ -339,6 +391,9 @@ async function downloadMessageMediaToDisk(sock, msg, expectedType = "") {
     : `${filePrefix}_${tsTag}_${idTag}${ext}`;
   const outPath = path.join(targetDir, filename);
   fs.writeFileSync(outPath, buf);
+  if (detectedType === "video") {
+    pruneOldVideos(25);
+  }
 
   const info = {
     file_path: outPath,
@@ -346,6 +401,7 @@ async function downloadMessageMediaToDisk(sock, msg, expectedType = "") {
     bytes: buf.length,
     mime,
     is_animated: isAnimated,
+    seconds: mediaSeconds,
   };
   if (msgId) rememberDownloadedMedia(msgId, info);
   return { ok: true, ...info, cached: false };
@@ -973,6 +1029,10 @@ function guessExtFromMime(mime, fallback = ".bin") {
     "audio/wav": ".wav",
     "audio/webm": ".webm",
     "audio/flac": ".flac",
+    "video/mp4": ".mp4",
+    "video/quicktime": ".mov",
+    "video/webm": ".webm",
+    "video/3gpp": ".3gp",
     "application/pdf": ".pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
     "application/msword": ".doc",
@@ -2500,6 +2560,11 @@ async function startSocket() {
             downloadKind = "document";
           } else if (content.videoMessage) {
             ownerMediaType = "video";
+            ownerMediaSeconds = Number(content.videoMessage.seconds || 0);
+            const ownerVideoBytes = Number(content.videoMessage.fileLength?.low ?? content.videoMessage.fileLength ?? 0);
+            if (!isGroup && ownerMediaSeconds <= MAX_VIDEO_SECONDS && ownerVideoBytes <= MAX_VIDEO_BYTES) {
+              downloadKind = "video";
+            }
           } else if (content.stickerMessage) {
             ownerMediaType = "sticker";
             if (!isGroup) {
@@ -2547,7 +2612,7 @@ async function startSocket() {
             timestamp_epoch: msgTs,
           });
 
-          // Asynchronously download owner's outgoing photo / sticker / voice note / document so Python analyzes & records it!
+          // Asynchronously download owner's outgoing photo / sticker / video / voice note / document so Python analyzes & records it!
           if (downloadKind) {
             (async () => {
               try {
@@ -2570,9 +2635,11 @@ async function startSocket() {
                     media_type: ownerMediaType,
                     media_seconds: ownerMediaSeconds,
                     media_filename: ownerMediaFilename,
+                    media_is_animated: Boolean(dl.is_animated),
                     media_followup: true,
                     image_path: (downloadKind === "image" || downloadKind === "sticker") ? dl.file_path : "",
                     audio_path: downloadKind === "audio" ? dl.file_path : "",
+                    video_path: downloadKind === "video" ? dl.file_path : "",
                     document_path: downloadKind === "document" ? dl.file_path : "",
                     is_group: isGroup,
                     msg_id: msg.key.id || "",
@@ -2650,6 +2717,7 @@ async function startSocket() {
         let imagePath = "";
         let documentPath = "";
         let audioPath = "";
+        let videoPath = "";
         let mediaType = "";
         let mediaMime = "";
         let mediaSeconds = 0;
@@ -2765,6 +2833,34 @@ async function startSocket() {
             text = text || "[Sticker]";
           } else if (content.videoMessage) {
             mediaType = "video";
+            mediaMime = String(content.videoMessage.mimetype || "video/mp4");
+            mediaSeconds = Number(content.videoMessage.seconds || 0);
+            mediaBytes = Number(content.videoMessage.fileLength?.low ?? content.videoMessage.fileLength ?? 0);
+            mediaIsAnimated = Boolean(content.videoMessage.gifPlayback);
+            if (!isGroup) {
+              if (mediaSeconds > MAX_VIDEO_SECONDS) {
+                log("Skipping DM video download (%ds > %ds limit).", mediaSeconds, MAX_VIDEO_SECONDS);
+              } else if (mediaBytes > MAX_VIDEO_BYTES) {
+                log("Skipping DM video download (%.1f MB > %.1f MB limit).", mediaBytes / (1024 * 1024), MAX_VIDEO_BYTES / (1024 * 1024));
+              } else {
+                try {
+                  const dl = await downloadMessageMediaToDisk(sock, msg, "video");
+                  if (dl.ok && dl.file_path) {
+                    videoPath = dl.file_path;
+                    mediaBytes = dl.bytes || mediaBytes;
+                    log(
+                      "Downloaded DM %s (%ds, %.2f MB): %s",
+                      mediaIsAnimated ? "GIF video" : "video",
+                      mediaSeconds,
+                      (dl.bytes || 0) / (1024 * 1024),
+                      path.basename(videoPath)
+                    );
+                  }
+                } catch (err) {
+                  logWarn("Video download skipped: %s", err?.message || err);
+                }
+              }
+            }
             text = text ? `[Video Attached] ${text}` : "[Video Attached]";
           } else if (content.audioMessage) {
             mediaType = "audio";
@@ -2825,7 +2921,7 @@ async function startSocket() {
           }
         }
 
-        if (!text && !imagePath && !documentPath && !audioPath && !locationInfo && !mediaType) continue;
+        if (!text && !imagePath && !documentPath && !audioPath && !videoPath && !locationInfo && !mediaType) continue;
 
         typingStateByChat.set(chatJid, { typing: false, updatedAt: Date.now(), participant: "" });
         lastInboundAtMs = Date.now();
@@ -2852,6 +2948,7 @@ async function startSocket() {
           image_path: imagePath,
           document_path: documentPath,
           audio_path: audioPath,
+          video_path: videoPath,
           media_type: mediaType,
           media_mime: mediaMime,
           media_seconds: mediaSeconds,

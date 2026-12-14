@@ -973,22 +973,20 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
     is_mentioned = bool(is_explicit_mention or is_passive_quote_reply)
     trigger_reason = explicit_reason if is_explicit_mention else ("Quote Reply" if is_passive_quote_reply else None)
 
-    # --- 1B. UNSEEN MEDIA GUARD (VIDEO & VIEW ONCE — ZERO EXCUSES, ZERO UNSEEN REACTIONS!) ---
+    # --- 1B. UNSEEN MEDIA GUARD (VIEW ONCE LOCKED; DIRECT-MENTION SHORT VIDEOS <= 60s ANALYZED ON-DEMAND!) ---
     q_low = str(quote_text or "").lower()
     is_view_once_msg = (media_type == "viewonce") or ("[view once" in msg_lower)
     is_video_msg = (media_type == "video") or ("[video attached]" in msg_lower)
     is_quoting_view_once = (quoted_media_type == "viewonce") or ("[view once" in q_low)
     is_quoting_video = (quoted_media_type == "video") or ("[video attached]" in q_low)
+    group_video_context = ""
 
-    if is_view_once_msg or is_video_msg or is_quoting_view_once or is_quoting_video:
-        unseen_kind = "viewonce" if (is_view_once_msg or is_quoting_view_once) else "video"
+    if is_view_once_msg or is_quoting_view_once:
         if is_explicit_mention:
             from admin_notifier import AdminNotifier
-            icon = "🙈" if unseen_kind == "viewonce" else "🎥"
-            label = "View Once" if unseen_kind == "viewonce" else "Video"
-            print(f"   {icon} [Group {label}] Explicitly tagged in '{group_name}' by {sender} — holding silently (no excuse) & notifying Admin.")
+            print(f"   🙈 [Group View Once] Explicitly tagged in '{group_name}' by {sender} — holding silently (no excuse) & notifying Admin.")
             AdminNotifier.queue_notification(
-                f"{icon} *{label} Mention in '{group_name}'*\n"
+                f"🙈 *View Once Mention in '{group_name}'*\n"
                 f"From: *{sender}*\n"
                 f"Msg: \"{message[:140]}\"\n\n"
                 f"👆 *Udo held silently (no excuse sent).* Reply here to quote-reply in '{group_name}', or open WhatsApp to view.",
@@ -1001,9 +999,77 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                     "source_text": str(raw_quote_text or message or "")[:240],
                 },
             )
-            return "[VIEWONCE_ADMIN_HOLD]" if unseen_kind == "viewonce" else "[VIDEO_ADMIN_HOLD]"
-        print(f"   ⏭️ [Unseen Media Skip] '{group_name}': skipping unseen {unseen_kind} message/reaction (0 API calls)")
+            return "[VIEWONCE_ADMIN_HOLD]"
+        print(f"   ⏭️ [Unseen Media Skip] '{group_name}': skipping unseen viewonce message/reaction (0 API calls)")
         return "[QUOTE_CLOSER_SKIP]" if is_passive_quote_reply else None
+
+    if is_video_msg or is_quoting_video:
+        if is_explicit_mention or is_passive_quote_reply:
+            target_vid_id = str(quote_id or meta.get("msg_id") or "") if is_video_msg else str(meta.get("quoted_msg_id") or "")
+            vid_secs = int(meta.get("media_seconds") or 0) if is_video_msg else 0
+            vid_bytes = int(meta.get("media_bytes") or 0) if is_video_msg else 0
+            vid_analyzed = False
+            skip_reason = ""
+            if target_vid_id and hasattr(bot, "download_media") and hasattr(brain, "analyze_whatsapp_video"):
+                if is_video_msg and vid_secs > 60:
+                    skip_reason = f"{vid_secs}s > 60s limit"
+                elif is_video_msg and vid_bytes > (16 * 1024 * 1024):
+                    skip_reason = f"{vid_bytes / (1024 * 1024):.1f} MB > 16 MB limit"
+                else:
+                    dl = bot.download_media(target_vid_id, "video")
+                    if isinstance(dl, dict) and dl.get("ok") and dl.get("file_path"):
+                        print(f"   🎬 [Group Video] Analyzing direct-mention video in '{group_name}' via Gemma 4 + Transcribe 1...")
+                        vres = brain.analyze_whatsapp_video(
+                            video_path=dl["file_path"],
+                            chat_name=group_name,
+                            sender=sender,
+                            caption=message.replace("[Video Attached]", "").strip(),
+                            is_group=True,
+                            is_owner=False,
+                            media_seconds=int(dl.get("seconds") or vid_secs or 0),
+                            is_gif=bool(dl.get("is_animated")),
+                        )
+                        if vres.get("ok") and vres.get("analysis"):
+                            v_dur = int(round(float(vres.get("duration_sec") or vid_secs or 0)))
+                            v_tr = vres.get("transcript") or ""
+                            group_video_context = (
+                                f"\n\n[WHATSAPP VIDEO WATCHED ({v_dur}s group clip from {sender})]:\n"
+                                f"Visuals & Scenes: {vres['analysis']}\n"
+                                + (f'Spoken Audio Transcript: "{v_tr}"\n' if v_tr else "")
+                                + "(You JUST watched this group video. Reply briefly and naturally in 1 casual sentence to what actually happened — "
+                                  "NEVER claim you cannot watch videos!)"
+                            )
+                            vid_analyzed = True
+                        else:
+                            skip_reason = str(vres.get("error") or "analysis_failed")
+                    else:
+                        skip_reason = str((dl or {}).get("error") or "download_failed")
+            if not vid_analyzed:
+                if is_explicit_mention:
+                    from admin_notifier import AdminNotifier
+                    why_line = f"Note: {skip_reason}\n" if skip_reason else ""
+                    print(f"   🎥 [Group Video] Explicitly tagged in '{group_name}' by {sender} ({skip_reason or 'unwatched'}) — holding silently & notifying Admin.")
+                    AdminNotifier.queue_notification(
+                        f"🎥 *Video Mention in '{group_name}'*\n"
+                        f"From: *{sender}*\n"
+                        f"{why_line}"
+                        f"Msg: \"{message[:140]}\"\n\n"
+                        f"👆 *Udo held silently (no excuse sent).* Reply here to quote-reply in '{group_name}', or open WhatsApp to view.",
+                        meta={
+                            "source_chat": group_name,
+                            "source_jid": str(getattr(bot, "current_jid", "") or ""),
+                            "is_group": True,
+                            "sender": sender,
+                            "source_msg_id": str(quote_id or meta.get("msg_id") or ""),
+                            "source_text": str(raw_quote_text or message or "")[:240],
+                        },
+                    )
+                    return "[VIDEO_ADMIN_HOLD]"
+                print(f"   ⏭️ [Group Video Skip] '{group_name}': skipping passive video quote ({skip_reason or 'unwatched'})")
+                return "[QUOTE_CLOSER_SKIP]"
+        else:
+            print(f"   ⏭️ [Unseen Media Skip] '{group_name}': skipping unmentioned group video (0 API calls)")
+            return None
 
     # --- 2. LEARNED / CONFIGURED GROUP ENGAGEMENT FILTER ---
     if manual_mode == "active":
@@ -1312,6 +1378,8 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
 
         # Build Context (pin Gemini strictly to the locked quote target!)
         full_context = message
+        if group_video_context:
+            full_context = f"{full_context}{group_video_context}"
         if not is_mentioned and media_type == "audio":
             if media_priority == "MUST":
                 full_context += (
