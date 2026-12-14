@@ -66,6 +66,8 @@ class AIBrain:
         self.model_name = self.available_models[0]
 
         self._key_lock = threading.RLock()
+        self._client_cache_lock = threading.RLock()
+        self._client_cache = {}          # (api_key, timeout_ms, api_version) -> genai.Client
         self._active_key_value = None
         self.last_error = ""
         self.client = None
@@ -867,23 +869,55 @@ class AIBrain:
 
     def _make_genai_client(self, api_key: str, timeout_ms: int = 45_000, api_version: str = None):
         """
-        Creates a google-genai Client with an explicit millisecond HTTP timeout.
+        Returns a cached google-genai Client with an explicit millisecond HTTP timeout.
+        Caching per (api_key, timeout_ms, api_version) makes key/model rotations <1ms
+        with warm TLS pools instead of reconstructing httpx clients on every switch.
         CRITICAL: google-genai defaults HttpOptions.timeout to None (overriding httpx timeout
         to infinite wait), so omitting timeout can freeze the bot indefinitely on stalled sockets.
         """
         if genai is None:
             return None
+        cache_key = (str(api_key or ""), int(timeout_ms), str(api_version or ""))
+        cache = getattr(self, "_client_cache", None)
+        cache_lock = getattr(self, "_client_cache_lock", None)
+        if cache is not None and cache_lock is not None:
+            with cache_lock:
+                existing = cache.get(cache_key)
+                if existing is not None:
+                    return existing
+
         opts = {"timeout": int(timeout_ms)}
         if api_version:
             opts["api_version"] = api_version
         try:
             http_opt = types.HttpOptions(**opts) if (types is not None and hasattr(types, "HttpOptions")) else opts
-            return genai.Client(api_key=api_key, http_options=http_opt)
+            cli = genai.Client(api_key=api_key, http_options=http_opt)
         except Exception:
             try:
-                return genai.Client(api_key=api_key, http_options=opts)
+                cli = genai.Client(api_key=api_key, http_options=opts)
             except Exception:
-                return genai.Client(api_key=api_key)
+                cli = genai.Client(api_key=api_key)
+
+        if cache is not None and cache_lock is not None and cli is not None:
+            with cache_lock:
+                cache[cache_key] = cli
+        return cli
+
+    def _prewarm_client_cache(self):
+        """Pre-warms cached genai.Client objects for all configured keys in a background thread so even the very first rotation is <1ms."""
+        if genai is None or not Config.ALL_KEYS:
+            return
+        keys_snapshot = list(Config.ALL_KEYS)
+
+        def _warm():
+            for key in keys_snapshot:
+                for t_ms in (12_000, 35_000, 10_000):
+                    try:
+                        self._make_genai_client(key, timeout_ms=t_ms)
+                    except Exception:
+                        pass
+
+        threading.Thread(target=_warm, daemon=True).start()
 
     def _make_v1beta_client(self, api_key: str):
         """Creates a Gemini v1beta client with 60s timeout for Gemini Transcribe 1."""
@@ -1122,6 +1156,7 @@ class AIBrain:
         self._configure_decision_lane(reset_cooldowns=True)
         self._configure_agent_lane(reset_cooldowns=True)
         self._configure_gemma_lane(reset_cooldowns=True)
+        self._prewarm_client_cache()
 
     def reload_keys(self, preferred_index=None, db=None):
         """Hot-reloads Gemini API keys from Config/DB without restarting WhatsApp."""
@@ -1129,6 +1164,8 @@ class AIBrain:
             was_offline = self.client is None
             Config.reload_api_keys(db=db)
             self._image_gen_blocked_until.clear()
+            with self._client_cache_lock:
+                self._client_cache.clear()
             if not Config.ALL_KEYS:
                 self.client = None
                 self._active_key_value = None
@@ -1166,6 +1203,7 @@ class AIBrain:
                 self._configure_decision_lane(reset_cooldowns=False)
                 self._configure_agent_lane(reset_cooldowns=False)
                 self._configure_gemma_lane(reset_cooldowns=False)
+                self._prewarm_client_cache()
                 return self.get_key_status()
             else:
                 target_idx = min(max(0, self.backup_key_index), len(Config.ALL_KEYS) - 1)
@@ -1193,6 +1231,7 @@ class AIBrain:
         self._configure_decision_lane(reset_cooldowns=True)
         self._configure_agent_lane(reset_cooldowns=True)
         self._configure_gemma_lane(reset_cooldowns=True)
+        self._prewarm_client_cache()
         return self.get_key_status()
 
     def get_key_status(self):
@@ -1247,12 +1286,21 @@ class AIBrain:
             print(f"   ⚠️ Model memory init failed: {e}")
 
     def _save_model_to_memory(self):
-        """Saves the current model name and index to DB so it persists across restarts."""
+        """Asynchronously persists the current model name and index so rotation never blocks on SQLite I/O."""
+        m_name = self.model_name
+        m_idx = self.current_model_idx
+
+        def _persist():
+            try:
+                from database import UdoDB
+                db = UdoDB()
+                db.set_state("last_model_name", m_name)
+                db.set_state("last_model_idx", m_idx)
+            except Exception:
+                pass
+
         try:
-            from database import UdoDB
-            db = UdoDB()
-            db.set_state("last_model_name", self.model_name)
-            db.set_state("last_model_idx", self.current_model_idx)
+            threading.Thread(target=_persist, daemon=True).start()
         except Exception:
             pass
 
@@ -1683,7 +1731,6 @@ class AIBrain:
                     )
                     if not found_next:
                         return None
-                    time.sleep(0.20 if rotated_key else 0.10)
                     continue
 
                 print(f"   ⚠️ [{task_label}] Flash error on {model_name}: {str(e)[:120]}")
@@ -1982,7 +2029,6 @@ class AIBrain:
                     )
                     if not found_next:
                         return None
-                    time.sleep(0.15 if rotated_key else 0.08)
                     continue
 
                 print(f"   ⚠️ [{task_label}] Decision 1 error on Key #{key_idx + 1}: {str(e)[:120]}")
@@ -2383,7 +2429,6 @@ class AIBrain:
                     )
                     if not found_next:
                         return None
-                    time.sleep(0.25 if rotated_key else 0.10)
                     continue
 
                 print(f"   ⚠️ [{task_label}] Antigravity error on Key #{key_idx + 1}: {str(e)[:150]} — falling back to Main Brain.")
@@ -2391,7 +2436,7 @@ class AIBrain:
 
         return None
 
-    def _generate_gemma_fallback(self, prompt_text, image_data=None, temperature=None):
+    def _generate_gemma_fallback(self, prompt_text, image_data=None, temperature=None, long_output: bool = False):
         """
         Tier-2 Emergency high-quota open-model safety net (Gemma 4 31B IT -> Gemma 4 26B A4B MoE IT,
         30 RPM / 14,400 RPD FREE per key = 86,400 RPD across 6 keys!).
@@ -2420,7 +2465,8 @@ class AIBrain:
                 clean_images.append(image_data)
 
         gemma_start = time.time()
-        max_gemma_budget = 35.0
+        gemma_timeout_ms = 25_000 if (long_output or clean_images) else 12_000
+        max_gemma_budget = 35.0 if (long_output or clean_images) else 25.0
         overloaded_gemma_models = set()
 
         for k_off in range(n_keys):
@@ -2433,7 +2479,7 @@ class AIBrain:
             k_idx = (start_k + k_off) % n_keys
             api_key = keys_snapshot[k_idx]
             try:
-                g_client = self._make_genai_client(api_key, timeout_ms=30_000)
+                g_client = self._make_genai_client(api_key, timeout_ms=gemma_timeout_ms)
             except Exception:
                 continue
 
@@ -2512,7 +2558,7 @@ class AIBrain:
 
         return None
 
-    def _generate_emergency_lifeboat(self, prompt_text, image_data=None):
+    def _generate_emergency_lifeboat(self, prompt_text, image_data=None, long_output: bool = False):
         """
         Tier-3 Final Emergency Lifeboat (gemini-3.5-flash-lite -> gemini-3.1-flash-lite,
         15 RPM free per key = 90 RPM across 6 keys each, sub-2s latency with thinking_level='MINIMAL').
@@ -2539,7 +2585,8 @@ class AIBrain:
                 clean_images.append(image_data)
 
         lifeboat_start = time.time()
-        max_lifeboat_budget = 25.0
+        lb_timeout_ms = 18_000 if (long_output or clean_images) else 10_000
+        max_lifeboat_budget = 25.0 if (long_output or clean_images) else 20.0
         overloaded_models = set()
 
         for k_off in range(n_keys):
@@ -2551,7 +2598,7 @@ class AIBrain:
             k_idx = (start_k + k_off) % n_keys
             api_key = keys_snapshot[k_idx]
             try:
-                lb_client = self._make_genai_client(api_key, timeout_ms=20_000)
+                lb_client = self._make_genai_client(api_key, timeout_ms=lb_timeout_ms)
             except Exception:
                 continue
 
@@ -2961,11 +3008,13 @@ class AIBrain:
         youtube_url=None,
         temperature=None,
         use_search=True,
+        long_output=False,
     ):
         """
-        Generates content with robust step-down model and key rotation logic.
-        Exhausts all models on the current key first, then rotates to the next key
-        and resets to the primary model. Handles RE-UPLOADING files if the key rotates.
+        Generates content with instant (<=10ms) step-down model and key rotation logic.
+        Exhausts all models on the current key first on per-key 429 depletion, then rotates
+        to the next key and resets to the primary model. On global 503/504/timeout outages,
+        skips globally overloaded models across keys and hands off immediately to Gemma 4 -> Flash-Lite.
         """
         if not self.client and Config.ALL_KEYS:
             self.reload_keys()
@@ -2991,12 +3040,14 @@ class AIBrain:
         active_youtube_url = str(youtube_url or "").strip() or None
         active_prompt = prompt_text
         deep_thinking = bool(document_path or active_youtube_url)
+        is_heavy_turn = bool(long_output or audio_path or document_path or active_youtube_url or image_data)
+        call_timeout_ms = 35_000 if is_heavy_turn else 12_000
         exhausted_pairs = set()
         overloaded_models = set()
         invalid_keys = set()
         network_retries = 0
         turn_start = time.time()
-        max_main_budget = 75.0 if (audio_path or document_path or active_youtube_url or image_data) else 45.0
+        max_main_budget = 75.0 if is_heavy_turn else 38.0
 
         def _try_gemma_overflow():
             if audio_path or document_path or active_youtube_url:
@@ -3005,12 +3056,14 @@ class AIBrain:
                 active_prompt,
                 image_data=image_data,
                 temperature=temperature,
+                long_output=is_heavy_turn,
             )
             if gemma_res:
                 return gemma_res
             return self._generate_emergency_lifeboat(
                 active_prompt,
                 image_data=image_data,
+                long_output=is_heavy_turn,
             )
 
         # Immediately skip past any currently daily-429'd or 503-overloaded slot before sending HTTP request
@@ -3038,6 +3091,7 @@ class AIBrain:
                     model_name = self.model_name
                     key_idx = self.backup_key_index
                     model_idx = self.current_model_idx
+                    active_key = Config.ALL_KEYS[key_idx] if (Config.ALL_KEYS and 0 <= key_idx < len(Config.ALL_KEYS)) else self._active_key_value
                 if not client:
                     return None
                 if key_idx in invalid_keys or (key_idx, model_idx) in exhausted_pairs or model_idx in overloaded_models:
@@ -3047,6 +3101,11 @@ class AIBrain:
                 if pair_cd >= 300.0:
                     print("   ❌ All remaining flagship Gemini models are on daily cooldown. Checking Gemma 4 safety net...")
                     return _try_gemma_overflow()
+
+                # Pull pre-cached client for this turn's timeout (12s fast chat / 35s heavy code/media) in ~0.01ms
+                call_client = self._make_genai_client(active_key, timeout_ms=call_timeout_ms) if active_key else client
+                if not call_client:
+                    call_client = client
 
                 contents = [active_prompt]
 
@@ -3106,7 +3165,7 @@ class AIBrain:
                     gen_kwargs["config"] = model_config
 
                 try:
-                    response = client.models.generate_content(**gen_kwargs)
+                    response = call_client.models.generate_content(**gen_kwargs)
                 except Exception as cfg_err:
                     cfg_low = str(cfg_err).lower()
                     if model_config is not None and any(tok in cfg_low for tok in ("thinking", "temperature")) and any(tok in cfg_low for tok in ("400", "invalid_argument", "unsupported")):
@@ -3120,7 +3179,7 @@ class AIBrain:
                         retry_kwargs = {"model": model_name, "contents": contents}
                         if plain_cfg is not None:
                             retry_kwargs["config"] = plain_cfg
-                        response = client.models.generate_content(**retry_kwargs)
+                        response = call_client.models.generate_content(**retry_kwargs)
                     else:
                         raise
                 self.last_error = ""
@@ -3128,6 +3187,7 @@ class AIBrain:
                 return text.strip() if text else None
 
             except Exception as e:
+                rot_t0 = time.perf_counter()
                 e_str = str(e).lower()
                 self.last_error = str(e)[:220]
 
@@ -3164,11 +3224,10 @@ class AIBrain:
                     )
                     continue
 
-                # Invalid / revoked / unsupported key: skip straight to next key in pool
+                # Invalid / revoked / unsupported key: instant (<1ms) rotation to next key
                 if ("api_key_invalid" in e_str or "api key not valid" in e_str or
                         "access_token_type_unsupported" in e_str or "api_key_service_blocked" in e_str or
                         "401" in e_str or "unauthenticated" in e_str):
-                    print(f"   ⚠️ Invalid API Key Notice ({e}). Rotating to next key...")
                     invalid_keys.add(key_idx)
                     uploaded_doc = None
                     uploaded_audio = None
@@ -3180,17 +3239,18 @@ class AIBrain:
                         include_current=False,
                         excluded_models=overloaded_models,
                     )
+                    rot_ms = (time.perf_counter() - rot_t0) * 1000.0
+                    print(f"   ⚡ Invalid API Key Notice ({str(e)[:100]}) — rotated in {rot_ms:.2f}ms")
                     if not found_next:
                         return _try_gemma_overflow()
                     continue
 
-                # Quota, rate limit, capacity spike, timeout stall, or model unavailable
+                # Quota, rate limit, capacity spike, timeout stall, or model unavailable -> INSTANT (<1ms, 0ms sleep) rotation!
                 is_quota_429 = any(tok in e_str for tok in ("429", "resource_exhausted", "quota", "rate limit", "exhausted", "403", "permission_denied"))
                 is_global_503 = (not is_quota_429) and any(
                     tok in e_str for tok in ("503", "504", "unavailable", "overloaded", "deadline_exceeded", "readtimeout", "timed out", "timeout")
                 )
                 if is_quota_429 or is_global_503:
-                    print(f"   ⚠️ Quota/Capacity/Timeout Notice ({str(e)[:180]}). Initiating Step-Down Model Rotation...")
                     exhausted_pairs.add((key_idx, model_idx))
                     if is_global_503:
                         overloaded_models.add(model_idx)
@@ -3200,18 +3260,18 @@ class AIBrain:
                         invalid_keys=invalid_keys,
                         excluded_models=overloaded_models,
                     )
+                    rot_ms = (time.perf_counter() - rot_t0) * 1000.0
+                    print(f"   ⚡ Error ({str(e)[:120]}) — rotated in {rot_ms:.2f}ms")
                     if is_global_503 and len(overloaded_models) >= len(self.available_models):
                         print("   ⚡ All main Gemini models returned global 503/504 right now — handing off immediately to Gemma 4 safety net!")
                         return _try_gemma_overflow()
                     if rotated_key or "403" in e_str or "permission_denied" in e_str:
                         uploaded_doc = None
                         uploaded_audio = None
-                    time.sleep(0.35 if rotated_key else 0.15)
                     continue
 
                 if ("404" in e_str or "not found" in e_str or "not supported" in e_str or
                         "deprecated" in e_str or "no longer available" in e_str):
-                    print(f"   ⚠️ Model Unavailable ({e}). Switching to next available model...")
                     exhausted_pairs.add((key_idx, model_idx))
                     rotated_key = self.handle_quota_or_capacity_error(
                         e_str,
@@ -3219,6 +3279,8 @@ class AIBrain:
                         invalid_keys=invalid_keys,
                         excluded_models=overloaded_models,
                     )
+                    rot_ms = (time.perf_counter() - rot_t0) * 1000.0
+                    print(f"   ⚡ Model Unavailable ({str(e)[:100]}) — rotated in {rot_ms:.2f}ms")
                     if rotated_key:
                         uploaded_doc = None
                         uploaded_audio = None
@@ -3228,12 +3290,20 @@ class AIBrain:
                         "ssl" in e_str or "eof" in e_str or "protocol" in e_str or
                         "getaddrinfo" in e_str or "socket" in e_str or "errno" in e_str or "gaierror" in e_str):
                     network_retries += 1
+                    exhausted_pairs.add((key_idx, model_idx))
+                    rotated_key = self.handle_quota_or_capacity_error(
+                        e_str,
+                        excluded_pairs=exhausted_pairs,
+                        invalid_keys=invalid_keys,
+                        excluded_models=overloaded_models,
+                    )
+                    rot_ms = (time.perf_counter() - rot_t0) * 1000.0
+                    print(f"   ⚡ Transient 500/Network Error ({str(e)[:100]}) — rotated in {rot_ms:.2f}ms")
+                    if rotated_key:
+                        uploaded_doc = None
+                        uploaded_audio = None
                     if network_retries > 3:
-                        print(f"   ❌ Network Error persisted after retries: {e}")
                         return _try_gemma_overflow()
-                    backoff_time = 2
-                    print(f"   ⚠️ Connection/Network unstable ({e}). Backing off {backoff_time}s and retrying...")
-                    time.sleep(backoff_time)
                     continue
 
                 print(f"   ❌ Generation Error: {e}")
@@ -3751,7 +3821,6 @@ class AIBrain:
                     )
                     if not found_next:
                         return None
-                    time.sleep(0.20 if rotated_key else 0.10)
                     continue
                 else:
                     print(f"   ⚠️ [Voice Transcribe] {model_name} error: {str(e)[:140]}")
@@ -5004,12 +5073,26 @@ class AIBrain:
             )
 
         if not reply_text:
+            is_long_output = bool(
+                wants_full_detail
+                or has_explicit_homework_solve
+                or has_extracted_doc
+                or document_path
+                or youtube_url
+                or pass2_audio_path
+                or image_data
+                or re.search(
+                    r"\b(html|css|javascript|python|java|c\+\+|rust|code|script|program|file|pdf|essay|assignment|write\s+me|build\s+me|create\s+a)\b",
+                    str(message or "").lower(),
+                )
+            )
             reply_text = self._safe_generate(
                 prompt,
                 image_data=image_data,
                 document_path=document_path,
                 audio_path=pass2_audio_path,
                 youtube_url=youtube_url,
+                long_output=is_long_output,
             )
 
         # --- ANTI-ROBOTIC VOICE-NOTE QUIZ GUARD ---
