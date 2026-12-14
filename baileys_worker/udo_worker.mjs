@@ -212,7 +212,7 @@ function sanitizeFilename(name, fallback = "file") {
 const MAX_RAW_MSGS = 8000;
 const MAX_PERSISTED_QUOTES = 15000;
 const MAX_DOWNLOADED_MEDIA = 500;
-const MAX_AUDIO_SECONDS = Math.max(1, Number(process.env.MAX_VOICE_NOTE_SECONDS || "60"));
+const MAX_AUDIO_SECONDS = Math.max(1, Number(process.env.MAX_VOICE_NOTE_SECONDS || "180"));
 const MAX_VIDEO_SECONDS = Math.max(1, Number(process.env.MAX_VIDEO_SECONDS || "60"));
 const MAX_VIDEO_BYTES = Math.max(1024 * 1024, Number(process.env.MAX_VIDEO_BYTES || String(16 * 1024 * 1024)));
 const rawMessageById = new Map();       // msgId -> full WAMessage (RAM)
@@ -2548,7 +2548,7 @@ async function startSocket() {
           } else if (content.audioMessage) {
             ownerMediaType = "audio";
             ownerMediaSeconds = Number(content.audioMessage.seconds || 0);
-            if (ownerMediaSeconds <= 180) {
+            if (ownerMediaSeconds <= MAX_AUDIO_SECONDS) {
               downloadKind = "audio";
             }
           } else if (content.documentMessage) {

@@ -737,6 +737,7 @@ class AIBrain:
                     image_data=pil_img,
                     task_label="Antigravity:owner_image",
                     timeout=90.0,
+                    category="owner_image_analysis",
                 )
             if not res:
                 res = self._safe_generate(
@@ -928,6 +929,7 @@ class AIBrain:
                     image_data=clean_img,
                     task_label="Antigravity:sticker_analysis",
                     timeout=45.0,
+                    category="sticker_analysis",
                 )
         except Exception as e:
             print(f"   ⚠️ [Sticker Analysis] Vision error in '{chat_name}': {e}")
@@ -1299,6 +1301,7 @@ class AIBrain:
                         image_data=storyboard,
                         task_label=f"Antigravity:{cat_name}",
                         timeout=75.0,
+                        category=cat_name,
                     )
             except Exception as vis_err:
                 print(f"   ⚠️ [Video Vision] Error in '{chat_name}': {vis_err}")
@@ -1317,10 +1320,9 @@ class AIBrain:
             result["ok"] = True
             result["analysis"] = full_breakdown
 
-            # Persist in RAM caches + chat history so follow-up questions remember every detail!
+            # Persist strictly in dedicated video RAM cache + chat history (NOT last_image_cache,
+            # so generate_reply never re-attaches the storyboard image for a duplicate vision call!)
             try:
-                self.set_last_image(chat_name, storyboard)
-                self.set_image_analysis(chat_name, f"Video ({int(round(dur_s))}s) from {'You' if is_owner else sender}: {full_breakdown}")
                 self.set_last_video(
                     chat_name,
                     analysis=vis_clean,
@@ -1948,9 +1950,15 @@ class AIBrain:
 
     @staticmethod
     def _strip_internal_tags(message: str) -> str:
-        """Removes internal prompt annotations ([System Note: ...], [LOCKED QUOTE TARGET: ...], [Image Attached]) before intent checks, safely handling nested brackets like [IGNORE]."""
+        """Removes internal prompt annotations ([System Note: ...], [LOCKED QUOTE TARGET: ...], [WHATSAPP VIDEO WATCHED ...], [Image Attached]) before intent checks, safely handling nested brackets like [IGNORE]."""
         txt = str(message or "")
         txt = re.sub(r"\[LOCKED\s+QUOTE\s+TARGET\s*:.*$", "", txt, flags=re.IGNORECASE | re.DOTALL)
+        txt = re.sub(
+            r"\[(?:WHATSAPP\s+VIDEO\s+WATCHED|RECENT\s+WHATSAPP\s+VIDEO\s+MEMORY|RECENT\s+IMAGE\s+VISUAL\s+BREAKDOWN)\b.*$",
+            "",
+            txt,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
         while True:
             m = re.search(r"\[System(?:\s+Note|_Note)?\s*:", txt, flags=re.IGNORECASE)
             if not m:
@@ -3770,6 +3778,7 @@ class AIBrain:
         max_total_tokens: int = 120000,
         task_label: str = "Antigravity Agent",
         timeout: float = 150.0,
+        category: str = "",
     ):
         """
         Runs heavy-duty assignments, calculations/coding, exhaustive image analysis, document
@@ -3879,15 +3888,21 @@ class AIBrain:
                     raise RuntimeError(f"Interaction failed: {err_summary or 'unknown error'}")
                 if final_text:
                     elapsed_s = time.time() - t0
+                    resolved_cat = str(category or "").strip() or ("image_analysis" if encoded_blocks else "antigravity")
+                    is_vid_cat = "video" in resolved_cat
+                    is_img_cat = bool(encoded_blocks) and (not is_vid_cat)
                     self._record_token_usage(
                         raw_result,
                         model_name=model_name,
                         key_num=key_idx + 1,
                         latency_ms=int(elapsed_s * 1000),
-                        category="image_analysis" if encoded_blocks else "antigravity",
-                        has_image=bool(encoded_blocks),
+                        category=resolved_cat,
+                        has_image=is_img_cat,
+                        has_video=is_vid_cat,
                         content_summary=self._extract_media_summary_from_text(
-                            final_text, is_image=bool(encoded_blocks)
+                            final_text,
+                            is_image=is_img_cat,
+                            is_video=is_vid_cat,
                         ),
                     )
                     print(
@@ -5575,6 +5590,7 @@ class AIBrain:
                     image_data=image_data,
                     task_label="Antigravity:describe_image",
                     timeout=90.0,
+                    category="image_analysis",
                 )
             if not result:
                 result = self._safe_generate(prompt, image_data=image_data)
@@ -5955,19 +5971,23 @@ class AIBrain:
         if is_fresh_image:
             self.set_last_image(chat_name, image_data)
 
-        msg_urls = self.extract_urls(message)
+        clean_user_msg = self._strip_internal_tags(message)
+        low_msg = clean_user_msg.lower()
+        is_fresh_wa_video = "[WHATSAPP VIDEO WATCHED" in str(message or "")
+
+        msg_urls = self.extract_urls(clean_user_msg)
         cached_link = self.get_last_link_cached(chat_name)
+        cached_wa_vid_early = self.get_last_video_cached(chat_name)
         img_entry = self.last_image_cache.get(chat_name) or {}
         img_saved_at = float(img_entry.get("saved_at", 0.0))
         link_saved_at = float((cached_link or {}).get("saved_at", 0.0))
+        vid_saved_at = float((cached_wa_vid_early or {}).get("saved_at", 0.0))
 
-        clean_user_msg = self._strip_internal_tags(message)
-        low_msg = clean_user_msg.lower()
-        explicit_video_mention = any(w in low_msg for w in ("video", "short", "clip", "reel", "youtube", "link"))
+        explicit_video_mention = any(w in low_msg for w in ("video", "short", "clip", "reel", "youtube", "link", "vid"))
         explicit_image_mention = any(w in low_msg for w in ("image", "photo", "pic", "picture", "screenshot", "scene"))
 
-        cached_raw_img = self.get_last_image_cached(chat_name)
-        has_recent_img = bool(cached_raw_img or self.get_image_analysis(chat_name))
+        cached_raw_img = None if is_fresh_wa_video else self.get_last_image_cached(chat_name)
+        has_recent_img = (not is_fresh_wa_video) and bool(cached_raw_img or self.get_image_analysis(chat_name))
         wants_full_detail, wants_image_rescan = self._detect_detail_request(
             message,
             quote_text=quote_text or "",
@@ -5980,6 +6000,7 @@ class AIBrain:
         q_low_check = str(quote_text or "").lower()
         if (
             not is_fresh_image
+            and not is_fresh_wa_video
             and not msg_urls
             and cached_raw_img is not None
             and any(tok in q_low_check for tok in ("[image]", "[photo", "photo sent by you", "[image:"))
@@ -5987,7 +6008,7 @@ class AIBrain:
             wants_image_rescan = True
 
         # Decide whether a follow-up refers to a recent video/link vs a recent image
-        wants_link_rescan = (not msg_urls) and (not is_fresh_image) and self._wants_link_rescan(
+        wants_link_rescan = (not msg_urls) and (not is_fresh_image) and (not is_fresh_wa_video) and self._wants_link_rescan(
             clean_user_msg, quote_text=quote_text or "", has_recent_link=bool(cached_link)
         )
         if wants_link_rescan and wants_image_rescan:
@@ -6000,8 +6021,18 @@ class AIBrain:
             else:
                 wants_link_rescan = False
 
-        # Never re-attach an old image when a fresh URL is being inspected
-        if msg_urls and not is_fresh_image:
+        # Never re-attach an old image when a fresh URL or freshly watched WhatsApp video is being handled,
+        # or when a follow-up clearly targets a more recent WhatsApp video!
+        if is_fresh_wa_video:
+            wants_image_rescan = False
+        elif msg_urls and not is_fresh_image:
+            wants_image_rescan = False
+        elif (
+            wants_image_rescan
+            and cached_wa_vid_early
+            and not explicit_image_mention
+            and (explicit_video_mention or vid_saved_at >= img_saved_at)
+        ):
             wants_image_rescan = False
 
         # Re-attach the real saved image pixels on image follow-ups so Gemini inspects every detail directly
@@ -6920,7 +6951,7 @@ class AIBrain:
             or pass2_audio_path
             or re.search(
                 r"\b(html|css|javascript|python|java|c\+\+|rust|code|script|program|file|pdf|essay|assignment|write\s+me|build\s+me|create\s+a)\b",
-                str(message or "").lower(),
+                low_msg,
             )
         )
 

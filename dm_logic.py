@@ -940,7 +940,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
     # --- 2. SPECIAL MEDIA HANDLING ---
     if "[Voice Note]" in message or audio_path:
         audio_enabled = bool(getattr(Config, "ENABLE_AUDIO_ANALYSIS_DM", True))
-        max_vn_sec = int(getattr(Config, "MAX_VOICE_NOTE_SECONDS", 60) or 60)
+        max_vn_sec = int(getattr(Config, "MAX_VOICE_NOTE_SECONDS", 180) or 180)
         vn_secs = int(media_seconds or 0)
         vn_too_long = vn_secs > max_vn_sec
         has_valid_audio = (not vn_too_long) and bool(audio_path and os.path.exists(audio_path) and os.path.getsize(audio_path) > 0)
@@ -952,6 +952,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         else:
             if vn_too_long:
                 dur_fmt = f"{vn_secs // 60}:{vn_secs % 60:02d}"
+                limit_lbl = f"{max_vn_sec // 60} min" if max_vn_sec >= 60 and max_vn_sec % 60 == 0 else f"{max_vn_sec}s"
                 print(f"   🎤 [DM Audio] Voice note is {dur_fmt} (> {max_vn_sec}s limit) — skipped download.")
                 reply = random.choice([
                     "cant listen to a long vn rn, ill check it later",
@@ -960,7 +961,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 ])
                 bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
                 AdminNotifier.queue_notification(
-                    f"🎤 *Long Voice Note ({dur_fmt})* from *{sender}*\nChat: {contact}\nSkipped auto-download (> 1 min limit).\n\n👆 Listen and reply on your phone.",
+                    f"🎤 *Long Voice Note ({dur_fmt})* from *{sender}*\nChat: {contact}\nSkipped auto-download (> {limit_lbl} limit).\n\n👆 Listen and reply on your phone.",
                     meta=_dm_alert_meta(f"[Voice Note {dur_fmt}]"),
                 )
                 return f"VOICENOTE::{sender}"
@@ -1001,9 +1002,9 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                     f"\n\n[WHATSAPP VIDEO WATCHED ({v_dur}s clip from {sender})]:\n"
                     f"Visuals & Scenes: {vres['analysis']}\n"
                     + (f'Spoken Audio Transcript: "{v_tr}"\n' if v_tr else "")
-                    + "(You JUST watched this video cleanly. React or reply naturally like a real friend to what actually happened in the video! "
-                      "If they asked 'what happened' or 'describe everything' or 'don't summarize', give EVERY scene and detail clearly. "
-                      "If they sent it with no instruction and intent isn't obvious, react naturally to the actual scene/joke or casually ask what's up. "
+                    + "(You JUST watched this video cleanly. React or reply briefly and naturally like a real friend (1-2 casual lines max) to what actually happened in the video. "
+                      "ONLY give an exhaustive scene-by-scene breakdown if the sender's caption explicitly asked for every detail or no summary. "
+                      "If they sent it with no caption and intent isn't obvious, react naturally to the actual scene/joke or casually ask what's up. "
                       "NEVER say you can't watch videos and NEVER bluff!)"
                 )
             else:
@@ -1135,7 +1136,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
     if vip_image:
         img_to_analyze = vip_image
     # 2. Disk fallback if brain's per-chat RAM cache is empty (e.g. after restart) and user refers to a recent image
-    elif not (hasattr(brain, "get_last_image_cached") and brain.get_last_image_cached(contact)):
+    elif not analyzed_video_context and not (hasattr(brain, "get_last_image_cached") and brain.get_last_image_cached(contact)):
         msg_l = message.lower()
         if any(
             k in msg_l

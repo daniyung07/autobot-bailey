@@ -233,13 +233,13 @@ def _decide_group_media_curiosity(
 ):
     """
     Decides whether Udo wants to download & inspect a group voice note or image right now.
-    Uses fast local guards first (hard 60s cap, direct mentions, active thread, spam flyers, pacer),
+    Uses fast local guards first (hard 3-min/180s cap, direct mentions, active thread, spam flyers, pacer),
     then uses the SEPARATE Gemini Flash Message Analysis lane (brain.analyze_message_flash) so
     relevance is judged intelligently without touching the Main Reply Brain's quota!
     Returns (want_download: bool, priority: str ['MUST'|'CURIOUS'|'SKIP'], reason: str).
     """
-    max_vn_sec = int(getattr(Config, "MAX_VOICE_NOTE_SECONDS", 60) or 60)
-    # Hard 1-minute (60s) cap for voice note downloads
+    max_vn_sec = int(getattr(Config, "MAX_VOICE_NOTE_SECONDS", 180) or 180)
+    # Hard 3-minute (180s) cap for voice note downloads
     if media_type == "audio" and int(media_seconds or 0) > max_vn_sec:
         return False, "SKIP", f"audio_too_long_{int(media_seconds)}s"
 

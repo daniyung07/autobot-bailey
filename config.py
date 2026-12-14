@@ -734,7 +734,7 @@ class Config:
     # --- 🎤 AUDIO ANALYSIS CONFIG ---
     ENABLE_AUDIO_ANALYSIS_DM = True
     ENABLE_AUDIO_ANALYSIS_GROUP = True
-    MAX_VOICE_NOTE_SECONDS = 60  # Never download voice notes longer than 1 minute (60s)
+    MAX_VOICE_NOTE_SECONDS = 180  # Never download voice notes longer than 3 minutes (180s)
 
     # --- PATHS ---
     DATA_DIR = os.path.abspath(os.getenv("UDO_DATA_DIR")) if os.getenv("UDO_DATA_DIR") else ""

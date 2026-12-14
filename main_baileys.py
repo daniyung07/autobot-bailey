@@ -472,10 +472,22 @@ class UdoBaileysProcessor:
                 cat = str(entry.get("category") or "")
                 img_t = int(entry.get("image_tokens") or 0)
                 aud_t = int(entry.get("audio_tokens") or 0)
-                if cat in ("image_analysis", "owner_image_analysis", "audio_analysis", "owner_audio_analysis") or img_t > 0 or aud_t > 0:
+                if cat in (
+                    "image_analysis", "owner_image_analysis",
+                    "sticker_analysis", "owner_sticker_analysis",
+                    "video_analysis", "owner_video_analysis",
+                    "audio_analysis", "owner_audio_analysis",
+                ) or img_t > 0 or aud_t > 0:
                     tot = int(entry.get("total_tokens") or 0)
                     mod_str = f"img={img_t:,}" if img_t > 0 else (f"aud={aud_t:,}" if aud_t > 0 else f"prompt={int(entry.get('prompt_tokens') or 0):,}")
-                    icon = "🎙️" if ("audio" in cat or aud_t > 0) else "🖼️"
+                    if "audio" in cat or aud_t > 0:
+                        icon = "🎙️"
+                    elif "video" in cat:
+                        icon = "🎬"
+                    elif "sticker" in cat:
+                        icon = "🎭"
+                    else:
+                        icon = "🖼️"
                     chat_lbl = entry.get("chat_name") or entry.get("sender") or "AI Tokens"
                     record_activity(
                         "sys",
