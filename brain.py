@@ -1028,7 +1028,7 @@ class AIBrain:
             print(f"   💎 Brain Online (Using Key #{self.backup_key_index + 1} of {len(Config.ALL_KEYS)})")
             api_key = Config.ALL_KEYS[self.backup_key_index]
             try:
-                self.client = self._make_genai_client(api_key, timeout_ms=45_000)
+                self.client = self._make_genai_client(api_key, timeout_ms=22_000)
                 self._active_key_value = api_key
                 self.last_error = ""
             except Exception as e:
@@ -1091,7 +1091,7 @@ class AIBrain:
 
             new_key = Config.ALL_KEYS[target_idx]
             try:
-                self.client = self._make_genai_client(new_key, timeout_ms=45_000)
+                self.client = self._make_genai_client(new_key, timeout_ms=22_000)
                 self.backup_key_index = target_idx
                 self._active_key_value = new_key
                 self.last_error = ""
@@ -1185,7 +1185,7 @@ class AIBrain:
                 new_key = Config.ALL_KEYS[self.backup_key_index]
                 if genai is not None:
                     try:
-                        self.client = self._make_genai_client(new_key, timeout_ms=45_000)
+                        self.client = self._make_genai_client(new_key, timeout_ms=22_000)
                         self._active_key_value = new_key
                         rotated_key = True
                         print(f"   🔄 Rotated to Key #{self.backup_key_index + 1} of {len(Config.ALL_KEYS)}.")
@@ -1239,14 +1239,17 @@ class AIBrain:
                 self._pair_cooldown_until[(key_idx, model_idx)] = now + 3600.0
                 self._stepped_down_on_503 = False
 
-    def _select_next_available_slot(self, excluded_pairs=None, invalid_keys=None, include_current=False):
+    def _select_next_available_slot(self, excluded_pairs=None, invalid_keys=None, include_current=False, excluded_models=None):
         """
         Finds the next healthy (key_idx, model_idx) in step-down order (models on current key first, then next keys),
         automatically skipping daily-429 and currently-503 cooled-down slots.
+        On per-key 429 depletion: steps through all models on current key, then rotates to next key (all keys use all models).
+        On global 503/504 outage: skips models in `excluded_models` across all keys so Gemma 4 takes over in seconds.
         Recovers cleanly to primary model (idx 0) once a transient 503 overload window expires (never bypasses 429 quota).
         Returns (found: bool, rotated_key: bool).
         """
         excl = excluded_pairs or set()
+        excl_models = set(excluded_models or ())
         bad_keys = invalid_keys or set()
         now = time.time()
 
@@ -1263,6 +1266,7 @@ class AIBrain:
                 and getattr(self, "_stepped_down_on_503", False)
                 and cur_k not in bad_keys
                 and (cur_k, 0) not in excl
+                and 0 not in excl_models
                 and self._slot_cooldown_remaining(cur_k, 0, now=now) <= 0.0
             ):
                 self._stepped_down_on_503 = False
@@ -1282,22 +1286,23 @@ class AIBrain:
 
             # Pass 1: pick first completely healthy slot (cooldown == 0)
             for k, m in ordered:
-                if k in bad_keys or (k, m) in excl:
+                if k in bad_keys or (k, m) in excl or m in excl_models:
                     continue
                 if self._slot_cooldown_remaining(k, m, now=now) <= 0.0:
                     if k == cur_k and m == cur_m:
                         return True, False
                     return True, self._switch_to_slot_locked(k, m)
 
-            # Pass 2: if all remaining slots are on a short transient cooldown (<120s, e.g. 503 spike),
-            # pick the one with the shortest cooldown (never retry daily-exhausted >=300s 429 pairs!)
+            # Pass 2: if remaining slots have short per-key RPM cooldown (<300s), pick shortest —
+            # NEVER loop across keys on globally 503/504-overloaded models (hand straight off to Gemma 4 instead!)
             best_cand = None
             best_rem = float("inf")
             for k, m in ordered:
-                if k in bad_keys or (k, m) in excl:
+                if k in bad_keys or (k, m) in excl or m in excl_models:
                     continue
                 pair_rem = max(0.0, float(self._pair_cooldown_until.get((k, m), 0.0)) - now)
-                if pair_rem >= 300.0:
+                model_rem = max(0.0, float(self._model_overload_until.get(m, 0.0)) - now)
+                if pair_rem >= 300.0 or model_rem > 0.0:
                     continue
                 rem = self._slot_cooldown_remaining(k, m, now=now)
                 if rem < best_rem:
@@ -1325,18 +1330,18 @@ class AIBrain:
             self.backup_key_index = (self.backup_key_index + 1) % len(Config.ALL_KEYS)
             new_key = Config.ALL_KEYS[self.backup_key_index]
             try:
-                self.client = self._make_genai_client(new_key, timeout_ms=45_000)
+                self.client = self._make_genai_client(new_key, timeout_ms=22_000)
                 self._active_key_value = new_key
                 print(f"   🔄 Rotated to Key #{self.backup_key_index + 1} of {len(Config.ALL_KEYS)}.")
             except Exception as e:
                 print(f"   ❌ Key Rotation Failed: {e}")
 
-    def handle_quota_or_capacity_error(self, err_msg="", excluded_pairs=None, invalid_keys=None):
+    def handle_quota_or_capacity_error(self, err_msg="", excluded_pairs=None, invalid_keys=None, excluded_models=None):
         """
         Smart step-down rotation strategy with cooldown awareness:
-        1. Records cooldown for daily 429 / RPM 429 / 503 spikes on the failed (key, model).
+        1. Records cooldown for daily 429 / RPM 429 / 503-504 spikes on the failed (key, model).
         2. Steps down to the next healthy model on the CURRENT key first, then rotates to the next key,
-           skipping slots already known to be daily-exhausted or overloaded.
+           skipping slots already known to be daily-exhausted or globally 503/504 overloaded.
 
         Returns True if the API key rotated, False if only the model switched on the same key.
         """
@@ -1348,13 +1353,18 @@ class AIBrain:
 
         excl = set(excluded_pairs or ())
         excl.add((failed_k, failed_m))
+        excl_models = set(excluded_models or ())
         found, rotated_key = self._select_next_available_slot(
             excluded_pairs=excl,
             invalid_keys=invalid_keys,
             include_current=False,
+            excluded_models=excl_models,
         )
         if found:
             return rotated_key
+
+        if len(excl_models) >= len(self.available_models):
+            return False
 
         # Fallback: standard step-down rotation
         with self._key_lock:
@@ -2330,7 +2340,7 @@ class AIBrain:
             k_idx = (start_k + k_off) % n_keys
             api_key = keys_snapshot[k_idx]
             try:
-                g_client = self._make_genai_client(api_key, timeout_ms=35_000)
+                g_client = self._make_genai_client(api_key, timeout_ms=22_000)
             except Exception:
                 continue
 
@@ -2751,8 +2761,11 @@ class AIBrain:
         active_youtube_url = str(youtube_url or "").strip() or None
         active_prompt = prompt_text
         exhausted_pairs = set()
+        overloaded_models = set()
         invalid_keys = set()
         network_retries = 0
+        turn_start = time.time()
+        max_main_budget = 65.0 if (audio_path or document_path or active_youtube_url or image_data) else 32.0
 
         def _try_gemma_overflow():
             if audio_path or document_path or active_youtube_url:
@@ -2768,13 +2781,21 @@ class AIBrain:
             excluded_pairs=exhausted_pairs,
             invalid_keys=invalid_keys,
             include_current=True,
+            excluded_models=overloaded_models,
         )
         if not found_slot:
-            print("   ❌ All flagship Gemini models across all API keys are on cooldown. Checking Gemma 4 safety net...")
+            print("   ⚡ All flagship Gemini models are currently on cooldown/overloaded. Handing off to Gemma 4 safety net...")
             return _try_gemma_overflow()
 
-        for _ in range(max_attempts):
+        for attempt_idx in range(max_attempts):
             try:
+                if attempt_idx > 0 and (time.time() - turn_start) >= max_main_budget:
+                    print(
+                        f"   ⏱️ [Fast Failover] Main Gemini retries reached {int(time.time() - turn_start)}s budget — "
+                        f"handing off to Gemma 4 safety net!"
+                    )
+                    return _try_gemma_overflow()
+
                 with self._key_lock:
                     client = self.client
                     model_name = self.model_name
@@ -2782,8 +2803,8 @@ class AIBrain:
                     model_idx = self.current_model_idx
                 if not client:
                     return None
-                if key_idx in invalid_keys or (key_idx, model_idx) in exhausted_pairs:
-                    print("   ❌ All flagship Gemini models across all API keys are exhausted. Checking Gemma 4 safety net...")
+                if key_idx in invalid_keys or (key_idx, model_idx) in exhausted_pairs or model_idx in overloaded_models:
+                    print("   ⚡ All flagship Gemini models are currently exhausted/overloaded. Handing off to Gemma 4 safety net...")
                     return _try_gemma_overflow()
                 pair_cd = max(0.0, float(self._pair_cooldown_until.get((key_idx, model_idx), 0.0)) - time.time())
                 if pair_cd >= 300.0:
@@ -2861,7 +2882,7 @@ class AIBrain:
                     print(f"   ⚠️ Audio model mismatch on {model_name} ({str(e)[:120]}). Stepping to next model...")
                     exhausted_pairs.add((key_idx, model_idx))
                     rotated_key = self.handle_quota_or_capacity_error(
-                        e_str, excluded_pairs=exhausted_pairs, invalid_keys=invalid_keys
+                        e_str, excluded_pairs=exhausted_pairs, invalid_keys=invalid_keys, excluded_models=overloaded_models
                     )
                     if rotated_key:
                         uploaded_doc = None
@@ -2897,22 +2918,31 @@ class AIBrain:
                         excluded_pairs=exhausted_pairs,
                         invalid_keys=invalid_keys,
                         include_current=False,
+                        excluded_models=overloaded_models,
                     )
                     if not found_next:
                         return _try_gemma_overflow()
                     continue
 
                 # Quota, rate limit, capacity spike, timeout stall, or model unavailable
-                if ("429" in e_str or "resource_exhausted" in e_str or "quota" in e_str or
-                        "rate limit" in e_str or "exhausted" in e_str or
-                        "403" in e_str or "permission_denied" in e_str or
-                        "503" in e_str or "504" in e_str or "unavailable" in e_str or "overloaded" in e_str or
-                        "deadline_exceeded" in e_str or "readtimeout" in e_str or "timed out" in e_str or "timeout" in e_str):
+                is_quota_429 = any(tok in e_str for tok in ("429", "resource_exhausted", "quota", "rate limit", "exhausted", "403", "permission_denied"))
+                is_global_503 = (not is_quota_429) and any(
+                    tok in e_str for tok in ("503", "504", "unavailable", "overloaded", "deadline_exceeded", "readtimeout", "timed out", "timeout")
+                )
+                if is_quota_429 or is_global_503:
                     print(f"   ⚠️ Quota/Capacity/Timeout Notice ({str(e)[:180]}). Initiating Step-Down Model Rotation...")
                     exhausted_pairs.add((key_idx, model_idx))
+                    if is_global_503:
+                        overloaded_models.add(model_idx)
                     rotated_key = self.handle_quota_or_capacity_error(
-                        e_str, excluded_pairs=exhausted_pairs, invalid_keys=invalid_keys
+                        e_str,
+                        excluded_pairs=exhausted_pairs,
+                        invalid_keys=invalid_keys,
+                        excluded_models=overloaded_models,
                     )
+                    if is_global_503 and len(overloaded_models) >= len(self.available_models):
+                        print("   ⚡ All main Gemini models returned global 503/504 right now — handing off immediately to Gemma 4 safety net!")
+                        return _try_gemma_overflow()
                     if rotated_key or "403" in e_str or "permission_denied" in e_str:
                         uploaded_doc = None
                         uploaded_audio = None
@@ -2924,7 +2954,10 @@ class AIBrain:
                     print(f"   ⚠️ Model Unavailable ({e}). Switching to next available model...")
                     exhausted_pairs.add((key_idx, model_idx))
                     rotated_key = self.handle_quota_or_capacity_error(
-                        e_str, excluded_pairs=exhausted_pairs, invalid_keys=invalid_keys
+                        e_str,
+                        excluded_pairs=exhausted_pairs,
+                        invalid_keys=invalid_keys,
+                        excluded_models=overloaded_models,
                     )
                     if rotated_key:
                         uploaded_doc = None
@@ -2937,7 +2970,7 @@ class AIBrain:
                     network_retries += 1
                     if network_retries > 3:
                         print(f"   ❌ Network Error persisted after retries: {e}")
-                        return None
+                        return _try_gemma_overflow()
                     backoff_time = 2
                     print(f"   ⚠️ Connection/Network unstable ({e}). Backing off {backoff_time}s and retrying...")
                     time.sleep(backoff_time)

@@ -17,7 +17,8 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import baileysPkg, {
+import baileysPkg, * as baileysNs from "@whiskeysockets/baileys";
+const {
   Browsers,
   DisconnectReason,
   areJidsSameUser,
@@ -27,12 +28,12 @@ import baileysPkg, {
   jidNormalizedUser,
   makeCacheableSignalKeyStore,
   useMultiFileAuthState,
-} from "@whiskeysockets/baileys";
+} = baileysNs;
 import pino from "pino";
 import QRCode from "qrcode";
 
 const makeWASocket =
-  typeof baileysPkg === "function" ? baileysPkg : baileysPkg.default;
+  typeof baileysPkg === "function" ? baileysPkg : (baileysPkg?.default || baileysNs?.makeWASocket || baileysNs?.default);
 
 function parseArgs(argv) {
   const out = {};
@@ -574,6 +575,83 @@ function normalizeQuoteCompare(str) {
     .replace(/[^a-z0-9]/g, "");
 }
 
+function resolveMentionsInTextSync(sock, rawText, ctx, ownJid, ownLid) {
+  let out = String(rawText || "");
+  const mentions = Array.isArray(ctx?.mentionedJid) ? ctx.mentionedJid : [];
+  if (!out || mentions.length === 0) return out;
+  for (const mJid of mentions) {
+    const rawId = String(mJid || "").split("@")[0].split(":")[0].trim();
+    if (!rawId || !out.includes(`@${rawId}`)) continue;
+    let label = "";
+    if (
+      (ownJid && areJidsSameUser(mJid, ownJid)) ||
+      (ownLid && areJidsSameUser(mJid, ownLid))
+    ) {
+      label = String(sock?.user?.name || "").trim() || "Udo";
+    } else {
+      const lidDigits = rawId.replace(/\D/g, "");
+      const mappedPhone = lidToPhoneMap.get(mJid) || (lidDigits ? lidToPhoneMap.get(lidDigits) : "") || "";
+      const normMapped = mappedPhone ? (jidNormalizedUser(mappedPhone) || mappedPhone) : "";
+      const normRaw = jidNormalizedUser(mJid) || mJid;
+      label =
+        (normMapped && contactNameByJid.get(normMapped)) ||
+        contactNameByJid.get(normRaw) ||
+        "";
+    }
+    if (label) {
+      out = out.split(`@${rawId}`).join(`@${label}`);
+    }
+  }
+  return out;
+}
+
+async function sendWithPreservedQuoteMentions(sock, jid, content, sendOpts) {
+  const quoted = sendOpts?.quoted;
+  const qInner = quoted?.message ? unwrapNormalMessage(quoted.message) : null;
+  const qContentKey = qInner
+    ? Object.keys(qInner).find((k) => Array.isArray(qInner[k]?.contextInfo?.mentionedJid) && qInner[k].contextInfo.mentionedJid.length > 0)
+    : null;
+  const origMentions = qContentKey ? qInner[qContentKey]?.contextInfo?.mentionedJid : null;
+  const genMsg = baileysNs?.generateWAMessage || baileysPkg?.generateWAMessage;
+  const genMsgId = baileysNs?.generateMessageIDV2 || baileysPkg?.generateMessageIDV2;
+
+  if (
+    origMentions &&
+    origMentions.length > 0 &&
+    typeof genMsg === "function" &&
+    typeof sock?.relayMessage === "function"
+  ) {
+    try {
+      const userJid = sock?.user?.id || "";
+      const fullMsg = await genMsg(jid, content, {
+        logger: sock?.logger || pino({ level: "silent" }),
+        userJid,
+        upload: sock.waUploadToServer,
+        messageId: typeof genMsgId === "function" ? genMsgId(userJid) : undefined,
+        ...sendOpts,
+      });
+      const outerInner = unwrapNormalMessage(fullMsg?.message);
+      const outerKey = outerInner
+        ? Object.keys(outerInner).find((k) => outerInner[k]?.contextInfo?.quotedMessage)
+        : null;
+      const qMsgObj = outerKey ? outerInner[outerKey]?.contextInfo?.quotedMessage : null;
+      if (qMsgObj && qMsgObj[qContentKey] && typeof qMsgObj[qContentKey] === "object") {
+        // Upstream Baileys deletes quotedContent.contextInfo (wiping mentionedJid -> raw @LID display on Android).
+        // Restore ONLY mentionedJid so WhatsApp renders the native green @Name mention without recursive quotes.
+        qMsgObj[qContentKey].contextInfo = {
+          ...(qMsgObj[qContentKey].contextInfo || {}),
+          mentionedJid: [...origMentions],
+        };
+        await sock.relayMessage(jid, fullMsg.message, { messageId: fullMsg.key.id });
+        return fullMsg;
+      }
+    } catch (err) {
+      logWarn("Quote mention preservation fallback to sendMessage: %s", err?.message || err);
+    }
+  }
+  return await sock.sendMessage(jid, content, sendOpts);
+}
+
 function verifyQuotedMessage(replyToId, jid, extraChatJids, expectedQuoteText, requireQuote) {
   if (!replyToId) {
     return requireQuote ? { ok: false, reason: "quote_missing_id" } : { ok: true, quoted: null };
@@ -597,19 +675,27 @@ function verifyQuotedMessage(replyToId, jid, extraChatJids, expectedQuoteText, r
     return { ok: false, reason: "quote_chat_mismatch" };
   }
   if (expectedQuoteText) {
-    const actualRaw = extractTextFromContent(unwrapNormalMessage(quoted.message));
-    const actClean = normalizeQuoteCompare(actualRaw);
+    const qUnwrapped = unwrapNormalMessage(quoted.message);
+    const qCtx = extractContextInfo(qUnwrapped);
+    const actualRaw = extractTextFromContent(qUnwrapped);
+    const ownJidNow = activeSock?.user?.id ? (jidNormalizedUser(activeSock.user.id) || activeSock.user.id) : "";
+    const ownLidNow = activeSock?.user?.lid ? (jidNormalizedUser(activeSock.user.lid) || activeSock.user.lid) : "";
+    const actualResolved = resolveMentionsInTextSync(activeSock, actualRaw, qCtx, ownJidNow, ownLidNow);
+    const actCandidates = [normalizeQuoteCompare(actualRaw), normalizeQuoteCompare(actualResolved)].filter((s) => s.length >= 4);
     const expClean = normalizeQuoteCompare(expectedQuoteText);
-    if (actClean.length >= 4 && expClean.length >= 4) {
-      const aHead = actClean.slice(0, 24);
+    if (actCandidates.length > 0 && expClean.length >= 4) {
       const eHead = expClean.slice(0, 24);
-      const linesMatch = String(expectedQuoteText)
-        .split("\n")
-        .some((ln) => {
-          const lc = normalizeQuoteCompare(ln);
-          return lc.length >= 4 && (actClean.includes(lc.slice(0, 24)) || lc.includes(aHead));
-        });
-      if (!actClean.includes(eHead) && !expClean.includes(aHead) && !linesMatch) {
+      const matchedAny = actCandidates.some((actClean) => {
+        const aHead = actClean.slice(0, 24);
+        const linesMatch = String(expectedQuoteText)
+          .split("\n")
+          .some((ln) => {
+            const lc = normalizeQuoteCompare(ln);
+            return lc.length >= 4 && (actClean.includes(lc.slice(0, 24)) || lc.includes(aHead));
+          });
+        return actClean.includes(eHead) || expClean.includes(aHead) || linesMatch;
+      });
+      if (!matchedAny) {
         return { ok: false, reason: "quote_text_mismatch" };
       }
     }
@@ -1217,7 +1303,7 @@ function startControlServer() {
         }
 
         trackPendingBotSend([jid, readJid, ...extraJids], text);
-        const sent = await activeSock.sendMessage(jid, { text }, sendOpts);
+        const sent = await sendWithPreservedQuoteMentions(activeSock, jid, { text }, sendOpts);
         trackSentId(sent?.key?.id);
         scheduleIdleUnavailable(activeSock);
         return sendJson(res, 200, { ok: true, id: sent?.key?.id || "" });
@@ -1288,7 +1374,7 @@ function startControlServer() {
         }
 
         trackPendingBotSend([jid, readJid, ...extraJids], caption || "");
-        const sent = await activeSock.sendMessage(jid, payload, sendOpts);
+        const sent = await sendWithPreservedQuoteMentions(activeSock, jid, payload, sendOpts);
         trackSentId(sent?.key?.id);
         scheduleIdleUnavailable(activeSock);
         return sendJson(res, 200, { ok: true, id: sent?.key?.id || "" });
@@ -2223,6 +2309,9 @@ async function startSocket() {
                   mentionedBot = true;
                   break;
                 }
+              }
+              if (text) {
+                text = resolveMentionsInTextSync(sock, text, ctx, ownJid, ownLid);
               }
             }
           }
