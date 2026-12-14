@@ -14,7 +14,7 @@ import time
 import hashlib
 import hmac
 import secrets
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 
 
 class UdoDB:
@@ -227,6 +227,29 @@ class UdoDB:
                             created_at REAL,
                             completed_at REAL DEFAULT 0
                         )''')
+
+            # 16. Token Usage Logs (Exact per-call & modality token tracking for Image, Audio/VN & Text)
+            c.execute('''CREATE TABLE IF NOT EXISTS token_usage_logs (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            created_at REAL NOT NULL,
+                            category TEXT NOT NULL,
+                            chat_name TEXT DEFAULT '',
+                            sender TEXT DEFAULT '',
+                            is_group INTEGER DEFAULT 0,
+                            model TEXT DEFAULT '',
+                            key_num INTEGER DEFAULT 0,
+                            prompt_tokens INTEGER DEFAULT 0,
+                            text_tokens INTEGER DEFAULT 0,
+                            image_tokens INTEGER DEFAULT 0,
+                            audio_tokens INTEGER DEFAULT 0,
+                            thoughts_tokens INTEGER DEFAULT 0,
+                            output_tokens INTEGER DEFAULT 0,
+                            total_tokens INTEGER DEFAULT 0,
+                            latency_ms INTEGER DEFAULT 0,
+                            media_info TEXT DEFAULT ''
+                        )''')
+            c.execute('''CREATE INDEX IF NOT EXISTS idx_token_usage_created
+                         ON token_usage_logs(created_at DESC)''')
 
             conn.commit()
         finally:
@@ -1874,6 +1897,348 @@ class UdoDB:
             return self._execute_with_retry(op)
         except Exception:
             return False
+
+    # --- TOKEN USAGE TRACKING (EXACT MODALITY & MODEL TELEMETRY) ---
+    @staticmethod
+    def _wat_tz():
+        return timezone(timedelta(hours=1))
+
+    @classmethod
+    def format_wat_time(cls, epoch_ts: float = None, include_date: bool = True) -> str:
+        ts = time.time() if epoch_ts is None else float(epoch_ts)
+        dt = datetime.fromtimestamp(ts, tz=cls._wat_tz())
+        if include_date:
+            return dt.strftime("%d %b %Y, %I:%M:%S %p WAT")
+        return dt.strftime("%I:%M:%S %p WAT")
+
+    def log_token_usage(
+        self,
+        category: str,
+        chat_name: str = "",
+        sender: str = "",
+        is_group: bool = False,
+        model: str = "",
+        key_num: int = 0,
+        prompt_tokens: int = 0,
+        text_tokens: int = 0,
+        image_tokens: int = 0,
+        audio_tokens: int = 0,
+        thoughts_tokens: int = 0,
+        output_tokens: int = 0,
+        total_tokens: int = 0,
+        latency_ms: int = 0,
+        media_info: str = "",
+        created_at: float = None,
+    ):
+        ts = time.time() if created_at is None else float(created_at)
+        p_tok = max(0, int(prompt_tokens or 0))
+        img_tok = max(0, int(image_tokens or 0))
+        aud_tok = max(0, int(audio_tokens or 0))
+        txt_tok = max(0, int(text_tokens or 0))
+        if txt_tok == 0 and p_tok > (img_tok + aud_tok):
+            txt_tok = p_tok - img_tok - aud_tok
+        thk_tok = max(0, int(thoughts_tokens or 0))
+        out_tok = max(0, int(output_tokens or 0))
+        tot_tok = max(0, int(total_tokens or 0))
+        if tot_tok == 0:
+            tot_tok = p_tok + thk_tok + out_tok
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    INSERT INTO token_usage_logs (
+                        created_at, category, chat_name, sender, is_group, model, key_num,
+                        prompt_tokens, text_tokens, image_tokens, audio_tokens,
+                        thoughts_tokens, output_tokens, total_tokens, latency_ms, media_info
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        ts,
+                        str(category or "text_reply")[:48],
+                        str(chat_name or "")[:120],
+                        str(sender or "")[:120],
+                        1 if is_group else 0,
+                        str(model or "")[:80],
+                        int(key_num or 0),
+                        p_tok,
+                        txt_tok,
+                        img_tok,
+                        aud_tok,
+                        thk_tok,
+                        out_tok,
+                        tot_tok,
+                        max(0, int(latency_ms or 0)),
+                        str(media_info or "")[:160],
+                    ),
+                )
+                conn.commit()
+                return c.lastrowid
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return None
+
+    def get_token_usage_summary(self, limit_recent: int = 40):
+        """
+        Returns today's (Nigeria WAT midnight+) and all-time token totals broken down
+        by modality (Image, Audio/VN, Text, Thinking, Output), by model, and recent calls.
+        """
+        wat_now = datetime.now(self._wat_tz())
+        today_start_epoch = wat_now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+        def _empty_bucket():
+            return {
+                "calls": 0,
+                "image_calls": 0,
+                "audio_calls": 0,
+                "text_calls": 0,
+                "prompt_tokens": 0,
+                "text_tokens": 0,
+                "image_tokens": 0,
+                "audio_tokens": 0,
+                "thoughts_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "image_analysis_total_tokens": 0,
+                "audio_analysis_total_tokens": 0,
+            }
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+
+                def _agg_since(cutoff: float):
+                    b = _empty_bucket()
+                    c.execute(
+                        """
+                        SELECT
+                            COUNT(*),
+                            COALESCE(SUM(prompt_tokens), 0),
+                            COALESCE(SUM(text_tokens), 0),
+                            COALESCE(SUM(image_tokens), 0),
+                            COALESCE(SUM(audio_tokens), 0),
+                            COALESCE(SUM(thoughts_tokens), 0),
+                            COALESCE(SUM(output_tokens), 0),
+                            COALESCE(SUM(total_tokens), 0),
+                            COALESCE(SUM(CASE WHEN category IN ('image_analysis', 'owner_image_analysis') OR image_tokens > 0 THEN 1 ELSE 0 END), 0),
+                            COALESCE(SUM(CASE WHEN category IN ('audio_analysis', 'owner_audio_analysis') OR audio_tokens > 0 THEN 1 ELSE 0 END), 0),
+                            COALESCE(SUM(CASE WHEN category IN ('image_analysis', 'owner_image_analysis') OR image_tokens > 0 THEN total_tokens ELSE 0 END), 0),
+                            COALESCE(SUM(CASE WHEN category IN ('audio_analysis', 'owner_audio_analysis') OR audio_tokens > 0 THEN total_tokens ELSE 0 END), 0)
+                        FROM token_usage_logs
+                        WHERE created_at >= ?
+                        """,
+                        (float(cutoff),),
+                    )
+                    r = c.fetchone()
+                    if r:
+                        b["calls"] = int(r[0] or 0)
+                        b["prompt_tokens"] = int(r[1] or 0)
+                        b["text_tokens"] = int(r[2] or 0)
+                        b["image_tokens"] = int(r[3] or 0)
+                        b["audio_tokens"] = int(r[4] or 0)
+                        b["thoughts_tokens"] = int(r[5] or 0)
+                        b["output_tokens"] = int(r[6] or 0)
+                        b["total_tokens"] = int(r[7] or 0)
+                        b["image_calls"] = int(r[8] or 0)
+                        b["audio_calls"] = int(r[9] or 0)
+                        b["image_analysis_total_tokens"] = int(r[10] or 0)
+                        b["audio_analysis_total_tokens"] = int(r[11] or 0)
+                        b["text_calls"] = max(0, b["calls"] - b["image_calls"] - b["audio_calls"])
+                    return b
+
+                today_stats = _agg_since(today_start_epoch)
+                all_time_stats = _agg_since(0.0)
+
+                c.execute(
+                    """
+                    SELECT
+                        model,
+                        COUNT(*) AS calls,
+                        COALESCE(SUM(image_tokens), 0),
+                        COALESCE(SUM(audio_tokens), 0),
+                        COALESCE(SUM(text_tokens), 0),
+                        COALESCE(SUM(thoughts_tokens), 0),
+                        COALESCE(SUM(output_tokens), 0),
+                        COALESCE(SUM(total_tokens), 0)
+                    FROM token_usage_logs
+                    GROUP BY model
+                    ORDER BY SUM(total_tokens) DESC
+                    LIMIT 15
+                    """
+                )
+                by_model = [
+                    {
+                        "model": row[0] or "unknown",
+                        "calls": int(row[1] or 0),
+                        "image_tokens": int(row[2] or 0),
+                        "audio_tokens": int(row[3] or 0),
+                        "text_tokens": int(row[4] or 0),
+                        "thoughts_tokens": int(row[5] or 0),
+                        "output_tokens": int(row[6] or 0),
+                        "total_tokens": int(row[7] or 0),
+                    }
+                    for row in c.fetchall()
+                ]
+
+                def _row_to_dict(r):
+                    ts = float(r[1] or 0.0)
+                    dt_wat = datetime.fromtimestamp(ts, tz=self._wat_tz()) if ts > 0 else wat_now
+                    return {
+                        "id": int(r[0]),
+                        "created_at": ts,
+                        "time_wat": dt_wat.strftime("%d %b, %I:%M:%S %p"),
+                        "full_time_wat": dt_wat.strftime("%d %b %Y, %I:%M:%S %p WAT"),
+                        "category": r[2] or "text_reply",
+                        "chat_name": r[3] or "",
+                        "sender": r[4] or "",
+                        "is_group": bool(r[5]),
+                        "model": r[6] or "",
+                        "key_num": int(r[7] or 0),
+                        "prompt_tokens": int(r[8] or 0),
+                        "text_tokens": int(r[9] or 0),
+                        "image_tokens": int(r[10] or 0),
+                        "audio_tokens": int(r[11] or 0),
+                        "thoughts_tokens": int(r[12] or 0),
+                        "output_tokens": int(r[13] or 0),
+                        "total_tokens": int(r[14] or 0),
+                        "latency_ms": int(r[15] or 0),
+                        "media_info": r[16] or "",
+                    }
+
+                c.execute(
+                    """
+                    SELECT id, created_at, category, chat_name, sender, is_group, model, key_num,
+                           prompt_tokens, text_tokens, image_tokens, audio_tokens,
+                           thoughts_tokens, output_tokens, total_tokens, latency_ms, media_info
+                    FROM token_usage_logs
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (max(1, int(limit_recent)),),
+                )
+                recent = [_row_to_dict(r) for r in c.fetchall()]
+
+                c.execute(
+                    """
+                    SELECT id, created_at, category, chat_name, sender, is_group, model, key_num,
+                           prompt_tokens, text_tokens, image_tokens, audio_tokens,
+                           thoughts_tokens, output_tokens, total_tokens, latency_ms, media_info
+                    FROM token_usage_logs
+                    WHERE category IN ('image_analysis', 'owner_image_analysis', 'audio_analysis', 'owner_audio_analysis')
+                       OR image_tokens > 0 OR audio_tokens > 0
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT 40
+                    """
+                )
+                recent_media = [_row_to_dict(r) for r in c.fetchall()]
+
+                return {
+                    "today": today_stats,
+                    "all_time": all_time_stats,
+                    "by_model": by_model,
+                    "recent": recent,
+                    "recent_media": recent_media,
+                    "generated_at_wat": wat_now.strftime("%d %b %Y, %I:%M:%S %p WAT"),
+                }
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return {
+                "today": _empty_bucket(),
+                "all_time": _empty_bucket(),
+                "by_model": [],
+                "recent": [],
+                "recent_media": [],
+                "generated_at_wat": wat_now.strftime("%d %b %Y, %I:%M:%S %p WAT"),
+            }
+
+    def build_token_usage_report_text(self, limit_recent: int = 40) -> str:
+        """Builds a clean structured report body for PDFGenerator covering Image, Audio/VN & All AI token usage."""
+        data = self.get_token_usage_summary(limit_recent=limit_recent)
+        t = data["today"]
+        a = data["all_time"]
+        lines = [
+            f"Report Time: {data['generated_at_wat']}",
+            "",
+            "## 1. Today's Summary (Nigeria WAT)",
+            f"- Total AI Calls Today: {t['calls']:,} (Images: {t['image_calls']:,} | Audio/VNs: {t['audio_calls']:,} | Text/Other: {t['text_calls']:,})",
+            f"- Image Analysis Tokens (Exact Image Modality): {t['image_tokens']:,} tokens (Full Image Call Total incl. prompt/reply: {t['image_analysis_total_tokens']:,})",
+            f"- Audio/VN Analysis Tokens (Exact Audio Modality): {t['audio_tokens']:,} tokens (Full Audio Call Total incl. prompt/reply: {t['audio_analysis_total_tokens']:,})",
+            f"- Text/Prompt Input Tokens: {t['text_tokens']:,}",
+            f"- Thinking/Reasoning Tokens: {t['thoughts_tokens']:,}",
+            f"- Output Reply Tokens: {t['output_tokens']:,}",
+            f"- GRAND TOTAL TODAY: {t['total_tokens']:,} tokens",
+            "",
+            "## 2. All-Time Recorded Totals",
+            f"- Total AI Calls: {a['calls']:,} (Images: {a['image_calls']:,} | Audio/VNs: {a['audio_calls']:,} | Text/Other: {a['text_calls']:,})",
+            f"- All-Time Image Modality Tokens: {a['image_tokens']:,} (Full Image Calls Total: {a['image_analysis_total_tokens']:,})",
+            f"- All-Time Audio Modality Tokens: {a['audio_tokens']:,} (Full Audio Calls Total: {a['audio_analysis_total_tokens']:,})",
+            f"- All-Time Text Input Tokens: {a['text_tokens']:,} | Thinking: {a['thoughts_tokens']:,} | Output: {a['output_tokens']:,}",
+            f"- GRAND TOTAL ALL-TIME: {a['total_tokens']:,} tokens",
+            "",
+            "## 3. Breakdown by Model",
+        ]
+        if data["by_model"]:
+            for m in data["by_model"]:
+                lines.append(
+                    f"- {m['model']}: {m['calls']:,} calls | Total: {m['total_tokens']:,} "
+                    f"(Img: {m['image_tokens']:,}, Aud: {m['audio_tokens']:,}, Txt: {m['text_tokens']:,}, "
+                    f"Think: {m['thoughts_tokens']:,}, Out: {m['output_tokens']:,})"
+                )
+        else:
+            lines.append("- No AI token records recorded yet.")
+
+        lines.append("")
+        lines.append("## 4. Image & Voice Note Analysis Log (Most Recent First)")
+        media_rows = data.get("recent_media") or []
+        if media_rows:
+            for row in media_rows:
+                kind = row["category"].replace("_", " ").title()
+                scope = "Group" if row["is_group"] else "DM"
+                media_bit = f" | Media: {row['media_info']}" if row["media_info"] else ""
+                lat_s = f"{row['latency_ms'] / 1000.0:.1f}s" if row["latency_ms"] else "-"
+                lines.append(
+                    f"- [{row['full_time_wat']}] {kind} | Sender: {row['sender'] or 'Unknown'} | "
+                    f"Chat: {row['chat_name'] or 'Unknown'} ({scope}){media_bit}"
+                )
+                lines.append(
+                    f"  Model: {row['model']} (Key #{row['key_num']}) | Speed: {lat_s} | "
+                    f"Tokens -> Image: {row['image_tokens']:,}, Audio: {row['audio_tokens']:,}, "
+                    f"Text: {row['text_tokens']:,}, Think: {row['thoughts_tokens']:,}, "
+                    f"Out: {row['output_tokens']:,} | TOTAL: {row['total_tokens']:,}"
+                )
+        else:
+            lines.append("- No image or voice note analyses recorded yet.")
+
+        lines.append("")
+        lines.append("## 5. Recent AI Calls (All Types)")
+        recent_rows = data.get("recent") or []
+        if recent_rows:
+            for row in recent_rows[:25]:
+                kind = row["category"].replace("_", " ").title()
+                scope = "Group" if row["is_group"] else "DM"
+                lat_s = f"{row['latency_ms'] / 1000.0:.1f}s" if row["latency_ms"] else "-"
+                lines.append(
+                    f"- [{row['time_wat']}] {kind} | {row['sender'] or 'System'} @ {row['chat_name'] or '-'} ({scope}) | "
+                    f"{row['model']} K#{row['key_num']} ({lat_s}) -> "
+                    f"Total {row['total_tokens']:,} (Img {row['image_tokens']:,}, Aud {row['audio_tokens']:,}, "
+                    f"Txt {row['text_tokens']:,}, Thk {row['thoughts_tokens']:,}, Out {row['output_tokens']:,})"
+                )
+        else:
+            lines.append("- No AI calls recorded yet.")
+
+        return "\n".join(lines)
+
 
 
 

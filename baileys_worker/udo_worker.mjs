@@ -2159,7 +2159,11 @@ async function startSocket() {
                 msg_id: msg.key.id || "",
                 source: "whatsapp_pin",
               });
-            } else if (outText && outText.toLowerCase().startsWith("udo ")) {
+            } else if (
+              outText &&
+              (outText.toLowerCase().startsWith("udo ") ||
+                /^(?:token\s+(?:report|usage|pdf)|tokens\s+pdf|send\s+token\s+pdf)\b/i.test(outText.trim()))
+            ) {
               await postToPython("/owner-command", {
                 chat_jid: chatJid,
                 resolved_chat_jid: resolvedChatJid,

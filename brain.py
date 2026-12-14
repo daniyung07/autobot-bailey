@@ -137,6 +137,8 @@ class AIBrain:
         self._emoji_reply_gap = {}       # chat_name -> consecutive emoji-free replies
         self._owner_media_lock = threading.RLock()
         self._owner_media_events = {}    # chat_key_low -> threading.Event (while analyzing owner's outgoing VN/photo/doc)
+        self._usage_ctx = threading.local()
+        self.on_token_usage = None       # optional callback(entry_dict) wired by main_baileys.py
         self.image_analysis_cache = {}
         self.last_image_cache = {}
         self.last_link_cache = {}
@@ -239,6 +241,293 @@ class AIBrain:
             print(f"   ⏳ [Owner Media Sync] Waiting up to {timeout:.0f}s for Daniel's recent photo/VN analysis in '{chat_name}'...")
             ev.wait(timeout=max(0.5, float(timeout)))
 
+    # =========================================================================
+    # EXACT TOKEN USAGE TRACKING & ADMIN IMAGE/AUDIO TELEMETRY
+    # =========================================================================
+    def set_usage_context(
+        self,
+        chat_name: str = "",
+        sender: str = "",
+        is_group: bool = False,
+        media_info: str = "",
+        is_owner_media: bool = False,
+    ):
+        """Sets per-thread active chat/media metadata so every nested Gemini/Gemma/ASR call logs exact context."""
+        ctx = getattr(self, "_usage_ctx", None)
+        if ctx is None:
+            ctx = threading.local()
+            self._usage_ctx = ctx
+        ctx.data = {
+            "chat_name": str(chat_name or "").strip(),
+            "sender": str(sender or "").strip(),
+            "is_group": bool(is_group),
+            "media_info": str(media_info or "").strip(),
+            "is_owner_media": bool(is_owner_media),
+        }
+
+    def set_usage_media_info(self, media_info: str = ""):
+        """Updates only media_info (e.g. 'VN 36s · 58.2 KB' or 'Image · 42.8 KB') on the current thread."""
+        ctx = getattr(self, "_usage_ctx", None)
+        if ctx is None:
+            ctx = threading.local()
+            self._usage_ctx = ctx
+        cur = dict(getattr(ctx, "data", None) or {})
+        cur["media_info"] = str(media_info or "").strip()
+        ctx.data = cur
+
+    def clear_usage_context(self):
+        ctx = getattr(self, "_usage_ctx", None)
+        if ctx is not None:
+            ctx.data = {}
+
+    def _get_usage_context(self) -> dict:
+        ctx = getattr(self, "_usage_ctx", None)
+        if ctx is None:
+            return {}
+        return dict(getattr(ctx, "data", None) or {})
+
+    @staticmethod
+    def _extract_usage_metadata(response_or_dict) -> dict:
+        """
+        Extracts exact token counts from either a google-genai SDK response object
+        (`response.usage_metadata`) or a raw Gemini REST JSON dict (`data['usageMetadata']`).
+        Captures modality-level breakdown (`IMAGE`, `AUDIO`, `TEXT`) from `prompt_tokens_details`.
+        """
+        out = {
+            "prompt_tokens": 0,
+            "text_tokens": 0,
+            "image_tokens": 0,
+            "audio_tokens": 0,
+            "thoughts_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+        }
+        if response_or_dict is None:
+            return out
+
+        meta = None
+        if isinstance(response_or_dict, dict):
+            meta = (
+                response_or_dict.get("usageMetadata")
+                or response_or_dict.get("usage_metadata")
+                or response_or_dict.get("usage")
+                or (response_or_dict if any(k in response_or_dict for k in ("promptTokenCount", "prompt_token_count", "totalTokenCount", "total_token_count", "total_tokens")) else None)
+            )
+        else:
+            meta = getattr(response_or_dict, "usage_metadata", None) or getattr(response_or_dict, "usage", None)
+
+        if meta is None:
+            return out
+
+        def _get_int(obj, *keys):
+            for k in keys:
+                val = obj.get(k) if isinstance(obj, dict) else getattr(obj, k, None)
+                if val is not None:
+                    try:
+                        return max(0, int(val))
+                    except Exception:
+                        pass
+            return 0
+
+        out["prompt_tokens"] = _get_int(meta, "prompt_token_count", "promptTokenCount", "input_tokens", "inputTokens")
+        out["output_tokens"] = _get_int(meta, "candidates_token_count", "candidatesTokenCount", "output_tokens", "outputTokens")
+        out["thoughts_tokens"] = _get_int(meta, "thoughts_token_count", "thoughtsTokenCount", "reasoning_tokens", "reasoningTokens")
+        out["total_tokens"] = _get_int(meta, "total_token_count", "totalTokenCount", "total_tokens", "totalTokens")
+
+        details = (
+            (meta.get("prompt_tokens_details") or meta.get("promptTokensDetails"))
+            if isinstance(meta, dict)
+            else (getattr(meta, "prompt_tokens_details", None) or getattr(meta, "promptTokensDetails", None))
+        )
+        if isinstance(details, (list, tuple)):
+            for item in details:
+                mod = item.get("modality") if isinstance(item, dict) else getattr(item, "modality", None)
+                tok = _get_int(item, "token_count", "tokenCount")
+                mod_str = str(mod or "").upper()
+                if "IMAGE" in mod_str:
+                    out["image_tokens"] += tok
+                elif "AUDIO" in mod_str:
+                    out["audio_tokens"] += tok
+                elif "TEXT" in mod_str:
+                    out["text_tokens"] += tok
+
+        if out["text_tokens"] == 0 and out["prompt_tokens"] > (out["image_tokens"] + out["audio_tokens"]):
+            out["text_tokens"] = out["prompt_tokens"] - out["image_tokens"] - out["audio_tokens"]
+        if out["total_tokens"] == 0:
+            out["total_tokens"] = out["prompt_tokens"] + out["thoughts_tokens"] + out["output_tokens"]
+        return out
+
+    def _record_token_usage(
+        self,
+        response_or_dict,
+        model_name: str,
+        key_num: int = 0,
+        latency_ms: int = 0,
+        category: str = "",
+        chat_name: str = "",
+        sender: str = "",
+        is_group=None,
+        media_info: str = "",
+        has_image: bool = False,
+        has_audio: bool = False,
+        is_owner_media=None,
+    ):
+        """
+        Records exact per-call Gemini token usage to SQLite, prints telemetry, fires live monitor hook,
+        and queues a crisp Admin WhatsApp report card for every Image or Audio/VN analysis!
+        """
+        try:
+            u = self._extract_usage_metadata(response_or_dict)
+            if u["total_tokens"] <= 0 and u["prompt_tokens"] <= 0 and u["output_tokens"] <= 0:
+                return None
+
+            ctx = self._get_usage_context()
+            final_chat = str(chat_name or ctx.get("chat_name") or "").strip()
+            final_sender = str(sender or ctx.get("sender") or "").strip()
+            final_is_group = bool(ctx.get("is_group", False)) if is_group is None else bool(is_group)
+            final_media_info = str(media_info or ctx.get("media_info") or "").strip()
+            owner_flag = bool(ctx.get("is_owner_media", False)) if is_owner_media is None else bool(is_owner_media)
+
+            is_img_call = bool(has_image or u["image_tokens"] > 0)
+            is_aud_call = bool(has_audio or u["audio_tokens"] > 0)
+            final_cat = str(category or "").strip()
+            if not final_cat:
+                if is_aud_call:
+                    final_cat = "owner_audio_analysis" if owner_flag else "audio_analysis"
+                elif is_img_call:
+                    final_cat = "owner_image_analysis" if owner_flag else "image_analysis"
+                else:
+                    final_cat = "text_reply"
+
+            # Pure ASR models (gemini-transcribe-1 / gemini-3.5-transcribe) receive audio-only input;
+            # if the API omits prompt_tokens_details, all prompt_tokens belong to AUDIO.
+            if (
+                is_aud_call
+                and not is_img_call
+                and u["audio_tokens"] == 0
+                and u["prompt_tokens"] > 0
+                and "transcribe" in str(model_name or "").lower()
+            ):
+                u["audio_tokens"] = u["prompt_tokens"]
+                u["text_tokens"] = 0
+
+            now_ts = time.time()
+            db_ref = getattr(self.history, "db", None)
+            if db_ref is not None and hasattr(db_ref, "log_token_usage"):
+                db_ref.log_token_usage(
+                    category=final_cat,
+                    chat_name=final_chat,
+                    sender=final_sender,
+                    is_group=final_is_group,
+                    model=model_name,
+                    key_num=int(key_num or 0),
+                    prompt_tokens=u["prompt_tokens"],
+                    text_tokens=u["text_tokens"],
+                    image_tokens=u["image_tokens"],
+                    audio_tokens=u["audio_tokens"],
+                    thoughts_tokens=u["thoughts_tokens"],
+                    output_tokens=u["output_tokens"],
+                    total_tokens=u["total_tokens"],
+                    latency_ms=int(latency_ms or 0),
+                    media_info=final_media_info,
+                    created_at=now_ts,
+                )
+
+            lat_s = float(latency_ms or 0) / 1000.0
+            where_label = f"{final_sender or 'Unknown'} @ {final_chat or '-'}" if final_chat else (final_sender or "System")
+            print(
+                f"   📊 [Tokens | {final_cat} | {model_name} K#{int(key_num or 0)} | {lat_s:.1f}s] "
+                f"img={u['image_tokens']:,}, aud={u['audio_tokens']:,}, txt={u['text_tokens']:,}, "
+                f"think={u['thoughts_tokens']:,}, out={u['output_tokens']:,} -> TOTAL={u['total_tokens']:,} ({where_label})"
+            )
+
+            entry = {
+                "created_at": now_ts,
+                "category": final_cat,
+                "chat_name": final_chat,
+                "sender": final_sender,
+                "is_group": final_is_group,
+                "model": model_name,
+                "key_num": int(key_num or 0),
+                "latency_ms": int(latency_ms or 0),
+                "media_info": final_media_info,
+                **u,
+            }
+
+            if callable(self.on_token_usage):
+                try:
+                    self.on_token_usage(entry)
+                except Exception:
+                    pass
+
+            # --- AUTOMATIC ADMIN REPORT FOR IMAGE & AUDIO/VN ANALYSIS ---
+            is_media_report = final_cat in (
+                "image_analysis", "owner_image_analysis", "audio_analysis", "owner_audio_analysis"
+            ) or u["image_tokens"] > 0 or u["audio_tokens"] > 0
+            if is_media_report:
+                try:
+                    from admin_notifier import AdminNotifier
+                    wat_str = (
+                        db_ref.format_wat_time(now_ts, include_date=True)
+                        if (db_ref is not None and hasattr(db_ref, "format_wat_time"))
+                        else datetime.fromtimestamp(now_ts).strftime("%d %b %Y, %I:%M:%S %p")
+                    )
+                    if "audio" in final_cat or u["audio_tokens"] > 0:
+                        header = "🎙️ *VOICE NOTE TOKEN USAGE*" + (" *(Your Outgoing VN)*" if owner_flag else "")
+                    else:
+                        header = "🖼️ *IMAGE ANALYSIS TOKEN USAGE*" + (" *(Your Outgoing Photo)*" if owner_flag else "")
+
+                    scope_tag = "Group" if final_is_group else "DM"
+                    chat_display = f"{final_chat} ({scope_tag})" if final_chat else scope_tag
+                    sender_display = "You (Manual)" if owner_flag else (final_sender or final_chat or "Unknown")
+
+                    card_lines = [
+                        header,
+                        f"🕒 *Time:* {wat_str}",
+                        f"👤 *Sender:* {sender_display}",
+                        f"💬 *Chat:* {chat_display}",
+                    ]
+                    if final_media_info:
+                        card_lines.append(f"🎞️ *Media:* {final_media_info}")
+                    card_lines.append(f"🤖 *Model:* `{model_name}` (Key #{int(key_num or 0)}) · {lat_s:.1f}s")
+
+                    tok_bits = []
+                    combined_shown = False
+                    if u["image_tokens"] > 0:
+                        tok_bits.append(f"• Image Tokens: *{u['image_tokens']:,}*")
+                    elif "image" in final_cat and u["prompt_tokens"] > 0:
+                        tok_bits.append(f"• Prompt Tokens (Image+Text): *{u['prompt_tokens']:,}*")
+                        combined_shown = True
+                    if u["audio_tokens"] > 0:
+                        tok_bits.append(f"• Audio Tokens: *{u['audio_tokens']:,}*")
+                    elif "audio" in final_cat and u["prompt_tokens"] > 0:
+                        tok_bits.append(f"• Prompt Tokens (Audio+Text): *{u['prompt_tokens']:,}*")
+                        combined_shown = True
+                    if u["text_tokens"] > 0 and not combined_shown:
+                        tok_bits.append(f"• Prompt/Text Tokens: {u['text_tokens']:,}")
+                    if u["thoughts_tokens"] > 0:
+                        tok_bits.append(f"• Thinking Tokens: {u['thoughts_tokens']:,}")
+                    tok_bits.append(f"• Output Tokens: {u['output_tokens']:,}")
+                    tok_bits.append(f"• *Total This Call:* *{u['total_tokens']:,} tokens*")
+                    card_lines.append("🔢 *Exact Token Breakdown:*\n" + "\n".join(tok_bits))
+
+                    if db_ref is not None and hasattr(db_ref, "get_token_usage_summary"):
+                        today_t = db_ref.get_token_usage_summary(limit_recent=1).get("today") or {}
+                        card_lines.append(
+                            f"📈 *Today (WAT):* Img {today_t.get('image_tokens', 0):,} ({today_t.get('image_calls', 0)}x) | "
+                            f"Audio {today_t.get('audio_tokens', 0):,} ({today_t.get('audio_calls', 0)}x) | "
+                            f"All {today_t.get('total_tokens', 0):,}"
+                        )
+                    card_lines.append("📄 _Reply *udo tokens* anytime for full PDF report_")
+                    AdminNotifier.queue_notification("\n".join(card_lines))
+                except Exception as adm_err:
+                    print(f"   ⚠️ [Tokens Admin Alert] Note: {adm_err}")
+
+            return entry
+        except Exception as rec_err:
+            print(f"   ⚠️ [Tokens] Record note: {rec_err}")
+            return None
+
     def describe_owner_image(self, pil_img, caption: str = "", chat_name: str = "") -> str:
         """
         Exhaustively analyzes a photo/screenshot that Daniel manually sent so Udo can answer
@@ -274,7 +563,7 @@ class AIBrain:
                 prompt,
                 image_data=pil_img,
                 use_search=False,
-                long_output=True,
+                long_output=False,
                 deep_work=False,
             )
             if res and str(res).strip():
@@ -297,6 +586,8 @@ class AIBrain:
         media_filename: str = "",
         quote_text: str = "",
         ts_str: str = "",
+        is_group: bool = False,
+        media_seconds: int = 0,
     ) -> str:
         """
         Downloads/analyzes Daniel's own manually sent photos, voice notes, and documents,
@@ -312,6 +603,15 @@ class AIBrain:
 
             # 1. Owner's Outgoing Voice Note -> Gemini Transcribe 1 (separate ASR pool, ~1s)
             if audio_path and os.path.exists(audio_path) and os.path.getsize(audio_path) > 0:
+                aud_kb = os.path.getsize(audio_path) / 1024.0
+                dur_part = f"{int(media_seconds)}s VN · " if int(media_seconds or 0) > 0 else "VN · "
+                self.set_usage_context(
+                    chat_name=chat_name,
+                    sender="You (Manual)",
+                    is_group=is_group,
+                    media_info=f"{dur_part}{aud_kb:.1f} KB",
+                    is_owner_media=True,
+                )
                 recent_hist = self.history.get_formatted_history(chat_name, limit=12)
                 audit = self.transcribe_and_audit_audio(
                     audio_path,
@@ -337,6 +637,14 @@ class AIBrain:
 
             # 2. Owner's Outgoing Photo -> Pillow Cache + Exhaustive Vision Breakdown
             if image_path and os.path.exists(image_path) and os.path.getsize(image_path) > 0:
+                img_kb = os.path.getsize(image_path) / 1024.0
+                self.set_usage_context(
+                    chat_name=chat_name,
+                    sender="You (Manual)",
+                    is_group=is_group,
+                    media_info=f"Photo · {img_kb:.1f} KB",
+                    is_owner_media=True,
+                )
                 pil_img = None
                 try:
                     from PIL import Image
@@ -384,6 +692,7 @@ class AIBrain:
         except Exception as e:
             print(f"   ⚠️ [Owner Media Analysis] Unexpected error in '{chat_name}': {e}")
         finally:
+            self.clear_usage_context()
             self.finish_owner_media_pending(chat_name)
 
         return " | ".join(summary_parts)
@@ -1989,6 +2298,7 @@ class AIBrain:
                 return None
 
             try:
+                t_call = time.perf_counter()
                 a_cfg = self._build_generate_config(model_name, use_search=False, deep_thinking=False)
                 a_kwargs = {"model": model_name, "contents": [prompt]}
                 if a_cfg is not None:
@@ -2001,6 +2311,13 @@ class AIBrain:
                         response = client.models.generate_content(model=model_name, contents=[prompt])
                     else:
                         raise
+                self._record_token_usage(
+                    response,
+                    model_name=model_name,
+                    key_num=key_idx + 1,
+                    latency_ms=int((time.perf_counter() - t_call) * 1000),
+                    category="message_analysis",
+                )
                 txt = getattr(response, "text", None)
                 if txt is not None and str(txt).strip():
                     return str(txt).strip()
@@ -2701,6 +3018,14 @@ class AIBrain:
                     raise RuntimeError(f"Interaction failed: {err_summary or 'unknown error'}")
                 if final_text:
                     elapsed_s = time.time() - t0
+                    self._record_token_usage(
+                        raw_result,
+                        model_name=model_name,
+                        key_num=key_idx + 1,
+                        latency_ms=int(elapsed_s * 1000),
+                        category="image_analysis" if encoded_blocks else "antigravity",
+                        has_image=bool(encoded_blocks),
+                    )
                     print(
                         f"   ✅ [Antigravity Agent | Key #{key_idx + 1} | {elapsed_s:.1f}s] "
                         f"{task_label} succeeded ({len(final_text)} chars)"
@@ -2813,6 +3138,7 @@ class AIBrain:
                     continue
 
                 try:
+                    t_call = time.perf_counter()
                     contents = [prompt_text]
                     if clean_images:
                         contents.extend(clean_images)
@@ -2837,6 +3163,13 @@ class AIBrain:
                             response = g_client.models.generate_content(**retry_kwargs)
                         else:
                             raise
+                    self._record_token_usage(
+                        response,
+                        model_name=g_model,
+                        key_num=k_idx + 1,
+                        latency_ms=int((time.perf_counter() - t_call) * 1000),
+                        has_image=bool(clean_images),
+                    )
                     txt = getattr(response, "text", None)
                     if txt and str(txt).strip():
                         with self._gemma_lock:
@@ -2939,6 +3272,7 @@ class AIBrain:
                     continue
 
                 try:
+                    t_call = time.perf_counter()
                     contents = [prompt_text]
                     if clean_images:
                         contents.extend(clean_images)
@@ -2955,6 +3289,13 @@ class AIBrain:
                             response = lb_client.models.generate_content(model=lb_model, contents=contents)
                         else:
                             raise
+                    self._record_token_usage(
+                        response,
+                        model_name=lb_model,
+                        key_num=k_idx + 1,
+                        latency_ms=int((time.perf_counter() - t_call) * 1000),
+                        has_image=bool(clean_images),
+                    )
                     txt = getattr(response, "text", None)
                     if txt and str(txt).strip():
                         with self._lifeboat_lock:
@@ -3258,11 +3599,19 @@ class AIBrain:
 
                 for img_model in self.image_models:
                     try:
+                        t_call = time.perf_counter()
                         print(f"   🎨 Generating image via {img_model} (Key #{k_idx + 1}): {clean_prompt[:80]}...")
                         response = img_client.models.generate_content(
                             model=img_model,
                             contents=clean_prompt,
                             config=types.GenerateContentConfig(response_modalities=["TEXT", "IMAGE"]),
+                        )
+                        self._record_token_usage(
+                            response,
+                            model_name=img_model,
+                            key_num=k_idx + 1,
+                            latency_ms=int((time.perf_counter() - t_call) * 1000),
+                            category="image_generation",
                         )
                         parts = []
                         if getattr(response, "parts", None):
@@ -3506,6 +3855,7 @@ class AIBrain:
                 if model_config is not None:
                     gen_kwargs["config"] = model_config
 
+                t_call = time.perf_counter()
                 try:
                     response = call_client.models.generate_content(**gen_kwargs)
                 except Exception as cfg_err:
@@ -3525,6 +3875,14 @@ class AIBrain:
                         response = call_client.models.generate_content(**retry_kwargs)
                     else:
                         raise
+                self._record_token_usage(
+                    response,
+                    model_name=model_name,
+                    key_num=key_idx + 1,
+                    latency_ms=int((time.perf_counter() - t_call) * 1000),
+                    has_image=bool(image_data),
+                    has_audio=bool(audio_path),
+                )
                 self.last_error = ""
                 text = getattr(response, "text", None)
                 return text.strip() if text else None
@@ -3939,7 +4297,7 @@ class AIBrain:
         """
         Direct Gemini v1beta REST fallback for gemini-transcribe-1 / gemini-3.5-transcribe
         in case the installed google-genai SDK lacks types.AudioTranscriptionConfig.
-        Returns (ok: bool, text_or_err: str, status_code: int).
+        Returns (ok: bool, text_or_err: str, status_code: int, usage_meta: dict | None).
         """
         import base64
         import requests
@@ -3972,7 +4330,7 @@ class AIBrain:
             timeout=45,
         )
         if resp.status_code != 200:
-            return False, f"{resp.status_code} {resp.text[:260]}", resp.status_code
+            return False, f"{resp.status_code} {resp.text[:260]}", resp.status_code, None
 
         data = resp.json() or {}
         pieces = []
@@ -3982,7 +4340,7 @@ class AIBrain:
                 t = part.get("text")
                 if t:
                     pieces.append(str(t))
-        return True, " ".join(pieces).strip(), 200
+        return True, " ".join(pieces).strip(), 200, data.get("usageMetadata")
 
     def transcribe_audio_dedicated(self, audio_path: str, recent_history: str = "", chat_name: str = "", sender: str = ""):
         """
@@ -4041,6 +4399,8 @@ class AIBrain:
                 return None
 
             # Try inline bytes with custom_vocabulary first; on 400 fallback cleanly to Files API / plain config
+            asr_usage_obj = None
+            t_call = time.perf_counter()
             try:
                 transcript_text = None
                 sdk_has_atc = bool(
@@ -4065,21 +4425,24 @@ class AIBrain:
                             contents=[inline_part],
                             config=cfg,
                         )
+                        asr_usage_obj = response
                         transcript_text = (getattr(response, "text", None) or "").strip()
                     except (TypeError, AttributeError):
                         # Older/mismatched SDK field signature -> use direct v1beta REST endpoint
-                        ok, rest_out, _ = self._transcribe_rest_v1beta(
+                        ok, rest_out, _, rest_usage = self._transcribe_rest_v1beta(
                             api_key, model_name, raw_bytes, audio_mime, vocab=vocab, use_config=True
                         )
                         if not ok:
                             raise RuntimeError(rest_out)
+                        asr_usage_obj = rest_usage
                         transcript_text = rest_out
                 else:
-                    ok, rest_out, _ = self._transcribe_rest_v1beta(
+                    ok, rest_out, _, rest_usage = self._transcribe_rest_v1beta(
                         api_key, model_name, raw_bytes, audio_mime, vocab=vocab, use_config=True
                     )
                     if not ok:
                         raise RuntimeError(rest_out)
+                    asr_usage_obj = rest_usage
                     transcript_text = rest_out
 
             except Exception as e:
@@ -4104,15 +4467,18 @@ class AIBrain:
                                     )
                                 else:
                                     resp_up = client.models.generate_content(model=model_name, contents=[up_file])
+                                asr_usage_obj = resp_up
                                 recovered_text = (getattr(resp_up, "text", None) or "").strip()
                             except Exception:
                                 resp_plain = client.models.generate_content(model=model_name, contents=[up_file])
+                                asr_usage_obj = resp_plain
                                 recovered_text = (getattr(resp_plain, "text", None) or "").strip()
                         else:
-                            ok_p, rest_p, _ = self._transcribe_rest_v1beta(
+                            ok_p, rest_p, _, rest_p_usage = self._transcribe_rest_v1beta(
                                 api_key, model_name, raw_bytes, audio_mime, vocab=None, use_config=False
                             )
                             if ok_p:
+                                asr_usage_obj = rest_p_usage
                                 recovered_text = rest_p
                     except Exception as retry_err:
                         print(f"   ⚠️ [Voice Transcribe] {model_name} 400 recovery failed: {str(retry_err)[:120]}")
@@ -4169,8 +4535,25 @@ class AIBrain:
                     print(f"   ⚠️ [Voice Transcribe] {model_name} error: {str(e)[:140]}")
                     return None
 
-            # Successful ASR response! Clean and evaluate silence vs clear speech.
+            # Successful ASR response! Record exact token usage & clean transcript.
             elapsed = time.time() - t0
+            call_ms = int((time.perf_counter() - t_call) * 1000)
+            is_owner_vn = str(sender or "").strip().lower() in ("me", "you (manual)")
+            ctx_now = self._get_usage_context()
+            vn_media_info = str(ctx_now.get("media_info") or "").strip() or f"VN · {len(raw_bytes) / 1024.0:.1f} KB"
+            self._record_token_usage(
+                asr_usage_obj,
+                model_name=model_name,
+                key_num=key_idx + 1,
+                latency_ms=call_ms,
+                category="owner_audio_analysis" if is_owner_vn else "audio_analysis",
+                chat_name=chat_name,
+                sender="You (Manual)" if is_owner_vn else sender,
+                media_info=vn_media_info,
+                has_audio=True,
+                is_owner_media=is_owner_vn,
+            )
+
             clean_txt = re.sub(r"\s+", " ", str(transcript_text or "")).strip()
             clear_words = re.findall(r"[a-zA-Z0-9']+", clean_txt)
             if not clear_words:
@@ -4547,10 +4930,22 @@ class AIBrain:
             # Dedicated full-tier Flash call without touching main model rotation
             summary_text = None
             used_model = None
+            with self._key_lock:
+                c_key_num = (self.backup_key_index % max(1, len(Config.ALL_KEYS))) + 1 if Config.ALL_KEYS else 0
             for fast_model in ("gemini-3.6-flash", "gemini-3.8-flash", "gemini-4-hydrogen"):
                 try:
+                    t_call = time.perf_counter()
                     response = client.models.generate_content(
                         model=fast_model, contents=prompt
+                    )
+                    self._record_token_usage(
+                        response,
+                        model_name=fast_model,
+                        key_num=c_key_num,
+                        latency_ms=int((time.perf_counter() - t_call) * 1000),
+                        category="memory_compression",
+                        chat_name=chat_name,
+                        sender="System",
                     )
                     text = getattr(response, "text", None)
                     if text:
@@ -4568,6 +4963,49 @@ class AIBrain:
 
     def generate_reply(self, chat_name, sender, message, is_must_reply, quote_text=None, image_data=None,
                        document_path=None, audio_path=None, is_group=False, group_engaged=False):
+        existing_ctx = self._get_usage_context()
+        active_media_info = str(existing_ctx.get("media_info") or "").strip()
+        if not active_media_info:
+            if audio_path and os.path.exists(audio_path):
+                try:
+                    active_media_info = f"VN · {os.path.getsize(audio_path) / 1024.0:.1f} KB"
+                except Exception:
+                    active_media_info = "Voice Note"
+            elif image_data is not None:
+                try:
+                    imgs = [x for x in (image_data if isinstance(image_data, list) else [image_data]) if x is not None]
+                    if len(imgs) == 1 and hasattr(imgs[0], "size"):
+                        w, h = imgs[0].size
+                        active_media_info = f"Image · {w}x{h}"
+                    elif len(imgs) > 1:
+                        active_media_info = f"{len(imgs)} Images"
+                except Exception:
+                    active_media_info = "Image"
+        self.set_usage_context(
+            chat_name=chat_name,
+            sender=sender,
+            is_group=is_group,
+            media_info=active_media_info,
+            is_owner_media=False,
+        )
+        try:
+            return self._generate_reply_core(
+                chat_name,
+                sender,
+                message,
+                is_must_reply,
+                quote_text=quote_text,
+                image_data=image_data,
+                document_path=document_path,
+                audio_path=audio_path,
+                is_group=is_group,
+                group_engaged=group_engaged,
+            )
+        finally:
+            self.clear_usage_context()
+
+    def _generate_reply_core(self, chat_name, sender, message, is_must_reply, quote_text=None, image_data=None,
+                             document_path=None, audio_path=None, is_group=False, group_engaged=False):
         is_dm = not is_group
 
         # --- BANNED INPUTS ---

@@ -918,6 +918,53 @@
       </section>
 
       <section class="card">
+        <div class="card-head" style="align-items:center;">
+          <div>
+            <h2>Token Usage &mdash; Images, Voice Notes &amp; AI</h2>
+            <p id="tok-updated-meta" class="sub">Exact Gemini API token telemetry per image, voice note, and reply. Every image &amp; VN analysis automatically pings Admin on WhatsApp.</p>
+          </div>
+          <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+            <button type="button" id="btn-tok-send-pdf" class="btn btn-primary btn-sm" onclick="sendTokenPdfToAdmin()">Send PDF to Admin</button>
+            <button type="button" id="btn-tok-dl-pdf" class="btn btn-blue btn-sm" onclick="downloadTokenPdf()">Download PDF</button>
+          </div>
+        </div>
+        <div class="kpi-grid" style="margin-top:0.75rem;">
+          <div class="kpi">
+            <div class="kpi-label">Image Tokens (Today)</div>
+            <div class="kpi-val" id="tok-img-today">0</div>
+            <div class="sub" id="tok-img-sub" style="margin-top:0.2rem;">0 calls &middot; All: 0</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Audio / VN Tokens (Today)</div>
+            <div class="kpi-val" id="tok-aud-today">0</div>
+            <div class="sub" id="tok-aud-sub" style="margin-top:0.2rem;">0 calls &middot; All: 0</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Text + Think + Out (Today)</div>
+            <div class="kpi-val" id="tok-other-today">0</div>
+            <div class="sub" id="tok-other-sub" style="margin-top:0.2rem;">Txt 0 &middot; Thk 0 &middot; Out 0</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Total Tokens (Today)</div>
+            <div class="kpi-val" id="tok-total-today">0</div>
+            <div class="sub" id="tok-total-sub" style="margin-top:0.2rem;">0 calls &middot; All: 0</div>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;margin-top:0.8rem;">
+          <div class="kpi-label" style="margin:0;">Recent Token Breakdown (WAT)</div>
+          <div style="display:flex;gap:0.35rem;">
+            <button type="button" id="btn-tok-filter-media" class="btn btn-sm btn-primary" onclick="setTokenLogFilter('media')">Images &amp; VNs</button>
+            <button type="button" id="btn-tok-filter-all" class="btn btn-sm" onclick="setTokenLogFilter('all')">All AI Calls</button>
+          </div>
+        </div>
+        <div id="token-log-list" class="feed" style="max-height:240px;margin-top:0.55rem;">
+          <div class="sub">No image or voice note analyses recorded yet.</div>
+        </div>
+        <div id="tok-status" class="notice ok"></div>
+        <div id="tok-error" class="notice err"></div>
+      </section>
+
+      <section class="card">
         <h2>Live Activity Feed</h2>
         <p class="sub">Real-time incoming messages, typing-animated replies, manual takeovers, and Baileys socket events.</p>
         <div id="feed" class="feed">
@@ -934,6 +981,11 @@
           <button type="button" class="btn btn-sm" onclick="switchTab('settings')">Customize Prompt &amp; Groups</button>
         </div>
         <div class="cmd-list">
+          <div class="cmd-row">
+            <code>udo tokens</code>
+            <span class="sub" style="flex:1 1 200px;">Generate &amp; send full Image, Audio/VN &amp; AI Token Usage Audit PDF directly to Admin.</span>
+            <button type="button" class="btn" onclick="copyText('udo tokens')">Copy</button>
+          </div>
           <div class="cmd-row">
             <code>udo stop running</code>
             <span class="sub" style="flex:1 1 200px;">Soft-sleep mode (keeps monitoring &amp; forwards alerts).</span>
@@ -2580,6 +2632,153 @@
       );
     });
 
+    let tokenLogFilter = 'media';
+    let lastTokenUsageData = null;
+
+    function fmtTok(n) {
+      return Number(n || 0).toLocaleString();
+    }
+
+    function setTokenLogFilter(mode) {
+      tokenLogFilter = mode === 'all' ? 'all' : 'media';
+      const btnM = document.getElementById('btn-tok-filter-media');
+      const btnA = document.getElementById('btn-tok-filter-all');
+      if (btnM && btnA) {
+        btnM.className = tokenLogFilter === 'media' ? 'btn btn-sm btn-primary' : 'btn btn-sm';
+        btnA.className = tokenLogFilter === 'all' ? 'btn btn-sm btn-primary' : 'btn btn-sm';
+      }
+      if (lastTokenUsageData) renderTokenUsage(lastTokenUsageData);
+    }
+
+    function renderTokenUsage(tu) {
+      if (!tu) return;
+      lastTokenUsageData = tu;
+      const t = tu.today || {};
+      const a = tu.all_time || {};
+
+      const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+      setTxt('tok-img-today', fmtTok(t.image_tokens));
+      setTxt('tok-img-sub', `${fmtTok(t.image_calls)} calls · All: ${fmtTok(a.image_tokens)} (${fmtTok(a.image_calls)}x)`);
+
+      setTxt('tok-aud-today', fmtTok(t.audio_tokens));
+      setTxt('tok-aud-sub', `${fmtTok(t.audio_calls)} calls · All: ${fmtTok(a.audio_tokens)} (${fmtTok(a.audio_calls)}x)`);
+
+      const otherToday = Number(t.text_tokens || 0) + Number(t.thoughts_tokens || 0) + Number(t.output_tokens || 0);
+      setTxt('tok-other-today', fmtTok(otherToday));
+      setTxt('tok-other-sub', `Txt ${fmtTok(t.text_tokens)} · Thk ${fmtTok(t.thoughts_tokens)} · Out ${fmtTok(t.output_tokens)}`);
+
+      setTxt('tok-total-today', fmtTok(t.total_tokens));
+      setTxt('tok-total-sub', `${fmtTok(t.calls)} calls · All: ${fmtTok(a.total_tokens)}`);
+
+      if (tu.generated_at_wat) {
+        setTxt('tok-updated-meta', `Exact Gemini API token telemetry (WAT) · Updated ${tu.generated_at_wat}. Image & VN analyses auto-notify Admin on WhatsApp.`);
+      }
+
+      const listEl = document.getElementById('token-log-list');
+      if (!listEl) return;
+      const rows = tokenLogFilter === 'all' ? (tu.recent || []) : (tu.recent_media || []);
+      if (!rows.length) {
+        listEl.innerHTML = `<div class="sub">${tokenLogFilter === 'media' ? 'No image or voice note analyses recorded yet.' : 'No AI calls recorded yet.'}</div>`;
+        return;
+      }
+
+      const catBadge = (cat) => {
+        const c = String(cat || '');
+        if (c === 'owner_audio_analysis') return { label: 'YOUR VN', cls: 'out' };
+        if (c === 'audio_analysis') return { label: 'AUDIO', cls: 'in' };
+        if (c === 'owner_image_analysis') return { label: 'YOUR PHOTO', cls: 'out' };
+        if (c === 'image_analysis') return { label: 'IMAGE', cls: 'in' };
+        if (c === 'message_analysis') return { label: 'FILTER', cls: 'sys' };
+        if (c === 'antigravity') return { label: 'AGENT', cls: 'sys' };
+        return { label: 'TEXT', cls: 'sys' };
+      };
+
+      listEl.innerHTML = rows.map(r => {
+        const b = catBadge(r.category);
+        const scope = r.is_group ? 'Group' : 'DM';
+        const who = r.sender || 'System';
+        const where = r.chat_name ? `${who} @ ${r.chat_name} (${scope})` : who;
+        const mediaBit = r.media_info ? ` · ${r.media_info}` : '';
+        const lat = r.latency_ms ? `${(Number(r.latency_ms) / 1000).toFixed(1)}s` : '-';
+        const modParts = [];
+        if (Number(r.image_tokens || 0) > 0) modParts.push(`Img ${fmtTok(r.image_tokens)}`);
+        if (Number(r.audio_tokens || 0) > 0) modParts.push(`Aud ${fmtTok(r.audio_tokens)}`);
+        if (Number(r.text_tokens || 0) > 0) modParts.push(`Txt ${fmtTok(r.text_tokens)}`);
+        if (Number(r.thoughts_tokens || 0) > 0) modParts.push(`Thk ${fmtTok(r.thoughts_tokens)}`);
+        modParts.push(`Out ${fmtTok(r.output_tokens)}`);
+        return (
+          `<div class="feed-row">` +
+          `<span class="tm">${esc(r.time_wat || '')}</span>` +
+          `<span class="tag ${esc(b.cls)}">${esc(b.label)}</span>` +
+          `<div><strong>${esc(where)}</strong>${esc(mediaBit)} &mdash; ` +
+          `<strong>${fmtTok(r.total_tokens)} tok</strong> (${esc(modParts.join(', '))}) ` +
+          `<span class="sub">[${esc(r.model || '')} K#${esc(r.key_num || 0)} · ${esc(lat)}]</span></div>` +
+          `</div>`
+        );
+      }).join('');
+    }
+
+    function showTokenNotice(okMsg, errMsg) {
+      const okEl = document.getElementById('tok-status');
+      const errEl = document.getElementById('tok-error');
+      if (okEl) {
+        okEl.textContent = okMsg || '';
+        okEl.style.display = okMsg ? 'block' : 'none';
+      }
+      if (errEl) {
+        errEl.textContent = errMsg || '';
+        errEl.style.display = errMsg ? 'block' : 'none';
+      }
+    }
+
+    async function sendTokenPdfToAdmin() {
+      const btn = document.getElementById('btn-tok-send-pdf');
+      showTokenNotice('', '');
+      if (btn) { btn.disabled = true; btn.textContent = 'Sending PDF...'; }
+      try {
+        const r = await apiFetch('/api/tokens/send-admin-pdf', { method: 'POST' });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.ok) {
+          showTokenNotice('', d.error || 'Could not send Token Usage PDF to Admin.');
+        } else {
+          showTokenNotice(d.message || 'Token Usage Audit PDF sent to Admin on WhatsApp!', '');
+          if (d.summary) renderTokenUsage(d.summary);
+        }
+      } catch (e) {
+        showTokenNotice('', 'Network error sending PDF to Admin.');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Send PDF to Admin'; }
+      }
+    }
+
+    async function downloadTokenPdf() {
+      const btn = document.getElementById('btn-tok-dl-pdf');
+      showTokenNotice('', '');
+      if (btn) { btn.disabled = true; btn.textContent = 'Preparing PDF...'; }
+      try {
+        const r = await apiFetch('/api/tokens/pdf', { cache: 'no-store' });
+        if (!r.ok) {
+          const d = await r.json().catch(() => ({}));
+          showTokenNotice('', d.error || 'Could not download Token Usage PDF.');
+          return;
+        }
+        const blob = await r.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'udo_token_usage_report.pdf';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        showTokenNotice('Token Usage Audit PDF downloaded!', '');
+      } catch (e) {
+        showTokenNotice('', 'Network error downloading PDF.');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Download PDF'; }
+      }
+    }
+
     async function refreshMonitor() {
       if (location.protocol === 'file:') {
         document.getElementById('status-badge').textContent = 'STATIC';
@@ -2617,6 +2816,9 @@
         }
         if (d.bot_settings) {
           updateCooldownGuardText(d.bot_settings);
+        }
+        if (d.token_usage) {
+          renderTokenUsage(d.token_usage);
         }
 
         isPaused = Boolean(d.pause_mode);

@@ -225,6 +225,90 @@ def _looks_like_admin_forward_command(raw_text: str) -> bool:
     return True
 
 
+def _is_token_report_command(text: str) -> bool:
+    low = re.sub(r"\s+", " ", str(text or "").strip().lower())
+    if not low:
+        return False
+    triggers = (
+        "udo tokens",
+        "udo token",
+        "udo usage",
+        "token report",
+        "token usage",
+        "token pdf",
+        "tokens pdf",
+        "send token pdf",
+        "send tokens pdf",
+    )
+    return any(t in low for t in triggers)
+
+
+def _create_token_usage_pdf(title: str = "Project Udo Token Usage Audit", limit_recent: int = 50):
+    """Generates a fresh Token Usage Audit PDF and returns (pdf_path_or_None, caption, summary_dict)."""
+    summary = db.get_token_usage_summary(limit_recent=limit_recent)
+    t = summary.get("today") or {}
+    a = summary.get("all_time") or {}
+    caption = (
+        f"📊 *Token Usage Audit PDF* ({summary.get('generated_at_wat', '')})\n"
+        f"• *Today:* Img {t.get('image_tokens', 0):,} ({t.get('image_calls', 0)}x) | "
+        f"Audio {t.get('audio_tokens', 0):,} ({t.get('audio_calls', 0)}x) | "
+        f"Total *{t.get('total_tokens', 0):,}*\n"
+        f"• *All-Time:* {a.get('total_tokens', 0):,} tokens across {a.get('calls', 0):,} AI calls"
+    )
+    pdf_path = None
+    try:
+        from pdf_generator import PDFGenerator
+        body = db.build_token_usage_report_text(limit_recent=limit_recent)
+        pdf_path = PDFGenerator().create_pdf(title, body)
+    except Exception as pdf_err:
+        print(f"   ⚠️ [Tokens PDF] Failed to generate PDF: {pdf_err}")
+        pdf_path = None
+    return pdf_path, caption, summary
+
+
+def _format_inbound_media_info(m: dict) -> str:
+    """Formats crisp media size/duration metadata for token telemetry & Admin report cards."""
+    if not isinstance(m, dict):
+        return ""
+    m_type = str(m.get("media_type") or "").lower()
+    m_sec = int(m.get("media_seconds") or 0)
+    m_bytes = int(m.get("media_bytes") or 0)
+    audio_path = m.get("audio_path")
+    image_data = m.get("image_data")
+
+    if audio_path or m_type == "audio":
+        if m_bytes <= 0 and audio_path and os.path.exists(audio_path):
+            try:
+                m_bytes = os.path.getsize(audio_path)
+            except Exception:
+                m_bytes = 0
+        parts = []
+        if m_sec > 0:
+            parts.append(f"{m_sec}s VN")
+        else:
+            parts.append("Voice Note")
+        if m_bytes > 0:
+            parts.append(f"{m_bytes / 1024.0:.1f} KB")
+        return " · ".join(parts)
+
+    if image_data is not None or m_type == "image":
+        parts = ["Image"]
+        try:
+            imgs = [x for x in (image_data if isinstance(image_data, list) else [image_data]) if x is not None]
+            if len(imgs) == 1 and hasattr(imgs[0], "size"):
+                w, h = imgs[0].size
+                parts.append(f"{w}x{h}")
+            elif len(imgs) > 1:
+                parts = [f"{len(imgs)} Images"]
+        except Exception:
+            pass
+        if m_bytes > 0:
+            parts.append(f"{m_bytes / 1024.0:.1f} KB")
+        return " · ".join(parts)
+
+    return ""
+
+
 class UdoBaileysProcessor:
     """Collects per-chat bursts, waits while user types, applies HumanPacer, and runs Udo's pipeline."""
 
@@ -253,6 +337,26 @@ class UdoBaileysProcessor:
         self.owner_takeover_sec = float(getattr(Config, "OWNER_TAKEOVER_COOLDOWN_SEC", 35))
         self.max_typing_wait = 8.0
         self.bot.set_owner_abort_hook(self.owner_replied_since)
+
+        def _on_token_usage(entry: dict):
+            try:
+                cat = str(entry.get("category") or "")
+                img_t = int(entry.get("image_tokens") or 0)
+                aud_t = int(entry.get("audio_tokens") or 0)
+                if cat in ("image_analysis", "owner_image_analysis", "audio_analysis", "owner_audio_analysis") or img_t > 0 or aud_t > 0:
+                    tot = int(entry.get("total_tokens") or 0)
+                    mod_str = f"img={img_t:,}" if img_t > 0 else (f"aud={aud_t:,}" if aud_t > 0 else f"prompt={int(entry.get('prompt_tokens') or 0):,}")
+                    icon = "🎙️" if ("audio" in cat or aud_t > 0) else "🖼️"
+                    chat_lbl = entry.get("chat_name") or entry.get("sender") or "AI Tokens"
+                    record_activity(
+                        "sys",
+                        chat_lbl,
+                        f"{icon} Tokens: {tot:,} total ({mod_str}, out={int(entry.get('output_tokens') or 0):,}) via {entry.get('model')}",
+                    )
+            except Exception:
+                pass
+
+        self.brain.on_token_usage = _on_token_usage
 
     def get_newer_group_msg_count(self, group_jid: str, msg_seq: int) -> int:
         gid = str(group_jid or "").strip()
@@ -426,6 +530,8 @@ class UdoBaileysProcessor:
                     self.brain.finish_owner_media_pending(contact)
                 return
 
+            owner_media_sec = int(ev.get("media_seconds") or 0)
+
             def _analyze_owner_media_bg():
                 try:
                     summary = self.brain.analyze_owner_outgoing_media(
@@ -437,9 +543,14 @@ class UdoBaileysProcessor:
                         media_filename=media_filename,
                         quote_text=quote_text,
                         ts_str=ts_str,
+                        is_group=is_group,
+                        media_seconds=owner_media_sec,
                     )
                     if summary:
                         record_activity("sys", contact, summary)
+                    if pause_mode not in ("keyboard", "monitor"):
+                        with self._process_lock:
+                            AdminNotifier.process_notifications(self.bot)
                 except Exception as bg_err:
                     print(f"   ⚠️ [Owner Media BG] Analysis failed in '{contact}': {bg_err}")
                     if hasattr(self.brain, "finish_owner_media_pending"):
@@ -550,6 +661,30 @@ class UdoBaileysProcessor:
         chat_jid = str(ev.get("resolved_chat_jid") or ev.get("chat_jid") or "").strip()
         msg_id = str(ev.get("msg_id") or "")
         reply_text = ""
+
+        if _is_token_report_command(text):
+            pdf_path, caption, _ = _create_token_usage_pdf()
+            if chat_jid:
+                with self._process_lock:
+                    self.bot.set_active_chat(chat_jid=chat_jid, contact_name="Nexus-prime")
+                    sent = False
+                    if pdf_path and os.path.exists(pdf_path):
+                        sent = self.bot.media_handler.send_attachment(
+                            pdf_path,
+                            caption=caption,
+                            reply_to_id=msg_id,
+                            as_document=True,
+                        )
+                    if not sent:
+                        self.bot.send_msg(
+                            caption + "\n\n" + db.build_token_usage_report_text(limit_recent=15)[:2800],
+                            typing_time=0.0,
+                            reply_to_id=msg_id,
+                            is_group=False,
+                        )
+                    self.bot.close_chat()
+                record_activity("sys", "Tokens PDF", "Sent Token Usage Audit PDF to Admin (WhatsApp Cmd)")
+            return
 
         if low.startswith("udo i dey "):
             new_loc = text[10:].strip()
@@ -1020,6 +1155,25 @@ class UdoBaileysProcessor:
                     set_pause("resume", "admin")
                     self.bot.send_msg("I don wake.", reply_to_id=m["id"], is_group=False)
                     return
+                elif _is_token_report_command(m["text"]):
+                    pdf_path, caption, _ = _create_token_usage_pdf()
+                    sent = False
+                    if pdf_path and os.path.exists(pdf_path):
+                        sent = self.bot.media_handler.send_attachment(
+                            pdf_path,
+                            caption=caption,
+                            reply_to_id=m["id"],
+                            as_document=True,
+                        )
+                    if not sent:
+                        self.bot.send_msg(
+                            caption + "\n\n" + db.build_token_usage_report_text(limit_recent=15)[:2800],
+                            reply_to_id=m["id"],
+                            is_group=False,
+                        )
+                    record_activity("sys", "Tokens PDF", f"Sent Token Usage Audit PDF to {contact}")
+                    self.bot.close_chat()
+                    return
                 elif _looks_like_admin_forward_command(m["text"]):
                     print(f"   👑 Admin Send Command Detected: {m['text']}")
                     targets, msg_to_send, sch_time = self.brain.parse_admin_command(m["text"])
@@ -1157,27 +1311,37 @@ class UdoBaileysProcessor:
                     newer_n = self.get_newer_group_msg_count(_jid, _seq)
                     return age_s, newer_n
 
-                reply = group_logic.handle_group(
-                    self.bot,
-                    self.brain,
-                    contact,
-                    m["sender"],
-                    m["text"],
-                    m.get("image_data"),
-                    quote_element=m["id"],
-                    quote_text=m.get("quote"),
-                    is_quote_reply_to_me=m.get("is_reply_to_me", False),
-                    is_target_group=is_target_grp,
-                    document_path=m.get("document_path"),
-                    audio_path=m.get("audio_path"),
-                    quote_id=m["id"],
-                    engagement_profile=group_profile,
-                    bot_settings=live_settings,
-                    recent_group_candidates=recent_candidates,
-                    raw_quote_text=m.get("raw_text", m["text"]),
-                    media_meta=group_media_meta,
-                    freshness_probe=_freshness_probe,
+                self.brain.set_usage_context(
+                    chat_name=contact,
+                    sender=m["sender"],
+                    is_group=True,
+                    media_info=_format_inbound_media_info(m),
+                    is_owner_media=False,
                 )
+                try:
+                    reply = group_logic.handle_group(
+                        self.bot,
+                        self.brain,
+                        contact,
+                        m["sender"],
+                        m["text"],
+                        m.get("image_data"),
+                        quote_element=m["id"],
+                        quote_text=m.get("quote"),
+                        is_quote_reply_to_me=m.get("is_reply_to_me", False),
+                        is_target_group=is_target_grp,
+                        document_path=m.get("document_path"),
+                        audio_path=m.get("audio_path"),
+                        quote_id=m["id"],
+                        engagement_profile=group_profile,
+                        bot_settings=live_settings,
+                        recent_group_candidates=recent_candidates,
+                        raw_quote_text=m.get("raw_text", m["text"]),
+                        media_meta=group_media_meta,
+                        freshness_probe=_freshness_probe,
+                    )
+                finally:
+                    self.brain.clear_usage_context()
                 if reply == "[VIDEO_ADMIN_HOLD]":
                     record_activity("sys", contact, f"🎥 Held group video mention from {m['sender']} silently & notified Admin")
                 elif reply == "[VIEWONCE_ADMIN_HOLD]":
@@ -1204,22 +1368,32 @@ class UdoBaileysProcessor:
                     or (random.random() < 0.50)
                 )
                 dm_seq_m = int(m.get("dm_seq") or 0)
-                reply = dm_logic.handle_dm(
-                    self.bot,
-                    self.brain,
-                    contact,
-                    m["sender"],
-                    m["text"],
-                    m.get("image_data"),
-                    quote_element=m["id"],
-                    document_path=m.get("document_path"),
-                    audio_path=m.get("audio_path"),
-                    quote_id=m["id"],
-                    quote_text=m.get("quote"),
-                    should_quote=should_quote,
-                    media_seconds=int(m.get("media_seconds") or 0),
-                    newer_dm_probe=lambda _seq=dm_seq_m, _jid=chat_jid: self.get_newer_dm_msg_count(_jid, _seq),
+                self.brain.set_usage_context(
+                    chat_name=contact,
+                    sender=m["sender"],
+                    is_group=False,
+                    media_info=_format_inbound_media_info(m),
+                    is_owner_media=False,
                 )
+                try:
+                    reply = dm_logic.handle_dm(
+                        self.bot,
+                        self.brain,
+                        contact,
+                        m["sender"],
+                        m["text"],
+                        m.get("image_data"),
+                        quote_element=m["id"],
+                        document_path=m.get("document_path"),
+                        audio_path=m.get("audio_path"),
+                        quote_id=m["id"],
+                        quote_text=m.get("quote"),
+                        should_quote=should_quote,
+                        media_seconds=int(m.get("media_seconds") or 0),
+                        newer_dm_probe=lambda _seq=dm_seq_m, _jid=chat_jid: self.get_newer_dm_msg_count(_jid, _seq),
+                    )
+                finally:
+                    self.brain.clear_usage_context()
                 if reply == "[SUPERSEDED_BY_NEWER_DM]":
                     with self._lock:
                         self._superseded_dm_prefix[chat_jid] = (m.get("text") or "", time.time())
@@ -1857,7 +2031,42 @@ def _start_callback_and_monitor_server(
                     "worker": worker_st,
                     "pacer": pacer.get_stats(),
                     "activity": activity,
+                    "token_usage": db.get_token_usage_summary(limit_recent=25),
                 })
+
+            if path_only == "/api/tokens":
+                user = self._require_auth()
+                if not user:
+                    return
+                limit_q = 50
+                try:
+                    limit_q = max(5, min(200, int(query_params.get("limit", ["50"])[0])))
+                except Exception:
+                    limit_q = 50
+                return self._send_json(200, {"ok": True, **db.get_token_usage_summary(limit_recent=limit_q)})
+
+            if path_only == "/api/tokens/pdf":
+                user = self._require_auth()
+                if not user:
+                    return
+                pdf_path, _, _ = _create_token_usage_pdf(
+                    title=f"{_project_name_for_user(user)} Token Usage Audit",
+                    limit_recent=60,
+                )
+                if not pdf_path or not os.path.exists(pdf_path):
+                    return self._send_json(500, {"ok": False, "error": "Could not generate Token Usage PDF."})
+                with open(pdf_path, "rb") as pf:
+                    pdf_bytes = pf.read()
+                dl_name = os.path.basename(pdf_path)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header("Content-Disposition", f'attachment; filename="{dl_name}"')
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(pdf_bytes)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(pdf_bytes)
+                return
 
             if path_only == "/qr.png":
                 user = self._require_auth(require_owner=True)
@@ -2415,6 +2624,30 @@ def _start_callback_and_monitor_server(
                     daemon=True,
                 ).start()
                 return self._send_json(200, {"ok": True, "message": "Session reset. Fresh QR generating..."})
+            if path_only == "/api/tokens/send-admin-pdf":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                pdf_path, caption, summary = _create_token_usage_pdf(
+                    title=f"{_project_name_for_user(user)} Token Usage Audit",
+                    limit_recent=60,
+                )
+                if not pdf_path or not os.path.exists(pdf_path):
+                    return self._send_json(500, {"ok": False, "error": "Could not generate Token Usage PDF."})
+                worker_st = bot.get_status() or {}
+                if not worker_st.get("connected"):
+                    return self._send_json(503, {"ok": False, "error": "WhatsApp is not connected right now. Try Download PDF instead."})
+                with processor._process_lock:
+                    sent = AdminNotifier.send_pdf_to_admin(bot, pdf_path, caption=caption)
+                if not sent:
+                    return self._send_json(502, {"ok": False, "error": "Could not deliver PDF to Admin WhatsApp chat."})
+                record_activity("sys", "Tokens PDF", "Sent Token Usage Audit PDF to Admin on WhatsApp")
+                return self._send_json(200, {
+                    "ok": True,
+                    "filename": os.path.basename(pdf_path),
+                    "message": "Token Usage Audit PDF sent to Admin on WhatsApp!",
+                    "summary": summary,
+                })
 
             # Internal worker -> Python endpoints require shared X-Udo-Secret
             if secret and self.headers.get("X-Udo-Secret", "") != secret:
