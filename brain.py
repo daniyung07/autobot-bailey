@@ -329,9 +329,15 @@ class AIBrain:
                         pass
             return 0
 
-        out["prompt_tokens"] = _get_int(meta, "prompt_token_count", "promptTokenCount", "input_tokens", "inputTokens")
-        out["output_tokens"] = _get_int(meta, "candidates_token_count", "candidatesTokenCount", "output_tokens", "outputTokens")
-        out["thoughts_tokens"] = _get_int(meta, "thoughts_token_count", "thoughtsTokenCount", "reasoning_tokens", "reasoningTokens")
+        out["prompt_tokens"] = _get_int(
+            meta, "prompt_token_count", "promptTokenCount", "total_input_tokens", "totalInputTokens", "input_tokens", "inputTokens"
+        )
+        out["output_tokens"] = _get_int(
+            meta, "candidates_token_count", "candidatesTokenCount", "total_output_tokens", "totalOutputTokens", "output_tokens", "outputTokens"
+        )
+        out["thoughts_tokens"] = _get_int(
+            meta, "thoughts_token_count", "thoughtsTokenCount", "total_thought_tokens", "totalThoughtTokens", "reasoning_tokens", "reasoningTokens"
+        )
         out["total_tokens"] = _get_int(meta, "total_token_count", "totalTokenCount", "total_tokens", "totalTokens")
 
         details = (
@@ -559,13 +565,29 @@ class AIBrain:
         )
         desc = ""
         try:
-            res = self._safe_generate(
+            # Offload token-heavy owner photo vision to Gemma 4 first -> Antigravity second (0 flagship Gemini burn!)
+            res = self._generate_gemma_fallback(
                 prompt,
                 image_data=pil_img,
-                use_search=False,
-                long_output=False,
+                long_output=True,
                 deep_work=False,
+                category="owner_image_analysis",
             )
+            if not res:
+                res = self.run_antigravity_agent(
+                    prompt_text=prompt,
+                    image_data=pil_img,
+                    task_label="Antigravity:owner_image",
+                    timeout=90.0,
+                )
+            if not res:
+                res = self._safe_generate(
+                    prompt,
+                    image_data=pil_img,
+                    use_search=False,
+                    long_output=False,
+                    deep_work=False,
+                )
             if res and str(res).strip():
                 desc = re.sub(r"\s+", " ", str(res)).strip()
         except Exception as e:
@@ -1319,21 +1341,22 @@ class AIBrain:
         if has_explicit_homework_solve:
             return True, "assignment_ocr_solve"
 
-        # 3. Exhaustive / deep image analysis (only when user explicitly asked to analyze/describe/solve/detail it)
-        if has_image and wants_full_detail and len(low) >= 4:
-            return True, "deep_image_analysis"
+        # 3. Any image with a real caption/question OR full-detail request (token-heavy vision offloaded off main Gemini!)
+        if has_image and (wants_full_detail or len(low) >= 4):
+            return True, "deep_image_analysis" if wants_full_detail else "captioned_image_analysis"
 
-        # 4. Extracted PDF/DOCX deep breakdown or question answering
-        if has_extracted_doc and (wants_full_detail or any(w in low for w in ("solve", "answer", "explain", "analyze", "analyse", "summarize", "summary", "review", "pdf", "assignment"))):
+        # 4. ALL extracted PDF/DOCX/Excel document turns (always token-heavy — even quick low/medium effort questions!)
+        if has_extracted_doc:
             return True, "document_analysis"
 
-        # 5. Assignment / math / physics / accounting / coding / HTML build requests (never bare captionless images!)
-        if len(low) >= 8:
+        # 5. Assignment / math / physics / accounting / coding / HTML / PDF / technical requests (even low/medium effort!)
+        if len(low) >= 6:
             solve_verbs = bool(re.search(
                 r"\b(?:solve|calculate|compute|derive|prove|evaluate|simplify|integrate|differentiate|"
-                r"debug|refactor|write\s+(?:a\s+|an\s+|me\s+)?(?:html|css|python|java|c\+\+|js|javascript|code|script|program|essay|report)|"
-                r"(?:make|convert|turn)\s+(?:this|it|me)\s+(?:into\s+)?(?:an?\s+)?(?:html|python|js|javascript|code|script|program|app|page|calculator|file)|"
-                r"(?:build|create)\s+(?:a|an|me)\s+(?:html|web|app|site|page|script|calculator|dashboard|program|tool|game)|"
+                r"debug|refactor|summarize|summary|explain\s+how|how\s+to\s+(?:get|rig|build|code|make|fix|parse|export|write|create)|"
+                r"write\s+(?:a\s+|an\s+|me\s+)?(?:html|css|python|java|c\+\+|js|javascript|code|script|program|essay|report|pdf)|"
+                r"(?:make|convert|turn|put|send)\s+(?:this|it|that|me)\s+(?:into\s+|in\s+)?(?:an?\s+)?(?:html|python|js|javascript|code|script|program|app|page|calculator|file|pdf)|"
+                r"(?:build|create|generate)\s+(?:a|an|me)\s+(?:html|web|app|site|page|script|calculator|dashboard|program|tool|game|pdf|document|report)|"
                 r"do\s+(?:this|my|the)\s+(?:assignment|homework|lab|project)|"
                 r"help\s+(?:me\s+)?(?:with\s+)?(?:this|my)\s+(?:assignment|homework|code|math|physics|accounting|economics|engineering)|"
                 r"answer\s+(?:these|this|all|the)\s+(?:question|questions|assignment|quiz|exam))\b",
@@ -1341,11 +1364,11 @@ class AIBrain:
             ))
             academic_context = bool(re.search(
                 r"\b(?:assignment|homework|equation|formula|integral|derivative|matrix|circuit|thermodynamics|"
-                r"balance\s+sheet|trial\s+balance|ledger|algorithm|python|javascript|html|c\+\+|matlab|sql|"
-                r"step[\s-]by[\s-]step|show\s+(?:your\s+)?working|mechanics|kinematics|probability|statistics)\b",
+                r"balance\s+sheet|trial\s+balance|ledger|algorithm|python|javascript|html|css|c\+\+|matlab|sql|blender|armature|rig\s+bone|"
+                r"step[\s-]by[\s-]step|show\s+(?:your\s+)?working|mechanics|kinematics|probability|statistics|pdf)\b",
                 low,
             ))
-            if solve_verbs or (academic_context and (has_image or has_extracted_doc or len(low.split()) >= 8)):
+            if solve_verbs or (academic_context and (has_image or has_extracted_doc or len(low.split()) >= 5)):
                 return True, "assignment_or_coding"
 
         # 6. Explicit deep research / audit / price-comparison tasks in DM
@@ -3069,11 +3092,21 @@ class AIBrain:
 
         return None
 
-    def _generate_gemma_fallback(self, prompt_text, image_data=None, temperature=None, long_output: bool = False, deep_work: bool = False):
+    def _generate_gemma_fallback(
+        self,
+        prompt_text,
+        image_data=None,
+        temperature=None,
+        long_output: bool = False,
+        deep_work: bool = False,
+        category: str = "",
+        reason: str = "",
+    ):
         """
-        Tier-2 Emergency high-quota open-model safety net (Gemma 4 31B IT -> Gemma 4 26B A4B MoE IT,
+        High-quota open-model lane (Gemma 4 31B IT -> Gemma 4 26B A4B MoE IT,
         30 RPM / 14,400 RPD FREE per key = 86,400 RPD across 6 keys!).
-        Only invoked if ALL flagship Gemini models across ALL keys are exhausted or globally 503/504.
+        Used BOTH proactively to offload token-heavy workloads (images, memory compression,
+        long context) off flagship Gemini AND as Tier-2 safety net when flagship models 503/504.
         Sets thinking_level='MINIMAL' (disabling slow 85-95% internal monologue) so Gemma 4 responds
         in ~2-4s instead of hitting 504 DEADLINE_EXCEEDED, and skips globally 503/504 Gemma models
         instead of looping across all 6 keys.
@@ -3108,10 +3141,11 @@ class AIBrain:
             gemma_timeout_ms = 12_000
             max_gemma_budget = 25.0
         overloaded_gemma_models = set()
+        lane_tag = f"Gemma 4 Offload:{reason}" if reason else "Gemma 4 Safety Net"
 
         for k_off in range(n_keys):
             if (time.time() - gemma_start) >= max_gemma_budget:
-                print(f"   ⏱️ [Gemma 4 Safety Net] Reached {int(time.time() - gemma_start)}s budget — checking Tier-3 emergency lifeboat...")
+                print(f"   ⏱️ [{lane_tag}] Reached {int(time.time() - gemma_start)}s budget — stepping to next lane...")
                 break
             if len(overloaded_gemma_models) >= len(self.gemma_fallback_models):
                 break
@@ -3148,7 +3182,7 @@ class AIBrain:
                     gen_kwargs = {"model": g_model, "contents": contents}
                     if g_cfg is not None:
                         gen_kwargs["config"] = g_cfg
-                    print(f"   🦙 [Gemma 4 Safety Net | {g_model} Key #{k_idx + 1}] Serving overflow reply...")
+                    print(f"   🦙 [{lane_tag} | {g_model} Key #{k_idx + 1}] Running...")
                     try:
                         response = g_client.models.generate_content(**gen_kwargs)
                     except Exception as cfg_err:
@@ -3168,6 +3202,7 @@ class AIBrain:
                         model_name=g_model,
                         key_num=k_idx + 1,
                         latency_ms=int((time.perf_counter() - t_call) * 1000),
+                        category=category,
                         has_image=bool(clean_images),
                     )
                     txt = getattr(response, "text", None)
@@ -4672,9 +4707,24 @@ class AIBrain:
             "4. **GENERAL:** Brief objective description."
         )
         try:
-            # describe_image uses internal generation, simple retry is fine
-            result = self._safe_generate(prompt, image_data=image_data)
-            if result: return f"{result}"
+            result = self._generate_gemma_fallback(
+                prompt,
+                image_data=image_data,
+                long_output=False,
+                deep_work=False,
+                reason="describe_image",
+            )
+            if not result:
+                result = self.run_antigravity_agent(
+                    prompt_text=prompt,
+                    image_data=image_data,
+                    task_label="Antigravity:describe_image",
+                    timeout=90.0,
+                )
+            if not result:
+                result = self._safe_generate(prompt, image_data=image_data)
+            if result:
+                return f"{result}"
         except Exception:
             pass
         return "[Analysis Failed]"
@@ -4917,7 +4967,7 @@ class AIBrain:
             if not client:
                 return
 
-            print(f"   🗜️ Compressing Memory for {chat_name} (via Flash)...")
+            print(f"   🗜️ Compressing Memory for {chat_name} (via Gemma 4 Offload)...")
 
             prompt = (
                 f"**SYSTEM TASK: MEMORY COMPRESSION**\n"
@@ -4927,33 +4977,50 @@ class AIBrain:
                 f"*** RAW LOG ***\n{raw_log[-5000:]}"  # Limit to last 5000 chars to save tokens
             )
 
-            # Dedicated full-tier Flash call without touching main model rotation
+            # Priority #1: Gemma 4 (86,400 RPD free pool — zero flagship Gemini token burn!)
             summary_text = None
             used_model = None
-            with self._key_lock:
-                c_key_num = (self.backup_key_index % max(1, len(Config.ALL_KEYS))) + 1 if Config.ALL_KEYS else 0
-            for fast_model in ("gemini-3.6-flash", "gemini-3.8-flash", "gemini-4-hydrogen"):
-                try:
-                    t_call = time.perf_counter()
-                    response = client.models.generate_content(
-                        model=fast_model, contents=prompt
-                    )
-                    self._record_token_usage(
-                        response,
-                        model_name=fast_model,
-                        key_num=c_key_num,
-                        latency_ms=int((time.perf_counter() - t_call) * 1000),
-                        category="memory_compression",
-                        chat_name=chat_name,
-                        sender="System",
-                    )
-                    text = getattr(response, "text", None)
-                    if text:
-                        summary_text = text.strip()
-                        used_model = fast_model
-                        break
-                except Exception:
-                    continue
+            self.set_usage_context(chat_name=chat_name, sender="System", is_group=False, media_info="", is_owner_media=False)
+            try:
+                gemma_sum = self._generate_gemma_fallback(
+                    prompt,
+                    long_output=False,
+                    deep_work=False,
+                    category="memory_compression",
+                    reason="memory_compression",
+                )
+                if gemma_sum:
+                    summary_text = gemma_sum.strip()
+                    used_model = "gemma-4"
+            finally:
+                self.clear_usage_context()
+
+            # Fallback only if Gemma 4 is completely unavailable
+            if not summary_text:
+                with self._key_lock:
+                    c_key_num = (self.backup_key_index % max(1, len(Config.ALL_KEYS))) + 1 if Config.ALL_KEYS else 0
+                for fast_model in ("gemini-3.6-flash", "gemini-3.8-flash", "gemini-4-hydrogen"):
+                    try:
+                        t_call = time.perf_counter()
+                        response = client.models.generate_content(
+                            model=fast_model, contents=prompt
+                        )
+                        self._record_token_usage(
+                            response,
+                            model_name=fast_model,
+                            key_num=c_key_num,
+                            latency_ms=int((time.perf_counter() - t_call) * 1000),
+                            category="memory_compression",
+                            chat_name=chat_name,
+                            sender="System",
+                        )
+                        text = getattr(response, "text", None)
+                        if text:
+                            summary_text = text.strip()
+                            used_model = fast_model
+                            break
+                    except Exception:
+                        continue
 
             if summary_text:
                 self.history.db.save_chat_summary(chat_name, summary_text)
@@ -5907,9 +5974,24 @@ class AIBrain:
         )
 
         reply_text = None
+        is_long_output = bool(
+            wants_full_detail
+            or is_coding_or_assignment
+            or has_explicit_homework_solve
+            or has_extracted_doc
+            or document_path
+            or youtube_url
+            or pass2_audio_path
+            or re.search(
+                r"\b(html|css|javascript|python|java|c\+\+|rust|code|script|program|file|pdf|essay|assignment|write\s+me|build\s+me|create\s+a)\b",
+                str(message or "").lower(),
+            )
+        )
+
         use_antigravity = False
         agent_reason = ""
-        if pass2_audio_path is None and youtube_url is None and document_path is None:
+        can_use_offload_lanes = (pass2_audio_path is None and youtube_url is None and document_path is None)
+        if can_use_offload_lanes:
             use_antigravity, agent_reason = self._should_route_to_antigravity(
                 message=message,
                 has_image=bool(image_data),
@@ -5919,16 +6001,18 @@ class AIBrain:
                 is_dm=is_dm,
             )
 
+        agent_sys_instr = (
+            "You are executing a task (image analysis, document breakdown, assignment solving, calculation/coding, "
+            "or web research) on behalf of Project Udo. "
+            "Use your Python/Bash sandbox to verify math/physics/accounting/coding results and Google Search/URL fetch "
+            "when up-to-date facts are needed. If an image is attached, inspect every corner thoroughly without summarizing. "
+            "OUTPUT RULES: Return ONLY the clean final WhatsApp reply following the prompt's exact persona/length/tags "
+            "(preserve `[CREATE_PDF: <Title> | <Full Content>]`, `[CROSS_CHAT_SEND: <Target> | <Message>]`, and `[VISUAL_ANALYSIS: ...]` if instructed). "
+            "NEVER mention your sandbox, Python scripts, bash commands, or internal tool calls in the final WhatsApp message."
+        )
+
+        # --- LANE A: HEAVY / CAPTIONED-IMAGE / DOC / CODING / ASSIGNMENT -> Antigravity FIRST, then Gemma 4 ---
         if use_antigravity:
-            agent_sys_instr = (
-                "You are executing a heavy-duty task (assignment solving, calculation/coding, exhaustive image analysis, "
-                "document breakdown, or deep web research) on behalf of Project Udo. "
-                "Take your time and use your Python/Bash sandbox to verify every math/physics/accounting/coding result and Google Search/URL fetch "
-                "when up-to-date facts are needed. If an image is attached, inspect every corner thoroughly without summarizing. "
-                "OUTPUT RULES: Return ONLY the clean final answer following the user's requested style/tags "
-                "(preserve `[CREATE_PDF: <Title> | <Full Content>]`, `[CROSS_CHAT_SEND: <Target> | <Message>]`, and `[VISUAL_ANALYSIS: ...]` if instructed). "
-                "NEVER mention your sandbox, Python scripts, bash commands, or internal tool calls in the final WhatsApp message."
-            )
             reply_text = self.run_antigravity_agent(
                 prompt_text=prompt,
                 image_data=image_data,
@@ -5936,21 +6020,39 @@ class AIBrain:
                 task_label=f"Antigravity:{agent_reason}",
                 timeout=150.0,
             )
-
-        if not reply_text:
-            is_long_output = bool(
-                wants_full_detail
-                or is_coding_or_assignment
-                or has_explicit_homework_solve
-                or has_extracted_doc
-                or document_path
-                or youtube_url
-                or pass2_audio_path
-                or re.search(
-                    r"\b(html|css|javascript|python|java|c\+\+|rust|code|script|program|file|pdf|essay|assignment|write\s+me|build\s+me|create\s+a)\b",
-                    str(message or "").lower(),
+            if not reply_text:
+                print(f"   🦙 [Token Offload] Antigravity unavailable for '{agent_reason}' — handing off to Gemma 4 (0 flagship burn)...")
+                reply_text = self._generate_gemma_fallback(
+                    prompt,
+                    image_data=image_data,
+                    long_output=is_long_output,
+                    deep_work=is_coding_or_assignment,
+                    reason=agent_reason or "heavy_task",
                 )
+
+        # --- LANE B: BARE IMAGES & LOW/MEDIUM-EFFORT TOKEN-HEAVY TURNS -> Gemma 4 FIRST, then Antigravity ---
+        elif can_use_offload_lanes and (bool(image_data) or is_long_output or len(prompt) >= 28000):
+            offload_reason = "bare_image" if image_data else ("long_output" if is_long_output else "large_context")
+            print(f"   🦙 [Token Offload] Routing {offload_reason} directly to Gemma 4 (preserving flagship Gemini quota)...")
+            reply_text = self._generate_gemma_fallback(
+                prompt,
+                image_data=image_data,
+                long_output=bool(is_long_output or image_data),
+                deep_work=is_coding_or_assignment,
+                reason=offload_reason,
             )
+            if not reply_text:
+                print(f"   🚀 [Token Offload] Gemma 4 unavailable for '{offload_reason}' — routing to Antigravity (0 flagship burn)...")
+                reply_text = self.run_antigravity_agent(
+                    prompt_text=prompt,
+                    image_data=image_data,
+                    system_instruction=agent_sys_instr,
+                    task_label=f"Antigravity:{offload_reason}",
+                    timeout=90.0,
+                )
+
+        # --- LANE C: NORMAL FAST TEXT CHAT (OR LAST-RESORT FALLBACK IF BOTH ANTIGRAVITY & GEMMA 4 FAILED) ---
+        if not reply_text:
             reply_text = self._safe_generate(
                 prompt,
                 image_data=image_data,
