@@ -363,6 +363,86 @@ class AIBrain:
             out["total_tokens"] = out["prompt_tokens"] + out["thoughts_tokens"] + out["output_tokens"]
         return out
 
+    @classmethod
+    def _extract_media_summary_from_text(
+        cls,
+        raw_text: str,
+        is_audio: bool = False,
+        is_image: bool = False,
+        is_video: bool = False,
+    ) -> str:
+        """
+        Extracts the clean audio transcript, visual analysis, or video analysis from a model's raw
+        response so it is persisted in token_usage_logs and shown directly in Admin WhatsApp cards.
+        """
+        if not (is_audio or is_image or is_video):
+            return ""
+        txt = str(raw_text or "").strip()
+        if not txt:
+            return ""
+
+        def _clean(val: str) -> str:
+            return " ".join(str(val or "").split()).strip()[:1500]
+
+        if is_video:
+            try:
+                val, _ = cls.extract_bracket_tag(txt, "VIDEO_ANALYSIS")
+                if val:
+                    return _clean(val)
+            except Exception:
+                pass
+
+        if is_image:
+            try:
+                val, _ = cls.extract_bracket_tag(txt, "VISUAL_ANALYSIS")
+                if val:
+                    return _clean(val)
+            except Exception:
+                pass
+
+        if is_audio:
+            try:
+                val, _ = cls.extract_bracket_tag(txt, "TRANSCRIPT")
+                if val:
+                    return _clean(val)
+            except Exception:
+                pass
+            m_tr = re.search(r"(?im)^\*{0,2}TRANSCRIPT\*{0,2}\s*:\s*(.+)$", txt)
+            if m_tr:
+                tr_val = m_tr.group(1).strip().strip("\"'")
+                if tr_val:
+                    return _clean(tr_val)
+
+        # If a media analysis call generated a PDF directly, extract its structured body
+        try:
+            pdf_val, _ = cls.extract_bracket_tag(txt, "CREATE_PDF")
+            if pdf_val:
+                if "|" in pdf_val:
+                    _, pdf_body = pdf_val.split("|", 1)
+                    if pdf_body.strip():
+                        return _clean(pdf_body)
+                return _clean(pdf_val)
+        except Exception:
+            pass
+
+        # Fallback: clean output itself (covers describe_owner_image, describe_image, wants_full_detail, YouTube follow-ups)
+        stripped = txt
+        for tag in ("VISUAL_ANALYSIS", "VIDEO_ANALYSIS", "TRANSCRIPT", "GENERATE_IMAGE", "CROSS_CHAT_SEND"):
+            try:
+                _, span = cls.extract_bracket_tag(stripped, tag)
+                if span:
+                    stripped = stripped.replace(span, " ")
+            except Exception:
+                pass
+        stripped = re.sub(
+            r"\[(?:IGNORE|SILENT_ALARM|PERSONAL_ALARM|GAME_MANUAL_HOLD|GAME_EXCUSE|GENERAL_EXCUSE)\]",
+            " ",
+            stripped,
+            flags=re.IGNORECASE,
+        )
+        cleaned = _clean(stripped)
+        return cleaned
+
     def _record_token_usage(
         self,
         response_or_dict,
@@ -376,11 +456,14 @@ class AIBrain:
         media_info: str = "",
         has_image: bool = False,
         has_audio: bool = False,
+        has_video: bool = False,
         is_owner_media=None,
+        content_summary: str = "",
     ):
         """
         Records exact per-call Gemini token usage to SQLite, prints telemetry, fires live monitor hook,
-        and queues a crisp Admin WhatsApp report card for every Image or Audio/VN analysis!
+        and queues a crisp Admin WhatsApp report card (with transcript / visual / video analysis)
+        for every Image, Audio/VN, or Video analysis!
         """
         try:
             u = self._extract_usage_metadata(response_or_dict)
@@ -396,10 +479,13 @@ class AIBrain:
 
             is_img_call = bool(has_image or u["image_tokens"] > 0)
             is_aud_call = bool(has_audio or u["audio_tokens"] > 0)
+            is_vid_call = bool(has_video or str(category or "").strip() == "video_analysis")
             final_cat = str(category or "").strip()
             if not final_cat:
                 if is_aud_call:
                     final_cat = "owner_audio_analysis" if owner_flag else "audio_analysis"
+                elif is_vid_call:
+                    final_cat = "video_analysis"
                 elif is_img_call:
                     final_cat = "owner_image_analysis" if owner_flag else "image_analysis"
                 else:
@@ -416,6 +502,8 @@ class AIBrain:
             ):
                 u["audio_tokens"] = u["prompt_tokens"]
                 u["text_tokens"] = 0
+
+            clean_summary = " ".join(str(content_summary or "").split()).strip()[:1500]
 
             now_ts = time.time()
             db_ref = getattr(self.history, "db", None)
@@ -436,6 +524,7 @@ class AIBrain:
                     total_tokens=u["total_tokens"],
                     latency_ms=int(latency_ms or 0),
                     media_info=final_media_info,
+                    content_summary=clean_summary,
                     created_at=now_ts,
                 )
 
@@ -457,6 +546,7 @@ class AIBrain:
                 "key_num": int(key_num or 0),
                 "latency_ms": int(latency_ms or 0),
                 "media_info": final_media_info,
+                "content_summary": clean_summary,
                 **u,
             }
 
@@ -466,10 +556,10 @@ class AIBrain:
                 except Exception:
                     pass
 
-            # --- AUTOMATIC ADMIN REPORT FOR IMAGE & AUDIO/VN ANALYSIS ---
+            # --- AUTOMATIC ADMIN REPORT FOR IMAGE, AUDIO/VN & VIDEO ANALYSIS ---
             is_media_report = final_cat in (
-                "image_analysis", "owner_image_analysis", "audio_analysis", "owner_audio_analysis"
-            ) or u["image_tokens"] > 0 or u["audio_tokens"] > 0
+                "image_analysis", "owner_image_analysis", "audio_analysis", "owner_audio_analysis", "video_analysis"
+            ) or u["image_tokens"] > 0 or u["audio_tokens"] > 0 or is_vid_call
             if is_media_report:
                 try:
                     from admin_notifier import AdminNotifier
@@ -478,8 +568,12 @@ class AIBrain:
                         if (db_ref is not None and hasattr(db_ref, "format_wat_time"))
                         else datetime.fromtimestamp(now_ts).strftime("%d %b %Y, %I:%M:%S %p")
                     )
-                    if "audio" in final_cat or u["audio_tokens"] > 0:
+                    is_audio_card = ("audio" in final_cat or u["audio_tokens"] > 0)
+                    is_video_card = (not is_audio_card) and (final_cat == "video_analysis" or is_vid_call)
+                    if is_audio_card:
                         header = "🎙️ *VOICE NOTE TOKEN USAGE*" + (" *(Your Outgoing VN)*" if owner_flag else "")
+                    elif is_video_card:
+                        header = "🎬 *VIDEO ANALYSIS TOKEN USAGE*"
                     else:
                         header = "🖼️ *IMAGE ANALYSIS TOKEN USAGE*" + (" *(Your Outgoing Photo)*" if owner_flag else "")
 
@@ -497,6 +591,15 @@ class AIBrain:
                         card_lines.append(f"🎞️ *Media:* {final_media_info}")
                     card_lines.append(f"🤖 *Model:* `{model_name}` (Key #{int(key_num or 0)}) · {lat_s:.1f}s")
 
+                    if clean_summary:
+                        clip = clean_summary if len(clean_summary) <= 650 else (clean_summary[:647] + "...")
+                        if is_audio_card:
+                            card_lines.append(f'📝 *Transcript:* "{clip}"')
+                        elif is_video_card:
+                            card_lines.append(f"🎬 *Video Analysis:* {clip}")
+                        else:
+                            card_lines.append(f"🔎 *Visual Analysis:* {clip}")
+
                     tok_bits = []
                     combined_shown = False
                     if u["image_tokens"] > 0:
@@ -509,6 +612,9 @@ class AIBrain:
                     elif "audio" in final_cat and u["prompt_tokens"] > 0:
                         tok_bits.append(f"• Prompt Tokens (Audio+Text): *{u['prompt_tokens']:,}*")
                         combined_shown = True
+                    if is_video_card and not combined_shown and u["image_tokens"] == 0 and u["audio_tokens"] == 0 and u["prompt_tokens"] > 0:
+                        tok_bits.append(f"• Video+Prompt Tokens: *{u['prompt_tokens']:,}*")
+                        combined_shown = True
                     if u["text_tokens"] > 0 and not combined_shown:
                         tok_bits.append(f"• Prompt/Text Tokens: {u['text_tokens']:,}")
                     if u["thoughts_tokens"] > 0:
@@ -519,9 +625,10 @@ class AIBrain:
 
                     if db_ref is not None and hasattr(db_ref, "get_token_usage_summary"):
                         today_t = db_ref.get_token_usage_summary(limit_recent=1).get("today") or {}
+                        vid_part = f" | Vid {today_t.get('video_calls', 0)}x" if today_t.get("video_calls", 0) > 0 else ""
                         card_lines.append(
                             f"📈 *Today (WAT):* Img {today_t.get('image_tokens', 0):,} ({today_t.get('image_calls', 0)}x) | "
-                            f"Audio {today_t.get('audio_tokens', 0):,} ({today_t.get('audio_calls', 0)}x) | "
+                            f"Audio {today_t.get('audio_tokens', 0):,} ({today_t.get('audio_calls', 0)}x){vid_part} | "
                             f"All {today_t.get('total_tokens', 0):,}"
                         )
                     card_lines.append("📄 _Reply *udo tokens* anytime for full PDF report_")
@@ -1463,6 +1570,52 @@ class AIBrain:
 
         gap_map[chat_key] = 0 if kept_emoji else (clean_gap + 1)
         return result
+
+    _FORBIDDEN_SLANG_RE = re.compile(
+        r"(?:^|(?<=\s)|(?<=[\(\[\"'—–\-]))(?:l+o+l+|l+m+a+o+|l+m+f+a+o+|r+o+f+l+)(?=$|[\s,.;:!?\'\"\)\]\-—–])",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def _strip_forbidden_slang(cls, reply_text: str, user_message: str = "") -> str:
+        """
+        Hard enforcement for Daniel's texting style: NEVER output 'lol', 'lmao', 'lmfao', or 'rofl'.
+        Preserves system tags, fenced code blocks, and explicit definitions if the user asked what 'lol' means.
+        """
+        txt = str(reply_text or "").strip()
+        if not txt or "```" in txt:
+            return txt
+        if re.search(
+            r"\[(?:CREATE_PDF|GENERATE_IMAGE|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
+            txt,
+            re.IGNORECASE,
+        ):
+            return txt
+        if not cls._FORBIDDEN_SLANG_RE.search(txt):
+            return txt
+
+        # Allow if the user explicitly asked for the meaning/definition of the acronym
+        u_low = str(user_message or "").lower()
+        if re.search(r"\b(?:lol|lmao|lmfao|rofl)\b", u_low) and any(
+            w in u_low for w in ("mean", "stand for", "acronym", "league of legends", "define")
+        ):
+            return txt
+
+        cleaned_lines = []
+        for line in txt.splitlines():
+            s = cls._FORBIDDEN_SLANG_RE.sub("", line)
+            s = re.sub(r"[ \t]{2,}", " ", s)
+            s = re.sub(r"\s+([?!,;:])", r"\1", s)
+            s = re.sub(r"^[\s,;:.\-—–]+", "", s)
+            s = re.sub(r"[\s,;:\-—–]+$", "", s)
+            s = s.strip()
+            if s:
+                cleaned_lines.append(s)
+
+        out = "\n".join(cleaned_lines).strip()
+        if not out or not re.search(r"[a-zA-Z0-9]", out):
+            return "wild"
+        return out
 
     def _configure_analysis_lane(self, reset_cooldowns: bool = False):
         """Initializes the separate Message Analysis Flash lane at the opposite end of the key pool."""
@@ -3048,6 +3201,9 @@ class AIBrain:
                         latency_ms=int(elapsed_s * 1000),
                         category="image_analysis" if encoded_blocks else "antigravity",
                         has_image=bool(encoded_blocks),
+                        content_summary=self._extract_media_summary_from_text(
+                            final_text, is_image=bool(encoded_blocks)
+                        ),
                     )
                     print(
                         f"   ✅ [Antigravity Agent | Key #{key_idx + 1} | {elapsed_s:.1f}s] "
@@ -3197,6 +3353,7 @@ class AIBrain:
                             response = g_client.models.generate_content(**retry_kwargs)
                         else:
                             raise
+                    txt = getattr(response, "text", None)
                     self._record_token_usage(
                         response,
                         model_name=g_model,
@@ -3204,8 +3361,10 @@ class AIBrain:
                         latency_ms=int((time.perf_counter() - t_call) * 1000),
                         category=category,
                         has_image=bool(clean_images),
+                        content_summary=self._extract_media_summary_from_text(
+                            txt, is_image=bool(clean_images)
+                        ),
                     )
-                    txt = getattr(response, "text", None)
                     if txt and str(txt).strip():
                         with self._gemma_lock:
                             self.gemma_key_index = k_idx
@@ -3324,14 +3483,17 @@ class AIBrain:
                             response = lb_client.models.generate_content(model=lb_model, contents=contents)
                         else:
                             raise
+                    txt = getattr(response, "text", None)
                     self._record_token_usage(
                         response,
                         model_name=lb_model,
                         key_num=k_idx + 1,
                         latency_ms=int((time.perf_counter() - t_call) * 1000),
                         has_image=bool(clean_images),
+                        content_summary=self._extract_media_summary_from_text(
+                            txt, is_image=bool(clean_images)
+                        ),
                     )
-                    txt = getattr(response, "text", None)
                     if txt and str(txt).strip():
                         with self._lifeboat_lock:
                             self.lifeboat_key_index = k_idx
@@ -3910,6 +4072,7 @@ class AIBrain:
                         response = call_client.models.generate_content(**retry_kwargs)
                     else:
                         raise
+                text = getattr(response, "text", None)
                 self._record_token_usage(
                     response,
                     model_name=model_name,
@@ -3917,9 +4080,15 @@ class AIBrain:
                     latency_ms=int((time.perf_counter() - t_call) * 1000),
                     has_image=bool(image_data),
                     has_audio=bool(audio_path),
+                    has_video=bool(active_youtube_url),
+                    content_summary=self._extract_media_summary_from_text(
+                        text,
+                        is_audio=bool(audio_path),
+                        is_image=bool(image_data),
+                        is_video=bool(active_youtube_url),
+                    ),
                 )
                 self.last_error = ""
-                text = getattr(response, "text", None)
                 return text.strip() if text else None
 
             except Exception as e:
@@ -4573,6 +4742,7 @@ class AIBrain:
             # Successful ASR response! Record exact token usage & clean transcript.
             elapsed = time.time() - t0
             call_ms = int((time.perf_counter() - t_call) * 1000)
+            clean_txt = re.sub(r"\s+", " ", str(transcript_text or "")).strip()
             is_owner_vn = str(sender or "").strip().lower() in ("me", "you (manual)")
             ctx_now = self._get_usage_context()
             vn_media_info = str(ctx_now.get("media_info") or "").strip() or f"VN · {len(raw_bytes) / 1024.0:.1f} KB"
@@ -4587,9 +4757,9 @@ class AIBrain:
                 media_info=vn_media_info,
                 has_audio=True,
                 is_owner_media=is_owner_vn,
+                content_summary=clean_txt or "[no clear speech detected]",
             )
 
-            clean_txt = re.sub(r"\s+", " ", str(transcript_text or "")).strip()
             clear_words = re.findall(r"[a-zA-Z0-9']+", clean_txt)
             if not clear_words:
                 print(f"   🎙️ [{model_name} | Key #{key_idx + 1}] ({elapsed:.1f}s) -> UNCLEAR (silent/no speech)")
@@ -5289,6 +5459,7 @@ class AIBrain:
                 if link_meta.get("author"):
                     meta_parts.append(f"Channel: {link_meta['author']}")
                 meta_str = " | ".join(meta_parts) if meta_parts else "Public YouTube Video"
+                self.set_usage_media_info(f"YouTube · {meta_str[:110]}")
                 print(f"   🎬 [YouTube Link Detected] {meta_str} ({youtube_url})")
                 if wants_full_detail:
                     final_context_msg += (
@@ -5340,6 +5511,7 @@ class AIBrain:
                 if cached_link.get("author"):
                     meta_parts.append(f"Channel: {cached_link['author']}")
                 meta_str = " | ".join(meta_parts) if meta_parts else cached_link["youtube_url"]
+                self.set_usage_media_info(f"YouTube · {meta_str[:110]}")
                 prev_vid_mem = cached_link.get("analysis") or ""
                 print(f"   🎬 [YouTube Follow-Up Re-Watch] Re-attaching video: {meta_str}")
                 final_context_msg += (
@@ -5560,7 +5732,7 @@ class AIBrain:
         if is_admin:
             boss_instr = (
                 f"\n**👑 ADMIN MODE ACTIVATED ({sender} is your Creator):**\n"
-                "1. **NO SECRETS:** You are talking to your creator. **NEVER** output `[PERSONAL_ALARM]`. Give a chill answer like 'you own the database lol'.\n"
+                "1. **NO SECRETS:** You are talking to your creator. **NEVER** output `[PERSONAL_ALARM]`. Give a chill answer like 'you own the database'.\n"
                 "2. **META-QUESTIONS:** If he asks about your behavior, talk about your code honestly in clean casual English.\n"
                 "3. **TREAT AS EQUAL:** Do NOT ass-kiss. NEVER call him 'Boss', 'Sir', or 'Creator' in your replies. Speak to him like a normal friend.\n"
             )
@@ -5889,10 +6061,12 @@ class AIBrain:
                 "2. **BE NATURAL, NOT ROBOTIC:** NEVER ask obvious, rhetorical, or speech-to-text debugging questions. If someone shows you an eFootball squad or game pull, react naturally to ONE standout card ('crazy squad, that van der sar card is mad' or 'nice pull on that epic card').\n"
                 "3. **MESSAGE LENGTH (CRITICAL):** Keep ALL your replies concise. Respond with strictly ONE sentence or a brief phrase. Never write paragraphs or long explanations. Make your point and STOP talking.\n"
                 "4. **STRICTLY NO NAMES:** NEVER use the user's name or title (like 'Class Rep', 'Bro', 'Admin') in your replies. Just talk directly to them. It sounds robotic if you use their contact name.\n"
-                "5. **NEVER SOUND LIKE AI (NO DEFENSIVE BOT EXCUSES):** STRICTLY FORBIDDEN to admit being a bot. If someone teases you or says a reply looks 'sus' or 'like AI', NEVER get stiff or defensive like 'how is that sus i was just double checking' — laugh it off effortlessly ('lmao rest', 'na u sabi', 'my brain just buffered').\n"
+                "5. **NEVER SOUND LIKE AI (NO DEFENSIVE BOT EXCUSES):** STRICTLY FORBIDDEN to admit being a bot. If someone teases you or says a reply looks 'sus' or 'like AI', NEVER get stiff or defensive like 'how is that sus i was just double checking' — laugh it off effortlessly ('rest', 'na u sabi', 'my brain just buffered').\n"
                 "6. **NO FULL STOPS:** Never end your sentences with a full stop (.). Text exactly like a casual WhatsApp user.\n"
                 f"7. **ACTIVE LANGUAGE MIRROR / LOCK (CRITICAL):** {turn_lang_directive} If you have nothing useful to add, output `[IGNORE]`.\n"
-                "8. **NO REPETITION (CRITICAL):** Rotate naturally between short closed phrases ('im good', 'just chilling', 'im alive', 'active' for English; 'i dey' only when mirroring Pidgin in an allowed chat). Never invent cheesy variations or forced questions like 'wetin dey happen'."
+                "8. **NO REPETITION (CRITICAL):** Rotate naturally between short closed phrases ('im good', 'just chilling', 'im alive', 'active' for English; 'i dey' only when mirroring Pidgin in an allowed chat). Never invent cheesy variations or forced questions like 'wetin dey happen'.\n"
+                "9. **NEVER BE A YES-MAN (HAVE A SPINE):** Do NOT automatically agree or fold with soft AI validation ('fair enough', 'true', 'valid point', 'makes sense') when someone drops an excuse, dodges a question, or caps — tease them or push back playfully on your own terms.\n"
+                "10. **STRICTLY NO 'LOL' / 'LMAO' / 'LMFAO' / 'ROFL':** Daniel NEVER types 'lol', 'lmao', 'lmfao', or 'rofl'. NEVER output them anywhere in your reply."
             )
 
         media_gen_instr = (
@@ -6261,7 +6435,7 @@ class AIBrain:
             # --- PERSONAL ALARM: Only remaining system tag ---
             if "[PERSONAL_ALARM]" in reply_text:
                 if is_admin:
-                    return "youre the one who owns the database lol 😂"
+                    return "youre the one who owns the database"
                 if "schedule" in message.lower():
                     pass  # Allow schedule-related personal questions through
                 else:
@@ -6327,6 +6501,10 @@ class AIBrain:
 
             if not reply_text:
                 return "[IGNORE]"
+
+            # --- HARD STYLE GUARDRAIL (STRICTLY ZERO 'LOL' / 'LMAO' / 'LMFAO' / 'ROFL') ---
+            if not (wants_full_detail or is_coding_or_assignment):
+                reply_text = self._strip_forbidden_slang(reply_text, user_message=message)
 
             # --- EMOJI RESTRAINT & CURATION (zero-emoji default, strip mid/spam emojis) ---
             reply_text = self._curate_reply_emojis(

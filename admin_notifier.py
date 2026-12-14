@@ -57,7 +57,7 @@ class AdminNotifier:
             for msg in pending:
                 raw_msg = str(msg or "").strip()
                 # Telemetry/usage cards already carry their own clear header; avoid false emergency sirens
-                if raw_msg.startswith(("📊", "🖼️", "🎙️", "📄")):
+                if raw_msg.startswith(("📊", "🖼️", "🎙️", "🎬", "📄")):
                     final_msg = raw_msg
                 else:
                     final_msg = f"🚨 *UDO SYSTEM ALERT* 🚨\n\n{raw_msg}"

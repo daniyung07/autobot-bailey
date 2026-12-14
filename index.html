@@ -2816,14 +2816,14 @@
       setTxt('tok-total-sub', `${fmtTok(t.calls)} calls · All: ${fmtTok(a.total_tokens)}`);
 
       if (tu.generated_at_wat) {
-        setTxt('tok-updated-meta', `Exact Gemini API token telemetry (WAT) · Updated ${tu.generated_at_wat}. Image & VN analyses auto-notify Admin on WhatsApp.`);
+        setTxt('tok-updated-meta', `Exact Gemini API token telemetry (WAT) · Updated ${tu.generated_at_wat}. Image, VN & Video analyses auto-notify Admin on WhatsApp with transcripts/summaries.`);
       }
 
       const listEl = document.getElementById('token-log-list');
       if (!listEl) return;
       const rows = tokenLogFilter === 'all' ? (tu.recent || []) : (tu.recent_media || []);
       if (!rows.length) {
-        listEl.innerHTML = `<div class="sub">${tokenLogFilter === 'media' ? 'No image or voice note analyses recorded yet.' : 'No AI calls recorded yet.'}</div>`;
+        listEl.innerHTML = `<div class="sub">${tokenLogFilter === 'media' ? 'No image, voice note, or video analyses recorded yet.' : 'No AI calls recorded yet.'}</div>`;
         return;
       }
 
@@ -2833,6 +2833,7 @@
         if (c === 'audio_analysis') return { label: 'AUDIO', cls: 'in' };
         if (c === 'owner_image_analysis') return { label: 'YOUR PHOTO', cls: 'out' };
         if (c === 'image_analysis') return { label: 'IMAGE', cls: 'in' };
+        if (c === 'video_analysis') return { label: 'VIDEO', cls: 'in' };
         if (c === 'message_analysis') return { label: 'FILTER', cls: 'sys' };
         if (c === 'antigravity') return { label: 'AGENT', cls: 'sys' };
         return { label: 'TEXT', cls: 'sys' };
@@ -2851,13 +2852,25 @@
         if (Number(r.text_tokens || 0) > 0) modParts.push(`Txt ${fmtTok(r.text_tokens)}`);
         if (Number(r.thoughts_tokens || 0) > 0) modParts.push(`Thk ${fmtTok(r.thoughts_tokens)}`);
         modParts.push(`Out ${fmtTok(r.output_tokens)}`);
+        let summaryHtml = '';
+        const sumTxt = String(r.content_summary || '').trim();
+        if (sumTxt) {
+          const catL = String(r.category || '').toLowerCase();
+          const sumLbl = (catL.includes('audio') || Number(r.audio_tokens || 0) > 0)
+            ? 'Transcript'
+            : (catL === 'video_analysis' ? 'Video Analysis' : 'Visual Analysis');
+          const clipped = sumTxt.length > 260 ? (sumTxt.slice(0, 257) + '...') : sumTxt;
+          summaryHtml = `<div class="sub" style="margin-top:3px;color:var(--text,#d8e4f2);opacity:.88"><strong>${esc(sumLbl)}:</strong> ${esc(clipped)}</div>`;
+        }
         return (
           `<div class="feed-row">` +
           `<span class="tm">${esc(r.time_wat || '')}</span>` +
           `<span class="tag ${esc(b.cls)}">${esc(b.label)}</span>` +
           `<div><strong>${esc(where)}</strong>${esc(mediaBit)} &mdash; ` +
           `<strong>${fmtTok(r.total_tokens)} tok</strong> (${esc(modParts.join(', '))}) ` +
-          `<span class="sub">[${esc(r.model || '')} K#${esc(r.key_num || 0)} · ${esc(lat)}]</span></div>` +
+          `<span class="sub">[${esc(r.model || '')} K#${esc(r.key_num || 0)} · ${esc(lat)}]</span>` +
+          summaryHtml +
+          `</div>` +
           `</div>`
         );
       }).join('');

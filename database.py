@@ -246,8 +246,13 @@ class UdoDB:
                             output_tokens INTEGER DEFAULT 0,
                             total_tokens INTEGER DEFAULT 0,
                             latency_ms INTEGER DEFAULT 0,
-                            media_info TEXT DEFAULT ''
+                            media_info TEXT DEFAULT '',
+                            content_summary TEXT DEFAULT ''
                         )''')
+            try:
+                c.execute("ALTER TABLE token_usage_logs ADD COLUMN content_summary TEXT DEFAULT ''")
+            except Exception:
+                pass
             c.execute('''CREATE INDEX IF NOT EXISTS idx_token_usage_created
                          ON token_usage_logs(created_at DESC)''')
 
@@ -1928,6 +1933,7 @@ class UdoDB:
         total_tokens: int = 0,
         latency_ms: int = 0,
         media_info: str = "",
+        content_summary: str = "",
         created_at: float = None,
     ):
         ts = time.time() if created_at is None else float(created_at)
@@ -1942,6 +1948,7 @@ class UdoDB:
         tot_tok = max(0, int(total_tokens or 0))
         if tot_tok == 0:
             tot_tok = p_tok + thk_tok + out_tok
+        clean_summary = " ".join(str(content_summary or "").split())[:1600]
 
         def op():
             conn = self._connect()
@@ -1952,8 +1959,8 @@ class UdoDB:
                     INSERT INTO token_usage_logs (
                         created_at, category, chat_name, sender, is_group, model, key_num,
                         prompt_tokens, text_tokens, image_tokens, audio_tokens,
-                        thoughts_tokens, output_tokens, total_tokens, latency_ms, media_info
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        thoughts_tokens, output_tokens, total_tokens, latency_ms, media_info, content_summary
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         ts,
@@ -1972,6 +1979,7 @@ class UdoDB:
                         tot_tok,
                         max(0, int(latency_ms or 0)),
                         str(media_info or "")[:160],
+                        clean_summary,
                     ),
                 )
                 conn.commit()
@@ -1987,7 +1995,7 @@ class UdoDB:
     def get_token_usage_summary(self, limit_recent: int = 40):
         """
         Returns today's (Nigeria WAT midnight+) and all-time token totals broken down
-        by modality (Image, Audio/VN, Text, Thinking, Output), by model, and recent calls.
+        by modality (Image, Audio/VN, Video, Text, Thinking, Output), by model, and recent calls.
         """
         wat_now = datetime.now(self._wat_tz())
         today_start_epoch = wat_now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
@@ -1997,6 +2005,7 @@ class UdoDB:
                 "calls": 0,
                 "image_calls": 0,
                 "audio_calls": 0,
+                "video_calls": 0,
                 "text_calls": 0,
                 "prompt_tokens": 0,
                 "text_tokens": 0,
@@ -2007,6 +2016,7 @@ class UdoDB:
                 "total_tokens": 0,
                 "image_analysis_total_tokens": 0,
                 "audio_analysis_total_tokens": 0,
+                "video_analysis_total_tokens": 0,
             }
 
         def op():
@@ -2030,7 +2040,9 @@ class UdoDB:
                             COALESCE(SUM(CASE WHEN category IN ('image_analysis', 'owner_image_analysis') OR image_tokens > 0 THEN 1 ELSE 0 END), 0),
                             COALESCE(SUM(CASE WHEN category IN ('audio_analysis', 'owner_audio_analysis') OR audio_tokens > 0 THEN 1 ELSE 0 END), 0),
                             COALESCE(SUM(CASE WHEN category IN ('image_analysis', 'owner_image_analysis') OR image_tokens > 0 THEN total_tokens ELSE 0 END), 0),
-                            COALESCE(SUM(CASE WHEN category IN ('audio_analysis', 'owner_audio_analysis') OR audio_tokens > 0 THEN total_tokens ELSE 0 END), 0)
+                            COALESCE(SUM(CASE WHEN category IN ('audio_analysis', 'owner_audio_analysis') OR audio_tokens > 0 THEN total_tokens ELSE 0 END), 0),
+                            COALESCE(SUM(CASE WHEN category = 'video_analysis' THEN 1 ELSE 0 END), 0),
+                            COALESCE(SUM(CASE WHEN category = 'video_analysis' THEN total_tokens ELSE 0 END), 0)
                         FROM token_usage_logs
                         WHERE created_at >= ?
                         """,
@@ -2050,7 +2062,9 @@ class UdoDB:
                         b["audio_calls"] = int(r[9] or 0)
                         b["image_analysis_total_tokens"] = int(r[10] or 0)
                         b["audio_analysis_total_tokens"] = int(r[11] or 0)
-                        b["text_calls"] = max(0, b["calls"] - b["image_calls"] - b["audio_calls"])
+                        b["video_calls"] = int(r[12] or 0)
+                        b["video_analysis_total_tokens"] = int(r[13] or 0)
+                        b["text_calls"] = max(0, b["calls"] - b["image_calls"] - b["audio_calls"] - b["video_calls"])
                     return b
 
                 today_stats = _agg_since(today_start_epoch)
@@ -2110,13 +2124,15 @@ class UdoDB:
                         "total_tokens": int(r[14] or 0),
                         "latency_ms": int(r[15] or 0),
                         "media_info": r[16] or "",
+                        "content_summary": (r[17] or "") if len(r) > 17 else "",
                     }
 
                 c.execute(
                     """
                     SELECT id, created_at, category, chat_name, sender, is_group, model, key_num,
                            prompt_tokens, text_tokens, image_tokens, audio_tokens,
-                           thoughts_tokens, output_tokens, total_tokens, latency_ms, media_info
+                           thoughts_tokens, output_tokens, total_tokens, latency_ms, media_info,
+                           COALESCE(content_summary, '')
                     FROM token_usage_logs
                     ORDER BY created_at DESC, id DESC
                     LIMIT ?
@@ -2129,9 +2145,10 @@ class UdoDB:
                     """
                     SELECT id, created_at, category, chat_name, sender, is_group, model, key_num,
                            prompt_tokens, text_tokens, image_tokens, audio_tokens,
-                           thoughts_tokens, output_tokens, total_tokens, latency_ms, media_info
+                           thoughts_tokens, output_tokens, total_tokens, latency_ms, media_info,
+                           COALESCE(content_summary, '')
                     FROM token_usage_logs
-                    WHERE category IN ('image_analysis', 'owner_image_analysis', 'audio_analysis', 'owner_audio_analysis')
+                    WHERE category IN ('image_analysis', 'owner_image_analysis', 'audio_analysis', 'owner_audio_analysis', 'video_analysis')
                        OR image_tokens > 0 OR audio_tokens > 0
                     ORDER BY created_at DESC, id DESC
                     LIMIT 40
@@ -2163,7 +2180,7 @@ class UdoDB:
             }
 
     def build_token_usage_report_text(self, limit_recent: int = 40) -> str:
-        """Builds a clean structured report body for PDFGenerator covering Image, Audio/VN & All AI token usage."""
+        """Builds a clean structured report body for PDFGenerator covering Image, Audio/VN, Video & All AI token usage."""
         data = self.get_token_usage_summary(limit_recent=limit_recent)
         t = data["today"]
         a = data["all_time"]
@@ -2171,18 +2188,20 @@ class UdoDB:
             f"Report Time: {data['generated_at_wat']}",
             "",
             "## 1. Today's Summary (Nigeria WAT)",
-            f"- Total AI Calls Today: {t['calls']:,} (Images: {t['image_calls']:,} | Audio/VNs: {t['audio_calls']:,} | Text/Other: {t['text_calls']:,})",
+            f"- Total AI Calls Today: {t['calls']:,} (Images: {t['image_calls']:,} | Audio/VNs: {t['audio_calls']:,} | Videos: {t.get('video_calls', 0):,} | Text/Other: {t['text_calls']:,})",
             f"- Image Analysis Tokens (Exact Image Modality): {t['image_tokens']:,} tokens (Full Image Call Total incl. prompt/reply: {t['image_analysis_total_tokens']:,})",
             f"- Audio/VN Analysis Tokens (Exact Audio Modality): {t['audio_tokens']:,} tokens (Full Audio Call Total incl. prompt/reply: {t['audio_analysis_total_tokens']:,})",
+            f"- Video Analysis Calls Today: {t.get('video_calls', 0):,} (Full Video Calls Total: {t.get('video_analysis_total_tokens', 0):,} tokens)",
             f"- Text/Prompt Input Tokens: {t['text_tokens']:,}",
             f"- Thinking/Reasoning Tokens: {t['thoughts_tokens']:,}",
             f"- Output Reply Tokens: {t['output_tokens']:,}",
             f"- GRAND TOTAL TODAY: {t['total_tokens']:,} tokens",
             "",
             "## 2. All-Time Recorded Totals",
-            f"- Total AI Calls: {a['calls']:,} (Images: {a['image_calls']:,} | Audio/VNs: {a['audio_calls']:,} | Text/Other: {a['text_calls']:,})",
+            f"- Total AI Calls: {a['calls']:,} (Images: {a['image_calls']:,} | Audio/VNs: {a['audio_calls']:,} | Videos: {a.get('video_calls', 0):,} | Text/Other: {a['text_calls']:,})",
             f"- All-Time Image Modality Tokens: {a['image_tokens']:,} (Full Image Calls Total: {a['image_analysis_total_tokens']:,})",
             f"- All-Time Audio Modality Tokens: {a['audio_tokens']:,} (Full Audio Calls Total: {a['audio_analysis_total_tokens']:,})",
+            f"- All-Time Video Analysis Calls: {a.get('video_calls', 0):,} (Full Video Calls Total: {a.get('video_analysis_total_tokens', 0):,} tokens)",
             f"- All-Time Text Input Tokens: {a['text_tokens']:,} | Thinking: {a['thoughts_tokens']:,} | Output: {a['output_tokens']:,}",
             f"- GRAND TOTAL ALL-TIME: {a['total_tokens']:,} tokens",
             "",
@@ -2199,7 +2218,7 @@ class UdoDB:
             lines.append("- No AI token records recorded yet.")
 
         lines.append("")
-        lines.append("## 4. Image & Voice Note Analysis Log (Most Recent First)")
+        lines.append("## 4. Image, Voice Note & Video Analysis Log (Most Recent First)")
         media_rows = data.get("recent_media") or []
         if media_rows:
             for row in media_rows:
@@ -2217,8 +2236,19 @@ class UdoDB:
                     f"Text: {row['text_tokens']:,}, Think: {row['thoughts_tokens']:,}, "
                     f"Out: {row['output_tokens']:,} | TOTAL: {row['total_tokens']:,}"
                 )
+                summary_txt = str(row.get("content_summary") or "").strip()
+                if summary_txt:
+                    cat_l = str(row.get("category") or "").lower()
+                    if "audio" in cat_l or row.get("audio_tokens", 0) > 0:
+                        lbl = "Transcript"
+                    elif cat_l == "video_analysis":
+                        lbl = "Video Analysis"
+                    else:
+                        lbl = "Visual Analysis"
+                    clipped = summary_txt if len(summary_txt) <= 650 else (summary_txt[:647] + "...")
+                    lines.append(f"  {lbl}: {clipped}")
         else:
-            lines.append("- No image or voice note analyses recorded yet.")
+            lines.append("- No image, voice note, or video analyses recorded yet.")
 
         lines.append("")
         lines.append("## 5. Recent AI Calls (All Types)")
