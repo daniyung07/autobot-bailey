@@ -213,6 +213,21 @@ class UdoDB:
                             updated_at REAL
                         )''')
 
+            # 15. Cross-Chat Relays (Tracks requests sent to another contact/group so answers report back)
+            c.execute('''CREATE TABLE IF NOT EXISTS cross_chat_relays (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            requester_chat TEXT NOT NULL,
+                            requester_jid TEXT DEFAULT '',
+                            requester_sender TEXT DEFAULT '',
+                            target_chat TEXT NOT NULL,
+                            target_jid TEXT DEFAULT '',
+                            sent_message TEXT NOT NULL,
+                            topic_summary TEXT DEFAULT '',
+                            status TEXT DEFAULT 'open',
+                            created_at REAL,
+                            completed_at REAL DEFAULT 0
+                        )''')
+
             conn.commit()
         finally:
             conn.close()
@@ -1678,5 +1693,187 @@ class UdoDB:
 
         self._execute_with_retry(op)
         return clean
+
+    # --- CROSS-CHAT RELAY TRACKING (CONNECTED CHATS) ---
+    def add_cross_chat_relay(
+        self,
+        requester_chat: str,
+        target_chat: str,
+        sent_message: str,
+        requester_jid: str = "",
+        requester_sender: str = "",
+        target_jid: str = "",
+        topic_summary: str = "",
+    ):
+        now = time.time()
+        req_c = str(requester_chat or "").strip()
+        tgt_c = str(target_chat or "").strip()
+        msg_c = str(sent_message or "").strip()
+        if not req_c or not tgt_c or not msg_c:
+            return None
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    INSERT INTO cross_chat_relays
+                        (requester_chat, requester_jid, requester_sender, target_chat, target_jid,
+                         sent_message, topic_summary, status, created_at, completed_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, 0)
+                    """,
+                    (
+                        req_c,
+                        str(requester_jid or "").strip(),
+                        str(requester_sender or "").strip(),
+                        tgt_c,
+                        str(target_jid or "").strip(),
+                        msg_c[:500],
+                        str(topic_summary or msg_c)[:240],
+                        now,
+                    ),
+                )
+                conn.commit()
+                return c.lastrowid
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return None
+
+    def get_open_relays_for_target(self, target_chat: str, target_jid: str = "", max_age_sec: float = 86400.0):
+        cutoff = time.time() - float(max_age_sec)
+        t_chat_low = str(target_chat or "").strip().lower()
+        t_jid_low = str(target_jid or "").strip().lower()
+        t_clean = re.sub(r"[^a-z0-9]", "", t_chat_low)
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    SELECT id, requester_chat, requester_jid, requester_sender,
+                           target_chat, target_jid, sent_message, topic_summary, created_at
+                    FROM cross_chat_relays
+                    WHERE status = 'open' AND created_at >= ?
+                    ORDER BY created_at DESC LIMIT 20
+                    """,
+                    (cutoff,),
+                )
+                rows = c.fetchall()
+                matches = []
+                for r in rows:
+                    row_tgt = str(r[4] or "").strip().lower()
+                    row_jid = str(r[5] or "").strip().lower()
+                    row_clean = re.sub(r"[^a-z0-9]", "", row_tgt)
+                    matched = False
+                    if t_jid_low and row_jid and t_jid_low == row_jid:
+                        matched = True
+                    elif t_chat_low and row_tgt and (
+                        t_chat_low == row_tgt
+                        or (len(t_clean) >= 3 and len(row_clean) >= 3 and (t_clean in row_clean or row_clean in t_clean))
+                    ):
+                        matched = True
+                    if matched:
+                        matches.append({
+                            "id": r[0],
+                            "requester_chat": r[1],
+                            "requester_jid": r[2],
+                            "requester_sender": r[3],
+                            "target_chat": r[4],
+                            "target_jid": r[5],
+                            "sent_message": r[6],
+                            "topic_summary": r[7],
+                            "created_at": r[8],
+                        })
+                return matches[:5]
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return []
+
+    def get_open_relays_for_requester(self, requester_chat: str, requester_jid: str = "", max_age_sec: float = 86400.0):
+        cutoff = time.time() - float(max_age_sec)
+        r_chat_low = str(requester_chat or "").strip().lower()
+        r_jid_low = str(requester_jid or "").strip().lower()
+        r_clean = re.sub(r"[^a-z0-9]", "", r_chat_low)
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    SELECT id, requester_chat, requester_jid, requester_sender,
+                           target_chat, target_jid, sent_message, topic_summary, created_at
+                    FROM cross_chat_relays
+                    WHERE status = 'open' AND created_at >= ?
+                    ORDER BY created_at DESC LIMIT 20
+                    """,
+                    (cutoff,),
+                )
+                rows = c.fetchall()
+                matches = []
+                for r in rows:
+                    row_req = str(r[1] or "").strip().lower()
+                    row_jid = str(r[2] or "").strip().lower()
+                    row_clean = re.sub(r"[^a-z0-9]", "", row_req)
+                    matched = False
+                    if r_jid_low and row_jid and r_jid_low == row_jid:
+                        matched = True
+                    elif r_chat_low and row_req and (
+                        r_chat_low == row_req
+                        or (len(r_clean) >= 3 and len(row_clean) >= 3 and (r_clean in row_clean or row_clean in r_clean))
+                    ):
+                        matched = True
+                    if matched:
+                        matches.append({
+                            "id": r[0],
+                            "requester_chat": r[1],
+                            "requester_jid": r[2],
+                            "requester_sender": r[3],
+                            "target_chat": r[4],
+                            "target_jid": r[5],
+                            "sent_message": r[6],
+                            "topic_summary": r[7],
+                            "created_at": r[8],
+                        })
+                return matches[:5]
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return []
+
+    def complete_cross_chat_relay(self, relay_id: int) -> bool:
+        now = time.time()
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    "UPDATE cross_chat_relays SET status = 'completed', completed_at = ? WHERE id = ?",
+                    (now, int(relay_id)),
+                )
+                conn.commit()
+                return c.rowcount > 0
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return False
+
 
 

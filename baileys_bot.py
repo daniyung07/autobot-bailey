@@ -657,6 +657,78 @@ class BaileysBot:
 
         return ""
 
+    def resolve_target_info(self, target_name: str):
+        """Resolves a target contact/group name or phone into (jid, canonical_name)."""
+        if not target_name:
+            return "", ""
+        raw = str(target_name).strip()
+        jid = self._resolve_target_to_jid(raw)
+        if not jid:
+            return "", ""
+        canonical = raw
+        try:
+            q = urllib.parse.quote(raw, safe="")
+            res = self._get(f"/resolve-jid?query={q}", timeout=4.0)
+            if isinstance(res, dict) and res.get("ok") and res.get("name"):
+                canonical = str(res["name"]).strip()
+        except Exception:
+            pass
+        if canonical == raw:
+            try:
+                from data_managers import ContactManager
+                hit = ContactManager().find_contact(raw)
+                if hit:
+                    fn = str(hit["row"].get("Full Name", "")).strip()
+                    wa = str(hit["row"].get("WhatsApp Name", "")).strip()
+                    if fn and fn.lower() not in ("nan", "unknown", "no number"):
+                        canonical = fn
+                    elif wa and wa.lower() not in ("nan", "unknown", "no number"):
+                        canonical = wa
+            except Exception:
+                pass
+        return jid, canonical
+
+    def send_text_to_target(self, target_name: str, text: str, current_chat_jid: str = ""):
+        """
+        Sends a cross-chat message directly to another contact or group WITHOUT altering
+        self.current_jid / self.current_contact.
+        Returns (ok: bool, target_jid: str, canonical_name: str, err: str).
+        """
+        clean_text = str(text or "").strip()
+        if not target_name or not clean_text:
+            return False, "", str(target_name or ""), "empty_target_or_text"
+
+        target_jid, canonical_name = self.resolve_target_info(target_name)
+        if not target_jid:
+            print(f"   ⚠️ [Cross-Chat] Could not resolve target '{target_name}' in WhatsApp directory.")
+            return False, "", str(target_name), "target_not_found"
+
+        if current_chat_jid and target_jid.split("@")[0] == str(current_chat_jid).split("@")[0]:
+            print(f"   ⚠️ [Cross-Chat] Blocked self-bounce send to active chat '{canonical_name}'.")
+            return False, target_jid, canonical_name, "same_chat_blocked"
+
+        slot = self.pacer.wait_for_send_slot(target_jid, is_admin=False)
+        if not slot["allowed"]:
+            print(f"   🛡️ [Cross-Chat] Rate guard held outbound send to '{canonical_name}'.")
+            return False, target_jid, canonical_name, "rate_limited"
+
+        typing_segments = self.pacer.build_typing_segments_ms(clean_text, 1.4)
+        payload = {
+            "jid": target_jid,
+            "text": clean_text,
+            "typing_ms": sum(typing_segments),
+            "typing_segments_ms": typing_segments,
+        }
+        res = self._post("/send-text", payload, timeout=max(30.0, (sum(typing_segments) / 1000.0) + 20.0))
+        if isinstance(res, dict) and res.get("ok"):
+            self.pacer.record_sent(target_jid)
+            print(f"   🔗 [Cross-Chat] Sent to '{canonical_name}' ({target_jid}): {clean_text[:120]}")
+            self._emit_activity("out", f"Cross-Chat -> {canonical_name}", clean_text)
+            return True, target_jid, canonical_name, ""
+        err = (res or {}).get("error", "send_failed") if isinstance(res, dict) else "send_failed"
+        print(f"   ❌ [Cross-Chat] Send to '{canonical_name}' failed: {err}")
+        return False, target_jid, canonical_name, str(err)
+
     def search_and_open_chat(self, target_name: str) -> bool:
         jid = self._resolve_target_to_jid(target_name)
         if not jid:

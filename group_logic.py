@@ -861,7 +861,13 @@ def _confirm_group_quote_target(brain, locked_quote: dict, reply_text: str, rece
     if len(candidates) <= 1:
         return True, locked_id, locked_raw_text, "single_candidate_locked"
 
-    reply_low = str(reply_text or "").lower()
+    reply_visible = re.sub(
+        r"\[(?:CROSS_CHAT_SEND|GENERATE_IMAGE|CREATE_PDF|VISUAL_ANALYSIS|VIDEO_ANALYSIS|TRANSCRIPT|MEMORY|CONTACT)\s*:[^\]]*\]",
+        " ",
+        str(reply_text or ""),
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    reply_low = reply_visible.lower()
     locked_sender_low = locked_sender.lower()
     locked_text_low = locked_text.lower()
 

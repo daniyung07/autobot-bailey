@@ -548,6 +548,190 @@ class HistoryManager:
         except Exception:
             return ""
 
+    def get_connected_chat_context(
+        self,
+        current_chat: str,
+        query_text: str = "",
+        recent_chats_limit: int = 5,
+        lines_per_recent_chat: int = 5,
+        max_search_hits: int = 10,
+        max_chars: int = 3400,
+    ) -> str:
+        """
+        Connects ALL chats (DMs + Groups) into shared live memory:
+        1. Open cross-chat relays (so when a target replies, Udo reports back to the requester).
+        2. Targeted cross-chat search (if the current message mentions a person, group, or topic
+           discussed in another chat, pulls those exact lines + saved facts).
+        3. Recent cross-chat pulse (last few substantive messages across the most recently active
+           other chats, including Daniel's own manual replies, photos, and voice notes).
+        """
+        sections = []
+        cur_clean = re.sub(r"[^a-z0-9]", "", str(current_chat or "").lower())
+        cur_san = self._sanitize_filename(current_chat or "").lower()
+
+        # --- 1. OPEN CROSS-CHAT RELAYS ---
+        try:
+            incoming_relays = self.db.get_open_relays_for_target(current_chat or "")
+            if incoming_relays:
+                r_lines = ["*** 🔗 ACTIVE CROSS-CHAT RELAY (SOMEONE ASKED YOU TO CHECK WITH THIS CHAT) ***"]
+                for rel in incoming_relays[:3]:
+                    r_lines.append(
+                        f"- Relay #{rel['id']}: '{rel['requester_chat']}' (sender: {rel['requester_sender'] or rel['requester_chat']}) "
+                        f"asked you to message this chat -> you sent: \"{rel['sent_message'][:140]}\". "
+                        f"If this chat's latest message answers that request, reply naturally here AND include "
+                        f"`[CROSS_CHAT_SEND: {rel['requester_chat']} | <concise natural update with their answer>]` to report back!"
+                    )
+                sections.append("\n".join(r_lines))
+
+            outgoing_relays = self.db.get_open_relays_for_requester(current_chat or "")
+            if outgoing_relays:
+                o_lines = ["*** 🔗 OPEN CROSS-CHAT REQUESTS YOU ARE TRACKING FOR THIS CHAT ***"]
+                for rel in outgoing_relays[:3]:
+                    o_lines.append(
+                        f"- You messaged '{rel['target_chat']}': \"{rel['sent_message'][:140]}\" (waiting for reply / check their recent lines below)."
+                    )
+                sections.append("\n".join(o_lines))
+        except Exception:
+            pass
+
+        if not os.path.exists(Config.LOGS_DIR):
+            return "\n\n".join(sections)
+
+        try:
+            files = [f for f in os.listdir(Config.LOGS_DIR) if f.endswith(".txt")]
+            files.sort(key=lambda x: os.path.getmtime(os.path.join(Config.LOGS_DIR, x)), reverse=True)
+        except Exception:
+            return "\n\n".join(sections)
+
+        # Extract meaningful search tokens from query_text
+        stopwords = {
+            "the", "and", "for", "that", "this", "with", "from", "have", "just", "like", "what",
+            "when", "where", "who", "why", "how", "you", "your", "they", "them", "their", "she",
+            "him", "her", "his", "our", "are", "was", "were", "will", "would", "could", "should",
+            "can", "did", "does", "done", "been", "being", "about", "into", "over", "after", "then",
+            "than", "also", "very", "much", "some", "more", "most", "make", "made", "know", "think",
+            "tell", "ask", "asked", "said", "says", "send", "sent", "please", "abeg", "wetin", "dey",
+            "una", "wey", "don", "shey", "abi", "sef", "sha", "omo", "bro", "guy", "man", "boss",
+            "okay", "yeah", "yes", "nah", "not", "but", "all", "any", "get", "got", "one", "two",
+            "check", "help", "message", "text", "reply", "chat", "talk", "talking", "photo", "voice",
+            "note", "image", "attached", "quoting", "replying",
+        }
+        raw_tokens = re.findall(r"[a-zA-Z0-9]{3,}", str(query_text or "").lower())
+        query_tokens = []
+        seen_tok = set()
+        for tok in raw_tokens:
+            if tok in stopwords or tok in seen_tok:
+                continue
+            seen_tok.add(tok)
+            query_tokens.append(tok)
+        query_tokens = query_tokens[:12]
+
+        other_files = []
+        for f in files:
+            base = f[:-4]
+            b_clean = re.sub(r"[^a-z0-9]", "", base.lower())
+            if base.lower() == cur_san or (cur_clean and b_clean == cur_clean):
+                continue
+            other_files.append((base, os.path.join(Config.LOGS_DIR, f)))
+
+        # --- 2. TARGETED CROSS-CHAT ENTITY & KEYWORD SEARCH ---
+        matched_chat_blocks = []
+        matched_chat_names = set()
+        keyword_hits = []  # (score, recency_rank, chat_name, line_text)
+        user_manager = UserManager()
+
+        if query_tokens:
+            for rank_idx, (c_name, c_path) in enumerate(other_files[:35]):
+                c_low = c_name.lower()
+                c_clean = re.sub(r"[^a-z0-9]", "", c_low)
+                c_words = set(re.findall(r"[a-z0-9]{3,}", c_low))
+                name_hit = any(
+                    (tok in c_words) or (len(tok) >= 4 and (tok in c_clean or (len(c_clean) >= 4 and c_clean in tok)))
+                    for tok in query_tokens
+                )
+                try:
+                    with open(c_path, "r", encoding="utf-8", errors="ignore") as fh:
+                        lines = [ln.strip() for ln in fh.readlines()[-150:] if ln.strip()]
+                except Exception:
+                    continue
+
+                if name_hit and len(matched_chat_blocks) < 3:
+                    matched_chat_names.add(c_name)
+                    tail = [ln for ln in lines if not ln.endswith(": [Sticker]")][-8:]
+                    facts = user_manager.get_facts(c_name)
+                    block_lines = [f"--- Referenced Chat: {c_name} ---"]
+                    if facts:
+                        clean_f = facts.replace("*** BACKGROUND CONTEXT FOR ", "Facts: ").replace(" ***", "")
+                        block_lines.append(clean_f.strip()[:260])
+                    for ln in tail:
+                        block_lines.append(ln[:260])
+                    matched_chat_blocks.append("\n".join(block_lines))
+                    continue
+
+                # Content search in the 25 most recently active chats
+                if rank_idx < 25:
+                    for pos_idx, ln in enumerate(lines[-100:]):
+                        if ln.endswith(": [Sticker]"):
+                            continue
+                        ln_low = ln.lower()
+                        score = sum(1 for tok in query_tokens if tok in ln_low)
+                        if score >= 2 or (score == 1 and any(len(tok) >= 5 and tok in ln_low for tok in query_tokens)):
+                            # Prefer multi-token hits and fresher lines
+                            keyword_hits.append((score, -rank_idx, pos_idx, c_name, ln[:240]))
+
+        if matched_chat_blocks:
+            sections.append(
+                "*** 🔗 CROSS-CHAT CONTEXT (REFERENCED CONTACTS/GROUPS) ***\n"
+                + "\n".join(matched_chat_blocks)
+            )
+
+        if keyword_hits:
+            keyword_hits.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+            picked = []
+            seen_sig = set()
+            for _, _, _, c_name, ln in keyword_hits:
+                sig = (c_name, ln[:80])
+                if sig in seen_sig:
+                    continue
+                seen_sig.add(sig)
+                picked.append(f"[{c_name}] {ln}")
+                if len(picked) >= max_search_hits:
+                    break
+            if picked:
+                sections.append(
+                    "*** 🔎 CROSS-CHAT MEMORY HITS (RELEVANT INFO FROM OTHER CHATS) ***\n"
+                    + "\n".join(picked)
+                )
+
+        # --- 3. RECENT MULTI-CHAT PULSE (CONNECTED RECENT ACTIVITY) ---
+        pulse_blocks = []
+        for c_name, c_path in other_files:
+            if c_name in matched_chat_names:
+                continue
+            if len(pulse_blocks) >= recent_chats_limit:
+                break
+            try:
+                with open(c_path, "r", encoding="utf-8", errors="ignore") as fh:
+                    lines = [ln.strip() for ln in fh.readlines()[-20:] if ln.strip()]
+                substantive = [ln for ln in lines if not ln.endswith(": [Sticker]")][-lines_per_recent_chat:]
+                if substantive:
+                    pulse_blocks.append(
+                        f"--- {c_name} ---\n" + "\n".join(ln[:220] for ln in substantive)
+                    )
+            except Exception:
+                continue
+
+        if pulse_blocks:
+            sections.append(
+                "*** 🌐 RECENT ACTIVITY IN OTHER CONNECTED CHATS ***\n"
+                + "\n".join(pulse_blocks)
+            )
+
+        out = "\n\n".join(s for s in sections if s.strip())
+        if len(out) > max_chars:
+            out = out[:max_chars].rstrip() + "\n... [cross-chat context trimmed]"
+        return out
+
     def save_chat(self, chat_name, sender, message, quote=None, timestamp=None):
         if not message.strip(): return
         self.ensure_logs_dir()

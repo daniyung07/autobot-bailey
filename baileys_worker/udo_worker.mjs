@@ -1214,7 +1214,16 @@ function startControlServer() {
       if (req.method === "GET" && pathname === "/resolve-jid") {
         const q = urlObj.searchParams.get("query") || "";
         const jid = findMatchingJid(q);
-        return sendJson(res, 200, { ok: Boolean(jid), jid: jid || "" });
+        let name = "";
+        if (jid) {
+          const norm = jidNormalizedUser(jid) || jid;
+          if (jid.endsWith("@g.us")) {
+            name = groupMetaCache.get(jid)?.subject || groupMetaCache.get(norm)?.subject || "";
+          } else {
+            name = contactNameByJid.get(norm) || contactNameByJid.get(jid) || "";
+          }
+        }
+        return sendJson(res, 200, { ok: Boolean(jid), jid: jid || "", name: name || "" });
       }
 
       if (req.method === "GET" && pathname === "/typing") {
@@ -2157,6 +2166,7 @@ async function startSocket() {
           // Owner replied manually on their phone in a DM or Group -> immediately pause bot for this chat!
           recordManualOwnerReply([chatJid, resolvedChatJid], Date.now());
           await sock.sendPresenceUpdate("paused", chatJid).catch(() => {});
+          cacheRawMessage(msg);
 
           let outContactName = "";
           if (isGroup) {
@@ -2170,17 +2180,169 @@ async function startSocket() {
               chatJid;
           }
 
-          const displayOut = outText || (outLoc ? "[Location]" : "[Media]");
-          log("Detected manual owner reply in %s — suppressing bot double-reply.", outContactName);
+          // Extract full quote context & resolve @LID mentions in owner's manual reply
+          let ownerText = outText || "";
+          let ownerQuoteText = "";
+          const outCtx = extractContextInfo(content);
+          if (outCtx) {
+            if (Array.isArray(outCtx.mentionedJid) && ownerText) {
+              ownerText = resolveMentionsInTextSync(sock, ownerText, outCtx, ownJid, ownLid);
+            }
+            if (outCtx.quotedMessage) {
+              const qInner = unwrapNormalMessage(outCtx.quotedMessage);
+              const qTxt =
+                extractTextFromContent(qInner) ||
+                (isViewOnceWrapper(outCtx.quotedMessage)
+                  ? "[View Once]"
+                  : qInner.imageMessage
+                    ? "[Image]"
+                    : qInner.audioMessage
+                      ? "[Voice Note]"
+                      : qInner.videoMessage
+                        ? "[Video]"
+                        : qInner.documentMessage
+                          ? "[Document]"
+                          : "");
+              const qPartRaw = outCtx.participant || "";
+              const qPartResolved = qPartRaw ? await resolveLidToPhoneJid(sock, qPartRaw) : "";
+              if (
+                (ownJid && qPartResolved && areJidsSameUser(qPartResolved, ownJid)) ||
+                (ownLid && qPartRaw && areJidsSameUser(qPartRaw, ownLid))
+              ) {
+                ownerQuoteText = qTxt ? `You|${qTxt}` : "You";
+              } else if (qTxt) {
+                const qAuthor =
+                  contactNameByJid.get(jidNormalizedUser(qPartResolved) || qPartResolved) ||
+                  jidToPhone(qPartResolved) ||
+                  outContactName;
+                ownerQuoteText = `${qAuthor}|${qTxt}`;
+              }
+            }
+          }
+
+          // Identify owner media type thoroughly (photos, voice notes, documents, locations, videos, stickers)
+          let ownerMediaType = "";
+          let ownerMediaSeconds = 0;
+          let ownerMediaFilename = "";
+          let downloadKind = "";
+          if (isViewOnceWrapper(msg.message)) {
+            ownerMediaType = "viewonce";
+          } else if (content.imageMessage) {
+            ownerMediaType = "image";
+            downloadKind = "image";
+          } else if (content.audioMessage) {
+            ownerMediaType = "audio";
+            ownerMediaSeconds = Number(content.audioMessage.seconds || 0);
+            if (ownerMediaSeconds <= 180) {
+              downloadKind = "audio";
+            }
+          } else if (content.documentMessage) {
+            ownerMediaType = "document";
+            ownerMediaFilename = sanitizeFilename(
+              content.documentMessage.fileName ||
+                `owner_doc_${Date.now()}${guessExtFromMime(content.documentMessage.mimetype, ".pdf")}`
+            );
+            downloadKind = "document";
+          } else if (content.videoMessage) {
+            ownerMediaType = "video";
+          } else if (content.stickerMessage) {
+            ownerMediaType = "sticker";
+          } else if (outLoc) {
+            ownerMediaType = "location";
+          }
+
+          let displayOut = ownerText;
+          if (ownerMediaType === "image") {
+            displayOut = ownerText ? `[Photo Sent by You] ${ownerText}` : "[Photo Sent by You]";
+          } else if (ownerMediaType === "audio") {
+            displayOut = ownerMediaSeconds > 0 ? `[Voice Note Sent by You (${ownerMediaSeconds}s)]` : "[Voice Note Sent by You]";
+          } else if (ownerMediaType === "document") {
+            displayOut = ownerText
+              ? `[Document Sent by You: ${ownerMediaFilename}] ${ownerText}`
+              : `[Document Sent by You: ${ownerMediaFilename}]`;
+          } else if (ownerMediaType === "video") {
+            displayOut = ownerText ? `[Video Sent by You] ${ownerText}` : "[Video Sent by You]";
+          } else if (ownerMediaType === "sticker") {
+            displayOut = "[Sticker]";
+          } else if (ownerMediaType === "location") {
+            const locLabel = [outLoc?.name, outLoc?.address].filter(Boolean).join(" - ");
+            displayOut = locLabel ? `[Location Shared: ${locLabel}]` : "[Location Shared]";
+          } else if (ownerMediaType === "viewonce") {
+            displayOut = "[View Once Sent by You]";
+          }
+          displayOut = displayOut || "[Media]";
+
+          log("Detected manual owner reply in %s (%s) — suppressing bot double-reply & recording.", outContactName, ownerMediaType || "text");
           await postToPython("/owner-reply", {
             chat_jid: chatJid,
             resolved_chat_jid: resolvedChatJid,
             contact: outContactName,
             text: displayOut,
+            caption: ownerText,
+            quote: ownerQuoteText,
+            media_type: ownerMediaType,
+            media_seconds: ownerMediaSeconds,
+            media_filename: ownerMediaFilename,
+            media_pending: Boolean(downloadKind),
             is_group: isGroup,
             msg_id: msg.key.id || "",
             timestamp_epoch: msgTs,
           });
+
+          // Asynchronously download owner's outgoing photo / voice note / document so Python analyzes & records it!
+          if (downloadKind) {
+            (async () => {
+              try {
+                const dl = await downloadMessageMediaToDisk(sock, msg, downloadKind);
+                if (dl.ok && dl.file_path) {
+                  log(
+                    "Downloaded owner outgoing %s (%s KB) in %s: %s",
+                    downloadKind,
+                    ((dl.bytes || 0) / 1024).toFixed(1),
+                    outContactName,
+                    path.basename(dl.file_path)
+                  );
+                  await postToPython("/owner-reply", {
+                    chat_jid: chatJid,
+                    resolved_chat_jid: resolvedChatJid,
+                    contact: outContactName,
+                    text: displayOut,
+                    caption: ownerText,
+                    quote: ownerQuoteText,
+                    media_type: ownerMediaType,
+                    media_seconds: ownerMediaSeconds,
+                    media_filename: ownerMediaFilename,
+                    media_followup: true,
+                    image_path: downloadKind === "image" ? dl.file_path : "",
+                    audio_path: downloadKind === "audio" ? dl.file_path : "",
+                    document_path: downloadKind === "document" ? dl.file_path : "",
+                    is_group: isGroup,
+                    msg_id: msg.key.id || "",
+                    timestamp_epoch: msgTs,
+                  });
+                } else {
+                  await postToPython("/owner-reply", {
+                    chat_jid: chatJid,
+                    resolved_chat_jid: resolvedChatJid,
+                    contact: outContactName,
+                    media_followup: true,
+                    is_group: isGroup,
+                    timestamp_epoch: msgTs,
+                  });
+                }
+              } catch (err) {
+                logWarn("Owner outgoing %s download skipped: %s", downloadKind, err?.message || err);
+                await postToPython("/owner-reply", {
+                  chat_jid: chatJid,
+                  resolved_chat_jid: resolvedChatJid,
+                  contact: outContactName,
+                  media_followup: true,
+                  is_group: isGroup,
+                  timestamp_epoch: msgTs,
+                }).catch(() => {});
+              }
+            })();
+          }
           continue;
         }
 

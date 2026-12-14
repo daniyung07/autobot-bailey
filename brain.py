@@ -135,6 +135,8 @@ class AIBrain:
         self._image_gen_blocked_until = {}       # api_key -> epoch seconds
 
         self._emoji_reply_gap = {}       # chat_name -> consecutive emoji-free replies
+        self._owner_media_lock = threading.RLock()
+        self._owner_media_events = {}    # chat_key_low -> threading.Event (while analyzing owner's outgoing VN/photo/doc)
         self.image_analysis_cache = {}
         self.last_image_cache = {}
         self.last_link_cache = {}
@@ -206,6 +208,185 @@ class AIBrain:
         if (time.time() - float(entry.get("saved_at", 0))) > max_age_sec:
             return None
         return entry
+
+    def mark_owner_media_pending(self, chat_name: str):
+        """Marks that Daniel just sent a photo/VN/doc in `chat_name` and background download/analysis is running."""
+        key = str(chat_name or "").strip().lower()
+        if not key:
+            return
+        with self._owner_media_lock:
+            ev = threading.Event()
+            self._owner_media_events[key] = ev
+
+    def finish_owner_media_pending(self, chat_name: str):
+        """Signals that background owner media analysis finished for `chat_name`."""
+        key = str(chat_name or "").strip().lower()
+        if not key:
+            return
+        with self._owner_media_lock:
+            ev = self._owner_media_events.pop(key, None)
+            if ev is not None:
+                ev.set()
+
+    def wait_for_owner_media(self, chat_name: str, timeout: float = 6.0):
+        """Waits briefly if Daniel's just-sent photo/VN/doc in `chat_name` is still finishing transcription/vision analysis."""
+        key = str(chat_name or "").strip().lower()
+        if not key:
+            return
+        with self._owner_media_lock:
+            ev = self._owner_media_events.get(key)
+        if ev is not None and not ev.is_set():
+            print(f"   ⏳ [Owner Media Sync] Waiting up to {timeout:.0f}s for Daniel's recent photo/VN analysis in '{chat_name}'...")
+            ev.wait(timeout=max(0.5, float(timeout)))
+
+    def describe_owner_image(self, pil_img, caption: str = "", chat_name: str = "") -> str:
+        """
+        Exhaustively analyzes a photo/screenshot that Daniel manually sent so Udo can answer
+        accurately when the recipient talks about it later (capturing every visible text, price,
+        name, person, object, and scene detail without summarizing).
+        """
+        if pil_img is None:
+            return ""
+        ocr_text = ""
+        try:
+            import media_extractor
+            ocr_text = (media_extractor.extract_image_ocr(pil_img) or "").strip()
+        except Exception:
+            ocr_text = ""
+
+        cap_line = f"Owner's caption: \"{caption}\"\n" if caption else ""
+        ocr_line = f"Local OCR detected text:\n{ocr_text[:1200]}\n" if ocr_text else ""
+        prompt = (
+            "Daniel (the WhatsApp owner) just manually sent this image to someone in a chat.\n"
+            f"Chat: {chat_name or 'Unknown'}\n"
+            f"{cap_line}{ocr_line}"
+            "Write a COMPLETE, EXHAUSTIVE, factual visual breakdown of EVERYTHING in this image so Daniel's "
+            "assistant knows every detail if the recipient replies about it.\n"
+            "- If it is a screenshot, receipt, document, chat, menu, eFootball squad, or UI: transcribe EVERY readable "
+            "heading, name, player/card, number, price, date, button, username, message, and line accurately.\n"
+            "- If it is a real-world photo or scene: describe the setting, every person (appearance, pose, clothing, expression), "
+            "every key object, colors, lighting, signs/labels, and overall context.\n"
+            "- Output plain concise factual prose (no intro filler like 'Sure!' and no markdown fences). Do NOT omit key details."
+        )
+        desc = ""
+        try:
+            res = self._safe_generate(
+                prompt,
+                image_data=pil_img,
+                use_search=False,
+                long_output=True,
+                deep_work=False,
+            )
+            if res and str(res).strip():
+                desc = re.sub(r"\s+", " ", str(res)).strip()
+        except Exception as e:
+            print(f"   ⚠️ [Owner Photo Analysis] Vision error in '{chat_name}': {e}")
+
+        if not desc and ocr_text:
+            clean_ocr = re.sub(r"\s+", " ", ocr_text).strip()
+            desc = f"Text visible in image: {clean_ocr}"
+        return desc[:2000]
+
+    def analyze_owner_outgoing_media(
+        self,
+        chat_name: str,
+        image_path: str = "",
+        audio_path: str = "",
+        document_path: str = "",
+        caption: str = "",
+        media_filename: str = "",
+        quote_text: str = "",
+        ts_str: str = "",
+    ) -> str:
+        """
+        Downloads/analyzes Daniel's own manually sent photos, voice notes, and documents,
+        caches them in RAM (`last_image_cache`, `image_analysis_cache`, `last_audio_cache`),
+        and saves thorough transcripts/descriptions into chat history so Udo understands
+        follow-up replies about anything Daniel sent!
+        Returns a short activity summary string (or '' if nothing could be analyzed).
+        """
+        summary_parts = []
+        try:
+            if not chat_name:
+                return ""
+
+            # 1. Owner's Outgoing Voice Note -> Gemini Transcribe 1 (separate ASR pool, ~1s)
+            if audio_path and os.path.exists(audio_path) and os.path.getsize(audio_path) > 0:
+                recent_hist = self.history.get_formatted_history(chat_name, limit=12)
+                audit = self.transcribe_and_audit_audio(
+                    audio_path,
+                    recent_history=recent_hist,
+                    chat_name=chat_name,
+                    sender="Me",
+                )
+                t_clean = str((audit or {}).get("transcript") or "").strip()
+                if t_clean and t_clean.lower() != "[unintelligible]":
+                    self.set_last_audio(chat_name, audio_path=audio_path, transcript=t_clean, audit=audit)
+                    self.history.save_chat(
+                        chat_name,
+                        "Me",
+                        f"[Voice Note Sent by You (Transcript)]: {t_clean}",
+                        quote=quote_text or None,
+                        timestamp=ts_str or None,
+                    )
+                    print(f"   🎙️ [Owner VN Recorded] '{chat_name}': \"{t_clean[:120]}\"")
+                    summary_parts.append(f"Recorded your VN: \"{t_clean[:70]}\"")
+                else:
+                    self.set_last_audio(chat_name, audio_path=audio_path)
+                    print(f"   ⚠️ [Owner VN] Audio in '{chat_name}' had no clear speech/transcript.")
+
+            # 2. Owner's Outgoing Photo -> Pillow Cache + Exhaustive Vision Breakdown
+            if image_path and os.path.exists(image_path) and os.path.getsize(image_path) > 0:
+                pil_img = None
+                try:
+                    from PIL import Image
+                    with Image.open(image_path) as raw_im:
+                        pil_img = raw_im.copy()
+                except Exception as img_err:
+                    print(f"   ⚠️ [Owner Photo] Could not open '{image_path}': {img_err}")
+
+                if pil_img is not None:
+                    self.set_last_image(chat_name, pil_img)
+                    desc = self.describe_owner_image(pil_img, caption=caption, chat_name=chat_name)
+                    if desc:
+                        self.set_image_analysis(chat_name, desc)
+                        cap_tag = f"(Caption: {caption}) " if caption else ""
+                        self.history.save_chat(
+                            chat_name,
+                            "Me",
+                            f"[Photo Sent by You {cap_tag}(Visual Analysis)]: {desc}",
+                            quote=quote_text or None,
+                            timestamp=ts_str or None,
+                        )
+                        print(f"   🖼️ [Owner Photo Recorded] '{chat_name}': {desc[:120]}...")
+                        summary_parts.append(f"Analyzed your photo: {desc[:70]}")
+
+            # 3. Owner's Outgoing Document -> Extract Text & Save to History
+            if document_path and os.path.exists(document_path) and os.path.getsize(document_path) > 0:
+                doc_text = ""
+                try:
+                    import media_extractor
+                    doc_text = (media_extractor.extract_document_text(document_path) or "").strip()
+                except Exception as doc_err:
+                    print(f"   ⚠️ [Owner Doc] Extraction note for '{document_path}': {doc_err}")
+                fname = media_filename or os.path.basename(document_path)
+                if doc_text:
+                    excerpt = re.sub(r"\s+", " ", doc_text).strip()[:1500]
+                    self.history.save_chat(
+                        chat_name,
+                        "Me",
+                        f"[Document Sent by You ({fname})]: {excerpt}",
+                        quote=quote_text or None,
+                        timestamp=ts_str or None,
+                    )
+                    print(f"   📄 [Owner Doc Recorded] '{chat_name}': {fname} ({len(excerpt)} chars)")
+                    summary_parts.append(f"Recorded your document ({fname})")
+        except Exception as e:
+            print(f"   ⚠️ [Owner Media Analysis] Unexpected error in '{chat_name}': {e}")
+        finally:
+            self.finish_owner_media_pending(chat_name)
+
+        return " | ".join(summary_parts)
 
     @staticmethod
     def extract_urls(text: str) -> list:
@@ -691,6 +872,58 @@ class AIBrain:
         return wants_full_detail, wants_image_rescan
 
     @staticmethod
+    def _is_coding_or_assignment(
+        message: str,
+        wants_full_detail: bool = False,
+        has_explicit_homework_solve: bool = False,
+        has_extracted_doc: bool = False,
+    ) -> bool:
+        """
+        Detects coding, software/HTML/script building, debugging, engineering calculations,
+        and academic assignments so Udo automatically switches to Deep Work mode
+        (HIGH thinking + 120s primary Gemini / 150s Antigravity timeout instead of 12s casual chat).
+        """
+        if has_explicit_homework_solve:
+            return True
+        low = AIBrain._strip_internal_tags(message).lower()
+        if not low:
+            return False
+        if re.search(r"(?:^|\s)/agent\b", low):
+            return True
+
+        coding_patterns = (
+            r"\b(?:html|css|javascript|typescript|python|java|c\+\+|csharp|c#|rust|golang|php|sql|matlab|arduino|verilog|"
+            r"react|next\.?js|node\.?js|flask|django|fastapi|sqlite|regex|algorithm|pseudocode|flowchart|dockerfile)\b",
+            r"\b(?:write|build|create|make|generate|code|program|implement|develop|convert|turn)\s+(?:this|it|me|a|an|the)?\s*"
+            r"(?:into\s+)?(?:an?\s+)?(?:html|css|js|javascript|python|java|c\+\+|code|script|program|web\s*app|webapp|website|"
+            r"web\s*page|page|landing\s*page|calculator|dashboard|game|bot|api|function|class|module|file|app|tool)\b",
+            r"\b(?:debug|refactor|fix\s+(?:this|my|the)\s+(?:code|bug|error|script|html|css|js|python|function|program))\b",
+        )
+        if any(re.search(pat, low) for pat in coding_patterns):
+            return True
+
+        assignment_patterns = (
+            r"\b(?:assignment|homework|coursework|lab\s*report|term\s*paper|project\s*report|past\s*question|exam\s*question|"
+            r"solve|derive|prove|calculate|compute|integrate|differentiate|simplify|evaluate|factorize|"
+            r"eigenvalue|laplace|fourier|kirchhoff|thermodynamics|kinematics|statics|dynamics|fluid\s*mechanics|"
+            r"strength\s+of\s+materials|control\s+system|transfer\s+function|balance\s+sheet|trial\s+balance|ledger|"
+            r"step[\s-]by[\s-]step|show\s+(?:your\s+)?working)\b",
+            r"\b(?:do|answer|help\s+(?:me\s+)?(?:with\s+)?)\s*(?:this|my|the|these|all)\s+"
+            r"(?:assignment|homework|lab|project|question|questions|quiz|exam|essay|report|paper)\b",
+        )
+        if any(re.search(pat, low) for pat in assignment_patterns):
+            return True
+
+        # Course code (e.g. MEE 301, ECE 312, MCT 304) with substantive prompt or attached doc
+        if re.search(r"\b[a-z]{3}\s?\d{3}\b", low) and (len(low.split()) >= 5 or has_extracted_doc or wants_full_detail):
+            return True
+
+        if has_extracted_doc and (wants_full_detail or any(w in low for w in ("solve", "answer", "explain", "analyze", "analyse", "assignment", "summary", "pdf"))):
+            return True
+
+        return False
+
+    @staticmethod
     def _should_route_to_antigravity(
         message: str,
         has_image: bool = False,
@@ -723,11 +956,13 @@ class AIBrain:
         if has_extracted_doc and (wants_full_detail or any(w in low for w in ("solve", "answer", "explain", "analyze", "analyse", "summarize", "summary", "review", "pdf", "assignment"))):
             return True, "document_analysis"
 
-        # 5. Assignment / math / physics / accounting / coding solve requests (never bare captionless images!)
+        # 5. Assignment / math / physics / accounting / coding / HTML build requests (never bare captionless images!)
         if len(low) >= 8:
             solve_verbs = bool(re.search(
                 r"\b(?:solve|calculate|compute|derive|prove|evaluate|simplify|integrate|differentiate|"
-                r"debug|refactor|write\s+(?:a\s+)?(?:python|java|c\+\+|js|javascript|code|script|program|essay|report)|"
+                r"debug|refactor|write\s+(?:a\s+|an\s+|me\s+)?(?:html|css|python|java|c\+\+|js|javascript|code|script|program|essay|report)|"
+                r"(?:make|convert|turn)\s+(?:this|it|me)\s+(?:into\s+)?(?:an?\s+)?(?:html|python|js|javascript|code|script|program|app|page|calculator|file)|"
+                r"(?:build|create)\s+(?:a|an|me)\s+(?:html|web|app|site|page|script|calculator|dashboard|program|tool|game)|"
                 r"do\s+(?:this|my|the)\s+(?:assignment|homework|lab|project)|"
                 r"help\s+(?:me\s+)?(?:with\s+)?(?:this|my)\s+(?:assignment|homework|code|math|physics|accounting|economics|engineering)|"
                 r"answer\s+(?:these|this|all|the)\s+(?:question|questions|assignment|quiz|exam))\b",
@@ -735,7 +970,7 @@ class AIBrain:
             ))
             academic_context = bool(re.search(
                 r"\b(?:assignment|homework|equation|formula|integral|derivative|matrix|circuit|thermodynamics|"
-                r"balance\s+sheet|trial\s+balance|ledger|algorithm|python|javascript|c\+\+|matlab|sql|"
+                r"balance\s+sheet|trial\s+balance|ledger|algorithm|python|javascript|html|c\+\+|matlab|sql|"
                 r"step[\s-]by[\s-]step|show\s+(?:your\s+)?working|mechanics|kinematics|probability|statistics)\b",
                 low,
             ))
@@ -777,7 +1012,7 @@ class AIBrain:
         if not txt or full_detail_mode:
             return txt
         if re.search(
-            r"\[(?:CREATE_PDF|GENERATE_IMAGE|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
+            r"\[(?:CREATE_PDF|GENERATE_IMAGE|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
             txt,
             re.IGNORECASE,
         ):
@@ -911,7 +1146,7 @@ class AIBrain:
 
         def _warm():
             for key in keys_snapshot:
-                for t_ms in (12_000, 35_000, 10_000):
+                for t_ms in (12_000, 45_000, 120_000, 10_000):
                     try:
                         self._make_genai_client(key, timeout_ms=t_ms)
                     except Exception:
@@ -919,9 +1154,9 @@ class AIBrain:
 
         threading.Thread(target=_warm, daemon=True).start()
 
-    def _make_v1beta_client(self, api_key: str):
-        """Creates a Gemini v1beta client with 60s timeout for Gemini Transcribe 1."""
-        return self._make_genai_client(api_key, timeout_ms=60_000, api_version="v1beta")
+    def _make_v1beta_client(self, api_key: str, timeout_ms: int = 60_000):
+        """Creates a cached Gemini v1beta client (60s for Transcribe/Decision, 150s for Antigravity Agent)."""
+        return self._make_genai_client(api_key, timeout_ms=int(timeout_ms), api_version="v1beta")
 
     def _build_generate_config(
         self,
@@ -930,17 +1165,18 @@ class AIBrain:
         temperature=None,
         deep_thinking: bool = False,
         include_thinking: bool = True,
+        deep_work: bool = False,
     ):
         """
-        Builds a per-model GenerateContentConfig tuned for fast WhatsApp latency:
-        - gemini-4-hydrogen / gemini-3.8-flash / gemini-3.6-flash: default to HIGH/MEDIUM
-          deep reasoning which easily hits 20s+ 504 DEADLINE_EXCEEDED on casual replies.
-          Setting thinking_level='LOW' (or 'MEDIUM' for dense PDFs/YouTube) cuts reply
-          latency to ~1.5-5s while preserving full flagship quality.
-        - gemma-4-31b-it / gemma-4-26b-a4b-it: default to HIGH thinking (85-95% thought tokens,
-          60s+ on AI Studio!). Setting thinking_level='MINIMAL' disables internal monologue so
-          Gemma 4 replies in ~2-4s instead of 504 DEADLINE_EXCEEDED.
-        - gemini-3.5-flash-lite / gemini-3.1-flash-lite: thinking_level='MINIMAL' (or 'LOW').
+        Builds a per-model GenerateContentConfig tuned across 3 speed/depth tiers:
+        - Casual WhatsApp chat (deep_work=False, deep_thinking=False):
+          thinking_level='LOW' on flagship Gemini (~1.5-5s) and 'MINIMAL' on Gemma 4 / Flash-Lite.
+        - Heavy media / PDF / YouTube (deep_thinking=True):
+          thinking_level='MEDIUM' on flagship Gemini.
+        - Coding & Assignments (deep_work=True):
+          thinking_level='HIGH' on flagship Gemini (120s timeout) so Udo takes its time and solves
+          complex code, math, engineering, and assignments thoroughly; 'MEDIUM' on Flash-Lite;
+          'MINIMAL' on Gemma 4 so Gemma stays reliable within 60s.
         - Omits deprecated/unsupported `temperature` on gemini-3.8-flash / gemini-3.6-flash.
         """
         if types is None or not hasattr(types, "GenerateContentConfig"):
@@ -963,9 +1199,19 @@ class AIBrain:
             if low_m.startswith("gemma-4"):
                 t_level = "MINIMAL"
             elif "flash-lite" in low_m:
-                t_level = "LOW" if deep_thinking else "MINIMAL"
+                if deep_work:
+                    t_level = "MEDIUM"
+                elif deep_thinking:
+                    t_level = "LOW"
+                else:
+                    t_level = "MINIMAL"
             elif low_m.startswith("gemini-4") or "gemini-3.8-flash" in low_m or "gemini-3.6-flash" in low_m or "gemini-3.5-flash" in low_m:
-                t_level = "MEDIUM" if deep_thinking else "LOW"
+                if deep_work:
+                    t_level = "HIGH"
+                elif deep_thinking:
+                    t_level = "MEDIUM"
+                else:
+                    t_level = "LOW"
 
             if t_level:
                 try:
@@ -1078,7 +1324,7 @@ class AIBrain:
                 return
             api_key = Config.ALL_KEYS[target_idx]
             try:
-                self.agent_client = self._make_v1beta_client(api_key)
+                self.agent_client = self._make_v1beta_client(api_key, timeout_ms=150_000)
                 self.agent_key_index = target_idx
                 self._agent_active_key_value = api_key
                 print(
@@ -2045,7 +2291,7 @@ class AIBrain:
         api_key = Config.ALL_KEYS[k_idx]
         try:
             if genai is not None and (self.agent_client is None or self._agent_active_key_value != api_key):
-                self.agent_client = self._make_v1beta_client(api_key)
+                self.agent_client = self._make_v1beta_client(api_key, timeout_ms=150_000)
             self._agent_active_key_value = api_key
             self.agent_key_index = k_idx
             if k_idx != prev_key:
@@ -2229,7 +2475,7 @@ class AIBrain:
         input_payload,
         system_instruction: str = None,
         max_total_tokens: int = 120000,
-        timeout: float = 110.0,
+        timeout: float = 150.0,
     ):
         """Direct REST fallback for POST /v1beta/interactions with antigravity-preview-09-2026."""
         import requests
@@ -2283,7 +2529,7 @@ class AIBrain:
         system_instruction: str = None,
         max_total_tokens: int = 120000,
         task_label: str = "Antigravity Agent",
-        timeout: float = 110.0,
+        timeout: float = 150.0,
     ):
         """
         Runs heavy-duty assignments, calculations/coding, exhaustive image analysis, document
@@ -2436,7 +2682,7 @@ class AIBrain:
 
         return None
 
-    def _generate_gemma_fallback(self, prompt_text, image_data=None, temperature=None, long_output: bool = False):
+    def _generate_gemma_fallback(self, prompt_text, image_data=None, temperature=None, long_output: bool = False, deep_work: bool = False):
         """
         Tier-2 Emergency high-quota open-model safety net (Gemma 4 31B IT -> Gemma 4 26B A4B MoE IT,
         30 RPM / 14,400 RPD FREE per key = 86,400 RPD across 6 keys!).
@@ -2465,8 +2711,15 @@ class AIBrain:
                 clean_images.append(image_data)
 
         gemma_start = time.time()
-        gemma_timeout_ms = 25_000 if (long_output or clean_images) else 12_000
-        max_gemma_budget = 35.0 if (long_output or clean_images) else 25.0
+        if deep_work:
+            gemma_timeout_ms = 60_000
+            max_gemma_budget = 70.0
+        elif long_output or clean_images:
+            gemma_timeout_ms = 25_000
+            max_gemma_budget = 35.0
+        else:
+            gemma_timeout_ms = 12_000
+            max_gemma_budget = 25.0
         overloaded_gemma_models = set()
 
         for k_off in range(n_keys):
@@ -2502,7 +2755,7 @@ class AIBrain:
                     if clean_images:
                         contents.extend(clean_images)
                     g_cfg = self._build_generate_config(
-                        g_model, use_search=False, temperature=temperature, deep_thinking=False
+                        g_model, use_search=False, temperature=temperature, deep_thinking=False, deep_work=deep_work
                     )
                     gen_kwargs = {"model": g_model, "contents": contents}
                     if g_cfg is not None:
@@ -2558,7 +2811,7 @@ class AIBrain:
 
         return None
 
-    def _generate_emergency_lifeboat(self, prompt_text, image_data=None, long_output: bool = False):
+    def _generate_emergency_lifeboat(self, prompt_text, image_data=None, long_output: bool = False, deep_work: bool = False):
         """
         Tier-3 Final Emergency Lifeboat (gemini-3.5-flash-lite -> gemini-3.1-flash-lite,
         15 RPM free per key = 90 RPM across 6 keys each, sub-2s latency with thinking_level='MINIMAL').
@@ -2585,8 +2838,15 @@ class AIBrain:
                 clean_images.append(image_data)
 
         lifeboat_start = time.time()
-        lb_timeout_ms = 18_000 if (long_output or clean_images) else 10_000
-        max_lifeboat_budget = 25.0 if (long_output or clean_images) else 20.0
+        if deep_work:
+            lb_timeout_ms = 30_000
+            max_lifeboat_budget = 40.0
+        elif long_output or clean_images:
+            lb_timeout_ms = 18_000
+            max_lifeboat_budget = 25.0
+        else:
+            lb_timeout_ms = 10_000
+            max_lifeboat_budget = 20.0
         overloaded_models = set()
 
         for k_off in range(n_keys):
@@ -2620,7 +2880,7 @@ class AIBrain:
                     contents = [prompt_text]
                     if clean_images:
                         contents.extend(clean_images)
-                    lb_cfg = self._build_generate_config(lb_model, use_search=False, deep_thinking=False)
+                    lb_cfg = self._build_generate_config(lb_model, use_search=False, deep_thinking=False, deep_work=deep_work)
                     gen_kwargs = {"model": lb_model, "contents": contents}
                     if lb_cfg is not None:
                         gen_kwargs["config"] = lb_cfg
@@ -3009,12 +3269,17 @@ class AIBrain:
         temperature=None,
         use_search=True,
         long_output=False,
+        deep_work=False,
     ):
         """
         Generates content with instant (<=10ms) step-down model and key rotation logic.
         Exhausts all models on the current key first on per-key 429 depletion, then rotates
         to the next key and resets to the primary model. On global 503/504/timeout outages,
         skips globally overloaded models across keys and hands off immediately to Gemma 4 -> Flash-Lite.
+        Supports 3 timeout/thinking tiers:
+        - Casual chat: 12s timeout, LOW thinking, 38s total budget.
+        - Heavy media / PDF / YouTube: 45s timeout, MEDIUM thinking, 90s total budget.
+        - Coding & Assignments (deep_work=True): 120s timeout, HIGH thinking, 180s total budget.
         """
         if not self.client and Config.ALL_KEYS:
             self.reload_keys()
@@ -3040,14 +3305,22 @@ class AIBrain:
         active_youtube_url = str(youtube_url or "").strip() or None
         active_prompt = prompt_text
         deep_thinking = bool(document_path or active_youtube_url)
-        is_heavy_turn = bool(long_output or audio_path or document_path or active_youtube_url or image_data)
-        call_timeout_ms = 35_000 if is_heavy_turn else 12_000
+        is_heavy_turn = bool(deep_work or long_output or audio_path or document_path or active_youtube_url or image_data)
+        if deep_work:
+            call_timeout_ms = 120_000
+            max_main_budget = 180.0
+            print("   🧠 [Deep Work Mode] Coding/assignment detected — HIGH thinking + 120s timeout enabled.")
+        elif is_heavy_turn:
+            call_timeout_ms = 45_000
+            max_main_budget = 90.0
+        else:
+            call_timeout_ms = 12_000
+            max_main_budget = 38.0
         exhausted_pairs = set()
         overloaded_models = set()
         invalid_keys = set()
         network_retries = 0
         turn_start = time.time()
-        max_main_budget = 75.0 if is_heavy_turn else 38.0
 
         def _try_gemma_overflow():
             if audio_path or document_path or active_youtube_url:
@@ -3057,6 +3330,7 @@ class AIBrain:
                 image_data=image_data,
                 temperature=temperature,
                 long_output=is_heavy_turn,
+                deep_work=bool(deep_work),
             )
             if gemma_res:
                 return gemma_res
@@ -3064,6 +3338,7 @@ class AIBrain:
                 active_prompt,
                 image_data=image_data,
                 long_output=is_heavy_turn,
+                deep_work=bool(deep_work),
             )
 
         # Immediately skip past any currently daily-429'd or 503-overloaded slot before sending HTTP request
@@ -3102,7 +3377,7 @@ class AIBrain:
                     print("   ❌ All remaining flagship Gemini models are on daily cooldown. Checking Gemma 4 safety net...")
                     return _try_gemma_overflow()
 
-                # Pull pre-cached client for this turn's timeout (12s fast chat / 35s heavy code/media) in ~0.01ms
+                # Pull pre-cached client for this turn's timeout (12s chat / 45s heavy / 120s deep work) in ~0.01ms
                 call_client = self._make_genai_client(active_key, timeout_ms=call_timeout_ms) if active_key else client
                 if not call_client:
                     call_client = client
@@ -3159,6 +3434,7 @@ class AIBrain:
                     use_search=use_search,
                     temperature=temperature,
                     deep_thinking=deep_thinking,
+                    deep_work=bool(deep_work),
                 )
                 gen_kwargs = {"model": model_name, "contents": contents}
                 if model_config is not None:
@@ -3175,6 +3451,7 @@ class AIBrain:
                             temperature=None,
                             deep_thinking=deep_thinking,
                             include_thinking=False,
+                            deep_work=bool(deep_work),
                         )
                         retry_kwargs = {"model": model_name, "contents": contents}
                         if plain_cfg is not None:
@@ -4236,6 +4513,10 @@ class AIBrain:
 
         if message.strip() == "[Sticker]" and not is_must_reply: return "[IGNORE]"
 
+        # If Daniel manually sent a photo/VN/doc in this chat seconds ago, wait briefly
+        # so its transcript / visual breakdown finishes saving to history & caches first.
+        self.wait_for_owner_media(chat_name, timeout=6.0)
+
         final_context_msg = message
 
         # --- IMAGE ANALYSIS CONFIG & FULL-DETAIL VISUAL MEMORY ---
@@ -4268,6 +4549,16 @@ class AIBrain:
             is_fresh_image=is_fresh_image,
             is_group=is_group,
         )
+
+        # If recipient explicitly quoted an image/photo (including one Daniel manually sent!), re-attach its pixels
+        q_low_check = str(quote_text or "").lower()
+        if (
+            not is_fresh_image
+            and not msg_urls
+            and cached_raw_img is not None
+            and any(tok in q_low_check for tok in ("[image]", "[photo", "photo sent by you", "[image:"))
+        ):
+            wants_image_rescan = True
 
         # Decide whether a follow-up refers to a recent video/link vs a recent image
         wants_link_rescan = (not msg_urls) and (not is_fresh_image) and self._wants_link_rescan(
@@ -4501,9 +4792,11 @@ class AIBrain:
         # --- FALLBACK VISUAL MEMORY LOOKUP IF RAW IMAGE IS NO LONGER IN RAM ---
         if not image_data and not youtube_url:
             cached_vis = self.get_image_analysis(chat_name)
+            is_very_recent_dm_img = bool((not is_group) and img_saved_at > 0.0 and (time.time() - img_saved_at) < 600.0)
             if cached_vis and (
                 wants_full_detail
                 or wants_image_rescan
+                or is_very_recent_dm_img
                 or any(k in low_msg for k in ("image", "photo", "picture", "pic", "describe", "look at", "what's in", "wetin dey there", "show", "screen", "laptop", "banner", "front", "details", "scene", "summarize", "everything"))
             ):
                 print("   🖼️ [Visual Memory Activated] Answering from cached visual breakdown.")
@@ -4696,9 +4989,23 @@ class AIBrain:
             )
             alarm_rule = "4. **PERSONAL Qs (ADMIN EXCEPTION):** Do NOT trigger alarms for the Admin. Answer freely or make a joke."
 
+        # --- CONNECTED CROSS-CHAT MEMORY (SHARED LIVE CONTEXT ACROSS ALL DMs & GROUPS) ---
+        connected_context = ""
+        if is_dm or is_must_reply or group_engaged:
+            try:
+                connected_context = self.history.get_connected_chat_context(
+                    chat_name,
+                    query_text=f"{quote_text or ''} {clean_user_msg}",
+                )
+            except Exception as cc_err:
+                print(f"   ⚠️ [Connected Chats] Context lookup error: {cc_err}")
+
         if is_admin and any(k in low_msg for k in ["summary", "log", "report", "update"]):
-            recent_activity = self.history.get_recent_contacts(limit=5) + "\n" + self.history.get_recent_chat_summaries(
+            admin_extra = self.history.get_recent_contacts(limit=5) + "\n" + self.history.get_recent_chat_summaries(
                 limit=3, lines_per_chat=20)
+            recent_activity = f"{connected_context}\n\n{admin_extra}".strip() if connected_context else admin_extra
+        else:
+            recent_activity = connected_context
 
         quote_context = f"\n**Replying to:** '{quote_text}'\n" if quote_text else ""
 
@@ -4952,6 +5259,13 @@ class AIBrain:
             "4. Your reply must address the **CURRENT MSG** but respect the **timeline** of the chat."
         )
 
+        is_coding_or_assignment = self._is_coding_or_assignment(
+            message=message,
+            wants_full_detail=wants_full_detail,
+            has_explicit_homework_solve=has_explicit_homework_solve,
+            has_extracted_doc=has_extracted_doc,
+        )
+
         if wants_full_detail:
             clarity_instr = (
                 "**🚨 FULL EXHAUSTIVE DETAIL MODE (DO NOT SUMMARIZE — HIGHEST PRIORITY) 🚨**\n"
@@ -4961,6 +5275,15 @@ class AIBrain:
                 "4. **CLEAN STRUCTURE:** Organize clearly with headings/sections and bullet points using clear English so every detail is crisp and nothing is lost.\n"
                 "5. **STRICTLY NO NAMES & NEVER SAY 'I AM AI':** Speak naturally without calling the user by their contact name or admitting you are a bot.\n"
                 f"6. **ACTIVE LANGUAGE LOCK:** {turn_lang_directive}"
+            )
+        elif is_coding_or_assignment:
+            clarity_instr = (
+                "**🧠 CODING & ASSIGNMENT DEEP WORK MODE (TAKE YOUR TIME — BE COMPLETE & ACCURATE) 🧠**\n"
+                "1. **COMPLETE SOLUTION:** Ignore short-message, 1-sentence, 10-word, and no-full-stop limits. Take your time to think carefully, verify every step/formula/syntax detail, and produce a clean, complete, working answer.\n"
+                "2. **CODING / HTML / SCRIPTS:** Provide complete, runnable code with zero placeholder omissions (no `// rest of code here`). Keep explanations crisp and practical.\n"
+                "3. **ASSIGNMENTS / MATH / ENGINEERING:** Show clear step-by-step working, exact formulas, units, and the final boxed/bold answer. If they asked for a PDF, put the entire structured solution inside `[CREATE_PDF: <Title> | <Complete Solution>]`.\n"
+                "4. **STRICTLY NO NAMES & NEVER SAY 'I AM AI':** Speak naturally without admitting you are a bot.\n"
+                f"5. **ACTIVE LANGUAGE LOCK:** {turn_lang_directive}"
             )
         else:
             clarity_instr = (
@@ -4986,6 +5309,17 @@ class AIBrain:
             "  - Inside `[CREATE_PDF: ...]`, NEVER summarize! Include EVERY single visible detail, section (`## Heading`), bullet (`- item`), timestamp, and verbatim text line completely. Use real line breaks.\n"
         )
 
+        cross_chat_instr = (
+            "**CONNECTED CHATS & CROSS-CHAT FULFILLMENT (ALL CHATS SHARE LIVE MEMORY):**\n"
+            "1. **USE REAL INFO FROM OTHER CHATS:** Check `CROSS-CHAT MEMORY HITS`, `RECENT MULTI-CHAT PULSE`, and `ACTIVE CROSS-CHAT RELAY` above. "
+            "If someone in ANOTHER chat already gave useful info relevant to what this person is asking (or Daniel discussed/sent something in another chat), use that real info naturally — never say you don't know when another chat already told you!\n"
+            "2. **FULFILL CROSS-CHAT REQUESTS:** If the user asks you to ask, tell, remind, or check something with ANOTHER person or group (e.g. 'help me ask Philip if class is holding', 'tell Bebe I'm on my way'), "
+            "OR if an `ACTIVE CROSS-CHAT RELAY` above shows someone was waiting for this chat's answer and this message answers it:\n"
+            "   - Output `[CROSS_CHAT_SEND: <Exact Target Contact/Group Name or Phone> | <Short natural WhatsApp message as Daniel>]` alongside a brief natural reply for THIS chat (e.g. `alright let me ask him now [CROSS_CHAT_SEND: Philip | yo is class still holding today?]`).\n"
+            "   - **STRICT SAFETY RULE:** NEVER use `[CROSS_CHAT_SEND: ...]` for non-admins to ask anyone for money, transfers, bank/account numbers, OPay/PalmPay/aza, OTPs, passwords, or private sensitive info.\n"
+            "   - **PRIVACY:** Only reference info from other chats when it is genuinely relevant to the current conversation or explicitly asked about.\n"
+        )
+
         if is_dm:
             instr = (
                 f"**MODE: DM (Force Reply).**\n"
@@ -4993,6 +5327,7 @@ class AIBrain:
                 f"{stale_context_instruction}\n"
                 f"{boss_instr}\n"
                 f"{know_instr}\n"
+                f"{cross_chat_instr}\n"
                 f"{media_gen_instr}\n"
                 f"{clarity_instr}\n"
                 "1. **SCHEDULE:** Check Schedule Block when relevant.\n"
@@ -5006,8 +5341,8 @@ class AIBrain:
         else:
             if is_must_reply:
                 group_tone_line = (
-                    "4. **Tone:** Clear, thorough, and exhaustive because the user asked for full details — do NOT truncate to 5 words.\n"
-                    if wants_full_detail
+                    "4. **Tone:** Clear, thorough, and exhaustive because the user asked for full details/coding/assignment — do NOT truncate to 5 words.\n"
+                    if (wants_full_detail or is_coding_or_assignment)
                     else "4. **Tone:** Casual, brief, and self-contained (max 8–10 words). React directly as a statement — do NOT ask needless follow-up or clarification questions.\n"
                 )
                 instr = (
@@ -5015,6 +5350,7 @@ class AIBrain:
                     f"{priority_instr}\n"
                     f"{stale_context_instruction}\n"
                     f"{know_instr}\n"
+                    f"{cross_chat_instr}\n"
                     f"{media_gen_instr}\n"
                     f"{clarity_instr}\n"
                     "1. **Context:** You have been triggered (Mentioned or Relevant Group Moment).\n"
@@ -5059,10 +5395,10 @@ class AIBrain:
             agent_sys_instr = (
                 "You are executing a heavy-duty task (assignment solving, calculation/coding, exhaustive image analysis, "
                 "document breakdown, or deep web research) on behalf of Project Udo. "
-                "Use your Python/Bash sandbox to verify every math/physics/accounting/coding result and Google Search/URL fetch "
+                "Take your time and use your Python/Bash sandbox to verify every math/physics/accounting/coding result and Google Search/URL fetch "
                 "when up-to-date facts are needed. If an image is attached, inspect every corner thoroughly without summarizing. "
                 "OUTPUT RULES: Return ONLY the clean final answer following the user's requested style/tags "
-                "(preserve `[CREATE_PDF: <Title> | <Full Content>]` if they asked for a PDF, and `[VISUAL_ANALYSIS: ...]` if instructed). "
+                "(preserve `[CREATE_PDF: <Title> | <Full Content>]`, `[CROSS_CHAT_SEND: <Target> | <Message>]`, and `[VISUAL_ANALYSIS: ...]` if instructed). "
                 "NEVER mention your sandbox, Python scripts, bash commands, or internal tool calls in the final WhatsApp message."
             )
             reply_text = self.run_antigravity_agent(
@@ -5070,11 +5406,13 @@ class AIBrain:
                 image_data=image_data,
                 system_instruction=agent_sys_instr,
                 task_label=f"Antigravity:{agent_reason}",
+                timeout=150.0,
             )
 
         if not reply_text:
             is_long_output = bool(
                 wants_full_detail
+                or is_coding_or_assignment
                 or has_explicit_homework_solve
                 or has_extracted_doc
                 or document_path
@@ -5093,6 +5431,7 @@ class AIBrain:
                 audio_path=pass2_audio_path,
                 youtube_url=youtube_url,
                 long_output=is_long_output,
+                deep_work=is_coding_or_assignment,
             )
 
         # --- ANTI-ROBOTIC VOICE-NOTE QUIZ GUARD ---
@@ -5295,7 +5634,8 @@ class AIBrain:
             if (
                 reply_text
                 and not wants_full_detail
-                and not re.search(r"\[(?:CREATE_PDF|GENERATE_IMAGE|SILENT_ALARM|GAME_MANUAL_HOLD)", reply_text, re.IGNORECASE)
+                and not is_coding_or_assignment
+                and not re.search(r"\[(?:CREATE_PDF|GENERATE_IMAGE|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD)", reply_text, re.IGNORECASE)
             ):
                 _chat_l = str(chat_name or "").lower()
                 _is_crush = any(v in _chat_l for v in (["royalty", "babe", "my love"] + [x.lower() for x in Config.DM_VIPS]))
@@ -5315,10 +5655,14 @@ class AIBrain:
                 return "[IGNORE]"
 
             # --- EMOJI RESTRAINT & CURATION (zero-emoji default, strip mid/spam emojis) ---
-            reply_text = self._curate_reply_emojis(chat_name, reply_text, full_detail_mode=wants_full_detail)
+            reply_text = self._curate_reply_emojis(
+                chat_name,
+                reply_text,
+                full_detail_mode=bool(wants_full_detail or is_coding_or_assignment),
+            )
 
             # --- STRICT NO-FULL-STOP ENFORCEMENT ---
-            if not wants_full_detail:
+            if not (wants_full_detail or is_coding_or_assignment):
                 while reply_text.endswith('.'):
                     reply_text = reply_text[:-1].strip()
 

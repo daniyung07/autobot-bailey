@@ -396,7 +396,7 @@ class UdoBaileysProcessor:
         return not self.owner_replied_since(chat_jid, resolved_chat_jid, since_ts)
 
     def handle_owner_reply(self, ev: dict):
-        """Called when the owner sends a message manually from their phone in any DM or Group."""
+        """Called when the owner sends a message manually from their phone in any DM or Group (and on media follow-up)."""
         chat_jid = str(ev.get("chat_jid") or "").strip()
         resolved_chat_jid = str(ev.get("resolved_chat_jid") or chat_jid).strip()
         is_group = bool(ev.get("is_group"))
@@ -406,8 +406,48 @@ class UdoBaileysProcessor:
         else:
             phone_digits = re.sub(r"\D", "", resolved_chat_jid.split("@")[0].split(":")[0])
             contact = _resolve_friendly_identity(self.brain, raw_contact, phone_digits)
+
         text = str(ev.get("text") or "").strip()
+        quote_text = str(ev.get("quote") or "").strip()
+        caption = str(ev.get("caption") or "").strip()
+        media_filename = str(ev.get("media_filename") or "").strip()
+        media_pending = bool(ev.get("media_pending"))
+        media_followup = bool(ev.get("media_followup"))
+        image_path = str(ev.get("image_path") or "").strip()
+        audio_path = str(ev.get("audio_path") or "").strip()
+        document_path = str(ev.get("document_path") or "").strip()
         ts_epoch = float(ev.get("timestamp_epoch") or time.time())
+        ts_str = datetime.fromtimestamp(ts_epoch).strftime("[%d/%m/%y %H:%M]")
+
+        # Follow-up callback after Baileys finishes downloading Daniel's outgoing photo / VN / document
+        if media_followup:
+            if not contact or not (image_path or audio_path or document_path):
+                if contact and hasattr(self.brain, "finish_owner_media_pending"):
+                    self.brain.finish_owner_media_pending(contact)
+                return
+
+            def _analyze_owner_media_bg():
+                try:
+                    summary = self.brain.analyze_owner_outgoing_media(
+                        chat_name=contact,
+                        image_path=image_path,
+                        audio_path=audio_path,
+                        document_path=document_path,
+                        caption=caption,
+                        media_filename=media_filename,
+                        quote_text=quote_text,
+                        ts_str=ts_str,
+                    )
+                    if summary:
+                        record_activity("sys", contact, summary)
+                except Exception as bg_err:
+                    print(f"   ⚠️ [Owner Media BG] Analysis failed in '{contact}': {bg_err}")
+                    if hasattr(self.brain, "finish_owner_media_pending"):
+                        self.brain.finish_owner_media_pending(contact)
+
+            threading.Thread(target=_analyze_owner_media_bg, daemon=True).start()
+            return
+
         now = time.time()
         keys = self._chat_keys(chat_jid, resolved_chat_jid)
 
@@ -441,18 +481,23 @@ class UdoBaileysProcessor:
                         t.cancel()
                     self._typing_waits.pop(buf_key, None)
 
+        if media_pending and contact and hasattr(self.brain, "mark_owner_media_pending"):
+            self.brain.mark_owner_media_pending(contact)
+
         if is_group:
             db.record_group_activity(resolved_chat_jid or chat_jid, contact, is_owner=True, ts=ts_epoch)
 
         if contact and text:
             try:
-                ts_str = datetime.fromtimestamp(ts_epoch).strftime("[%d/%m/%y %H:%M]")
-                self.brain.history.backfill_history(
+                self.brain.history.save_chat(
                     contact,
-                    [{"sender": "Me", "text": text, "timestamp": ts_str}],
+                    "Me",
+                    text,
+                    quote=quote_text or None,
+                    timestamp=ts_str,
                 )
-            except Exception:
-                pass
+            except Exception as hist_err:
+                print(f"   ⚠️ [Manual Reply] Failed to record history for '{contact}': {hist_err}")
 
         cd_int = int(round(cooldown_sec))
         if is_group:
@@ -2507,14 +2552,15 @@ def main():
 
         while True:
             time.sleep(5)
-            # Self-healing stuck-processing watchdog: if any chat turn ever wedges _process_lock > 210s,
+            # Self-healing stuck-processing watchdog: if any chat turn ever wedges _process_lock > 360s
+            # (giving coding/assignment deep-work turns generous room up to 180s + PDF build),
             # exit cleanly so Railway auto-restarts Udo in ~3s instead of staying silently frozen!
             proc_started = float(getattr(processor, "_processing_started_at", 0.0) or 0.0)
-            if proc_started > 0.0 and (time.time() - proc_started) > 210.0:
+            if proc_started > 0.0 and (time.time() - proc_started) > 360.0:
                 stuck_sec = int(time.time() - proc_started)
                 stuck_chat = getattr(processor, "_processing_chat", "unknown") or "unknown"
                 print(
-                    f"🚨 [Watchdog] Processing stuck on '{stuck_chat}' for {stuck_sec}s (>210s) — "
+                    f"🚨 [Watchdog] Processing stuck on '{stuck_chat}' for {stuck_sec}s (>360s) — "
                     f"restarting container cleanly so Udo resumes immediately!",
                     flush=True,
                 )

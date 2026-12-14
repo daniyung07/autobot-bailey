@@ -66,16 +66,110 @@ def _extract_balanced_tag(text: str, tag_name: str):
 
 def deliver_generated_media(bot, brain, sender, reply, quote_id=None, is_admin=False):
     """
-    Executes [GENERATE_IMAGE: <prompt>] and [CREATE_PDF: <title> | <content>] tags
-    from AI output and uploads the generated media natively via bot.media_handler.
+    Executes [CROSS_CHAT_SEND: <target> | <message>], [GENERATE_IMAGE: <prompt>], and
+    [CREATE_PDF: <title> | <content>] tags from AI output natively via Baileys.
     Returns (handled: bool, summary_or_clean_reply: str).
     """
-    if not reply or (not re.search(r"\[(?:GENERATE_IMAGE|CREATE_PDF)\s*:", reply, re.IGNORECASE)):
+    if not reply or (not re.search(r"\[(?:CROSS_CHAT_SEND|GENERATE_IMAGE|CREATE_PDF)\s*:", reply, re.IGNORECASE)):
         return False, reply
 
     handled_any = False
     summaries = []
     remaining = reply
+
+    # 0. Handle [CROSS_CHAT_SEND: <Target Name or Phone> | <Message>] (up to 2 per turn)
+    current_chat = str(getattr(bot, "current_contact", "") or sender or "").strip()
+    current_jid = str(getattr(bot, "current_jid", "") or "").strip()
+    cc_sent_count = 0
+    cc_failed = []
+    cc_blocked_financial = False
+    sensitive_cc_re = re.compile(
+        r"\b(?:otp|one[\s-]time\s+password|pin\s+code|atm\s+pin|bvn|cvv|password|passcode|"
+        r"account\s+(?:number|details)|acct\s+no|aza|opay|palmpay|moniepoint|kuda)\b",
+        re.IGNORECASE,
+    )
+
+    for _ in range(2):
+        raw_cc, cc_span = _extract_balanced_tag(remaining, "CROSS_CHAT_SEND")
+        if not cc_span:
+            break
+        remaining = remaining.replace(cc_span, "", 1).strip()
+        if not raw_cc or "|" not in raw_cc:
+            continue
+        target_name, out_msg = [p.strip() for p in raw_cc.split("|", 1)]
+        if not target_name or not out_msg:
+            continue
+
+        if not is_admin and hasattr(bot, "should_abort_reply") and bot.should_abort_reply():
+            return True, "[OWNER_MANUAL_REPLY]"
+
+        # Safety guardrail: never let non-admins weaponize cross-chat sends for money/bank/OTP requests
+        if not is_admin and (is_financial_or_payment_request(out_msg) or sensitive_cc_re.search(out_msg)):
+            cc_blocked_financial = True
+            print(
+                f"   🛡️ [Cross-Chat Safety] Blocked sensitive/financial relay from '{sender}' "
+                f"-> '{target_name}': \"{out_msg[:80]}\""
+            )
+            continue
+
+        if not hasattr(bot, "send_text_to_target"):
+            cc_failed.append((target_name, "Cross-chat delivery unsupported on this engine"))
+            continue
+
+        ok, target_jid, canonical_target, err = bot.send_text_to_target(
+            target_name,
+            out_msg,
+            current_chat_jid=current_jid,
+        )
+        if ok:
+            handled_any = True
+            cc_sent_count += 1
+            final_target = canonical_target or target_name
+            summaries.append(f"[Cross-Chat Sent -> {final_target}: {out_msg[:60]}]")
+            # Record in target chat's history immediately so all chats stay synchronized
+            try:
+                brain.history.save_chat(final_target, "Me", out_msg)
+            except Exception as hist_err:
+                print(f"   ⚠️ [Cross-Chat] Could not save target history for '{final_target}': {hist_err}")
+
+            # Track or complete open cross-chat relays in SQLite
+            try:
+                db_ref = getattr(brain.history, "db", None)
+                if db_ref is not None:
+                    open_for_cur = db_ref.get_open_relays_for_target(current_chat, current_jid)
+                    t_clean = re.sub(r"[^a-z0-9]", "", final_target.lower())
+                    completed_any = False
+                    for rel in open_for_cur:
+                        req_jid = str(rel.get("requester_jid") or "").strip()
+                        req_clean = re.sub(r"[^a-z0-9]", "", str(rel.get("requester_chat") or "").lower())
+                        if (target_jid and req_jid and target_jid == req_jid) or (t_clean and req_clean and (t_clean == req_clean or t_clean in req_clean or req_clean in t_clean)):
+                            db_ref.complete_cross_chat_relay(rel["id"])
+                            completed_any = True
+                            print(f"   ✅ [Cross-Chat Relay #{rel['id']}] Reported answer back to '{final_target}' and closed relay.")
+                    if not completed_any:
+                        rid = db_ref.add_cross_chat_relay(
+                            requester_chat=current_chat or sender,
+                            requester_jid=current_jid,
+                            requester_sender=sender,
+                            target_chat=final_target,
+                            target_jid=target_jid,
+                            sent_message=out_msg,
+                        )
+                        print(f"   🔗 [Cross-Chat Relay #{rid}] Tracking open request: '{current_chat or sender}' -> '{final_target}'")
+            except Exception as rel_err:
+                print(f"   ⚠️ [Cross-Chat Relay] DB tracking note: {rel_err}")
+        else:
+            print(f"   ⚠️ [Cross-Chat] Failed to send to '{target_name}': {err}")
+            cc_failed.append((target_name, str(err or "failed")))
+
+    if cc_blocked_financial and cc_sent_count == 0:
+        remaining = "i cant message people about money or sensitive details like that"
+    elif cc_failed and cc_sent_count == 0:
+        bad_target, bad_err = cc_failed[0]
+        if any(tok in bad_err.lower() for tok in ("not found", "could not find", "resolve")):
+            remaining = f"i couldnt find {bad_target} on my whatsapp"
+        elif not remaining:
+            remaining = f"tried texting {bad_target} but it didnt go through right now"
 
     # 1. Handle [GENERATE_IMAGE: <prompt>]
     img_prompt, img_span = _extract_balanced_tag(remaining, "GENERATE_IMAGE")
@@ -153,7 +247,7 @@ def deliver_generated_media(bot, brain, sender, reply, quote_id=None, is_admin=F
                     remaining = "pdf generation hit small issue, try again"
 
     # Strip any stray unclosed tags defensively
-    for stray_tag in ("GENERATE_IMAGE", "CREATE_PDF"):
+    for stray_tag in ("CROSS_CHAT_SEND", "GENERATE_IMAGE", "CREATE_PDF"):
         _, span = _extract_balanced_tag(remaining, stray_tag)
         while span:
             remaining = remaining.replace(span, "", 1).strip()
