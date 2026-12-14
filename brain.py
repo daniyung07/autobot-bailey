@@ -117,6 +117,17 @@ class AIBrain:
         self._gemma_lock = threading.RLock()
         self.gemma_key_index = 0
         self._gemma_pair_cooldown_until = {}     # (key_idx, gemma_model_idx) -> epoch seconds
+        self._gemma_model_overload_until = {}    # gemma_model_idx -> epoch seconds (global 503/504 skip)
+
+        # Tier-3 final emergency lifeboat (ONLY invoked if ALL Flagship Gemini + BOTH Gemma 4 models fail)
+        self.emergency_lifeboat_models = [
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+        ]
+        self._lifeboat_lock = threading.RLock()
+        self.lifeboat_key_index = 0
+        self._lifeboat_pair_cooldown_until = {}  # (key_idx, lifeboat_model_idx) -> epoch seconds
+        self._lifeboat_model_overload_until = {} # lifeboat_model_idx -> epoch seconds
 
         # Cache free-tier keys where paid-only Nano Banana image models returned limit:0 / billing error
         self._image_gen_blocked_until = {}       # api_key -> epoch seconds
@@ -878,6 +889,69 @@ class AIBrain:
         """Creates a Gemini v1beta client with 60s timeout for Gemini Transcribe 1."""
         return self._make_genai_client(api_key, timeout_ms=60_000, api_version="v1beta")
 
+    def _build_generate_config(
+        self,
+        model_name: str,
+        use_search: bool = False,
+        temperature=None,
+        deep_thinking: bool = False,
+        include_thinking: bool = True,
+    ):
+        """
+        Builds a per-model GenerateContentConfig tuned for fast WhatsApp latency:
+        - gemini-4-hydrogen / gemini-3.8-flash / gemini-3.6-flash: default to HIGH/MEDIUM
+          deep reasoning which easily hits 20s+ 504 DEADLINE_EXCEEDED on casual replies.
+          Setting thinking_level='LOW' (or 'MEDIUM' for dense PDFs/YouTube) cuts reply
+          latency to ~1.5-5s while preserving full flagship quality.
+        - gemma-4-31b-it / gemma-4-26b-a4b-it: default to HIGH thinking (85-95% thought tokens,
+          60s+ on AI Studio!). Setting thinking_level='MINIMAL' disables internal monologue so
+          Gemma 4 replies in ~2-4s instead of 504 DEADLINE_EXCEEDED.
+        - gemini-3.5-flash-lite / gemini-3.1-flash-lite: thinking_level='MINIMAL' (or 'LOW').
+        - Omits deprecated/unsupported `temperature` on gemini-3.8-flash / gemini-3.6-flash.
+        """
+        if types is None or not hasattr(types, "GenerateContentConfig"):
+            return None
+
+        low_m = str(model_name or "").strip().lower()
+        cfg_kwargs = {}
+
+        if use_search and self.search_tool and not low_m.startswith("gemma-"):
+            cfg_kwargs["tools"] = self.search_tool
+
+        # Gemini 3.8 Flash rejects deprecated sampling params like temperature; 3.6 Flash ignores them
+        if temperature is not None and not (
+            "gemini-3.8-flash" in low_m or "gemini-3.6-flash" in low_m
+        ):
+            cfg_kwargs["temperature"] = float(temperature)
+
+        if include_thinking and hasattr(types, "ThinkingConfig"):
+            t_level = None
+            if low_m.startswith("gemma-4"):
+                t_level = "MINIMAL"
+            elif "flash-lite" in low_m:
+                t_level = "LOW" if deep_thinking else "MINIMAL"
+            elif low_m.startswith("gemini-4") or "gemini-3.8-flash" in low_m or "gemini-3.6-flash" in low_m or "gemini-3.5-flash" in low_m:
+                t_level = "MEDIUM" if deep_thinking else "LOW"
+
+            if t_level:
+                try:
+                    cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=t_level)
+                except Exception:
+                    pass
+
+        if not cfg_kwargs:
+            return None
+        try:
+            return types.GenerateContentConfig(**cfg_kwargs)
+        except Exception:
+            cfg_kwargs.pop("thinking_config", None)
+            if not cfg_kwargs:
+                return None
+            try:
+                return types.GenerateContentConfig(**cfg_kwargs)
+            except Exception:
+                return None
+
     def _configure_transcribe_lane(self, reset_cooldowns: bool = False):
         """Initializes the dedicated Gemini Transcribe 1 ASR lane with independent key/model rotation."""
         with self._transcribe_lock:
@@ -987,6 +1061,7 @@ class AIBrain:
         with self._gemma_lock:
             if reset_cooldowns:
                 self._gemma_pair_cooldown_until.clear()
+                self._gemma_model_overload_until.clear()
             n_keys = len(Config.ALL_KEYS)
             if n_keys == 0:
                 self.gemma_key_index = 0
@@ -998,6 +1073,12 @@ class AIBrain:
                     f"   🦙 [Gemma 4 Safety Net] Emergency overflow ready "
                     f"({self.gemma_fallback_models[0]} starting Key #{self.gemma_key_index + 1} of {n_keys})"
                 )
+        if reset_cooldowns:
+            with self._lifeboat_lock:
+                self._lifeboat_pair_cooldown_until.clear()
+                self._lifeboat_model_overload_until.clear()
+                n_keys = len(Config.ALL_KEYS)
+                self.lifeboat_key_index = (n_keys - 1) if n_keys > 0 else 0
 
     def configure_initial_key(self):
         """Initializes the genai.Client with the first key in the combined pool."""
@@ -1028,7 +1109,7 @@ class AIBrain:
             print(f"   💎 Brain Online (Using Key #{self.backup_key_index + 1} of {len(Config.ALL_KEYS)})")
             api_key = Config.ALL_KEYS[self.backup_key_index]
             try:
-                self.client = self._make_genai_client(api_key, timeout_ms=22_000)
+                self.client = self._make_genai_client(api_key, timeout_ms=32_000)
                 self._active_key_value = api_key
                 self.last_error = ""
             except Exception as e:
@@ -1091,7 +1172,7 @@ class AIBrain:
 
             new_key = Config.ALL_KEYS[target_idx]
             try:
-                self.client = self._make_genai_client(new_key, timeout_ms=22_000)
+                self.client = self._make_genai_client(new_key, timeout_ms=32_000)
                 self.backup_key_index = target_idx
                 self._active_key_value = new_key
                 self.last_error = ""
@@ -1185,7 +1266,7 @@ class AIBrain:
                 new_key = Config.ALL_KEYS[self.backup_key_index]
                 if genai is not None:
                     try:
-                        self.client = self._make_genai_client(new_key, timeout_ms=22_000)
+                        self.client = self._make_genai_client(new_key, timeout_ms=32_000)
                         self._active_key_value = new_key
                         rotated_key = True
                         print(f"   🔄 Rotated to Key #{self.backup_key_index + 1} of {len(Config.ALL_KEYS)}.")
@@ -1330,7 +1411,7 @@ class AIBrain:
             self.backup_key_index = (self.backup_key_index + 1) % len(Config.ALL_KEYS)
             new_key = Config.ALL_KEYS[self.backup_key_index]
             try:
-                self.client = self._make_genai_client(new_key, timeout_ms=22_000)
+                self.client = self._make_genai_client(new_key, timeout_ms=32_000)
                 self._active_key_value = new_key
                 print(f"   🔄 Rotated to Key #{self.backup_key_index + 1} of {len(Config.ALL_KEYS)}.")
             except Exception as e:
@@ -1552,10 +1633,18 @@ class AIBrain:
                 return None
 
             try:
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=[prompt],
-                )
+                a_cfg = self._build_generate_config(model_name, use_search=False, deep_thinking=False)
+                a_kwargs = {"model": model_name, "contents": [prompt]}
+                if a_cfg is not None:
+                    a_kwargs["config"] = a_cfg
+                try:
+                    response = client.models.generate_content(**a_kwargs)
+                except Exception as cfg_err:
+                    cfg_low = str(cfg_err).lower()
+                    if a_cfg is not None and any(tok in cfg_low for tok in ("thinking", "invalid_argument", "400")):
+                        response = client.models.generate_content(model=model_name, contents=[prompt])
+                    else:
+                        raise
                 txt = getattr(response, "text", None)
                 if txt is not None and str(txt).strip():
                     return str(txt).strip()
@@ -2304,10 +2393,12 @@ class AIBrain:
 
     def _generate_gemma_fallback(self, prompt_text, image_data=None, temperature=None):
         """
-        Emergency high-quota open-model safety net (Gemma 4 31B IT -> Gemma 4 26B A4B MoE IT,
+        Tier-2 Emergency high-quota open-model safety net (Gemma 4 31B IT -> Gemma 4 26B A4B MoE IT,
         30 RPM / 14,400 RPD FREE per key = 86,400 RPD across 6 keys!).
-        Only invoked if ALL flagship Gemini models across ALL keys are exhausted.
-        Automatically omits Google Search tools (unsupported on Gemma 4) while supporting text + images.
+        Only invoked if ALL flagship Gemini models across ALL keys are exhausted or globally 503/504.
+        Sets thinking_level='MINIMAL' (disabling slow 85-95% internal monologue) so Gemma 4 responds
+        in ~2-4s instead of hitting 504 DEADLINE_EXCEEDED, and skips globally 503/504 Gemma models
+        instead of looping across all 6 keys.
         """
         if not Config.ALL_KEYS or genai is None or not self.gemma_fallback_models:
             return None
@@ -2328,56 +2419,202 @@ class AIBrain:
             else:
                 clean_images.append(image_data)
 
-        gemma_config = None
-        if temperature is not None and types is not None:
-            try:
-                gemma_config = types.GenerateContentConfig(temperature=float(temperature))
-            except Exception:
-                gemma_config = None
+        gemma_start = time.time()
+        max_gemma_budget = 35.0
+        overloaded_gemma_models = set()
 
-        now = time.time()
         for k_off in range(n_keys):
+            if (time.time() - gemma_start) >= max_gemma_budget:
+                print(f"   ⏱️ [Gemma 4 Safety Net] Reached {int(time.time() - gemma_start)}s budget — checking Tier-3 emergency lifeboat...")
+                break
+            if len(overloaded_gemma_models) >= len(self.gemma_fallback_models):
+                break
+
             k_idx = (start_k + k_off) % n_keys
             api_key = keys_snapshot[k_idx]
             try:
-                g_client = self._make_genai_client(api_key, timeout_ms=22_000)
+                g_client = self._make_genai_client(api_key, timeout_ms=30_000)
             except Exception:
                 continue
 
             for m_idx, g_model in enumerate(self.gemma_fallback_models):
+                if m_idx in overloaded_gemma_models:
+                    continue
+                if (time.time() - gemma_start) >= max_gemma_budget:
+                    break
+                now = time.time()
                 with self._gemma_lock:
                     cd_until = float(self._gemma_pair_cooldown_until.get((k_idx, m_idx), 0.0))
-                if cd_until > now:
+                    ov_until = float(self._gemma_model_overload_until.get(m_idx, 0.0))
+                if cd_until > now or ov_until > now:
+                    if ov_until > now:
+                        overloaded_gemma_models.add(m_idx)
                     continue
 
                 try:
                     contents = [prompt_text]
                     if clean_images:
                         contents.extend(clean_images)
+                    g_cfg = self._build_generate_config(
+                        g_model, use_search=False, temperature=temperature, deep_thinking=False
+                    )
                     gen_kwargs = {"model": g_model, "contents": contents}
-                    if gemma_config is not None:
-                        gen_kwargs["config"] = gemma_config
+                    if g_cfg is not None:
+                        gen_kwargs["config"] = g_cfg
                     print(f"   🦙 [Gemma 4 Safety Net | {g_model} Key #{k_idx + 1}] Serving overflow reply...")
-                    response = g_client.models.generate_content(**gen_kwargs)
+                    try:
+                        response = g_client.models.generate_content(**gen_kwargs)
+                    except Exception as cfg_err:
+                        cfg_low = str(cfg_err).lower()
+                        if g_cfg is not None and any(tok in cfg_low for tok in ("thinking", "invalid_argument", "400")):
+                            fallback_cfg = self._build_generate_config(
+                                g_model, use_search=False, temperature=temperature, deep_thinking=False, include_thinking=False
+                            )
+                            retry_kwargs = {"model": g_model, "contents": contents}
+                            if fallback_cfg is not None:
+                                retry_kwargs["config"] = fallback_cfg
+                            response = g_client.models.generate_content(**retry_kwargs)
+                        else:
+                            raise
                     txt = getattr(response, "text", None)
                     if txt and str(txt).strip():
                         with self._gemma_lock:
                             self.gemma_key_index = k_idx
                         self.last_error = ""
                         return str(txt).strip()
+                    print(f"   ⚠️ [Gemma 4 Safety Net] {g_model} returned empty text on Key #{k_idx + 1}.")
                 except Exception as e:
                     e_str = str(e).lower()
                     if any(tok in e_str for tok in ("api_key_invalid", "api key not valid", "401", "unauthenticated")):
+                        print(f"   ⚠️ [Gemma 4 Safety Net] Key #{k_idx + 1} invalid/auth error; skipping key.")
                         with self._gemma_lock:
                             for mi in range(len(self.gemma_fallback_models)):
                                 self._gemma_pair_cooldown_until[(k_idx, mi)] = time.time() + 3600.0
                         break
-                    if any(tok in e_str for tok in ("429", "resource_exhausted", "quota", "rate limit", "503", "unavailable", "overloaded", "404", "not found", "403")):
+                    is_g_quota = any(tok in e_str for tok in ("429", "resource_exhausted", "quota", "rate limit", "403", "404", "not found"))
+                    is_g_overload = (not is_g_quota) and any(
+                        tok in e_str for tok in ("503", "504", "unavailable", "overloaded", "deadline_exceeded", "readtimeout", "timed out", "timeout")
+                    )
+                    if is_g_overload:
+                        print(f"   ⚠️ [Gemma 4 Safety Net] {g_model} global 503/504 on Key #{k_idx + 1}: {str(e)[:110]} — skipping {g_model} for 60s.")
+                        overloaded_gemma_models.add(m_idx)
+                        with self._gemma_lock:
+                            self._gemma_model_overload_until[m_idx] = time.time() + 60.0
+                        continue
+                    if is_g_quota:
                         cd = 3600.0 if any(tok in e_str for tok in ("404", "not found", "403", "daily", "perday")) else 45.0
+                        print(f"   ⚠️ [Gemma 4 Safety Net] {g_model} quota/unavailable on Key #{k_idx + 1}: {str(e)[:110]}")
                         with self._gemma_lock:
                             self._gemma_pair_cooldown_until[(k_idx, m_idx)] = time.time() + cd
                         continue
                     print(f"   ⚠️ [Gemma 4 Safety Net] {g_model} error on Key #{k_idx + 1}: {str(e)[:120]}")
+                    continue
+
+        return None
+
+    def _generate_emergency_lifeboat(self, prompt_text, image_data=None):
+        """
+        Tier-3 Final Emergency Lifeboat (gemini-3.5-flash-lite -> gemini-3.1-flash-lite,
+        15 RPM free per key = 90 RPM across 6 keys each, sub-2s latency with thinking_level='MINIMAL').
+        ONLY invoked if BOTH Tier 1 (all Flagship Gemini models) AND Tier 2 (both Gemma 4 models)
+        simultaneously fail/503/504 — guaranteeing Udo still replies instead of going dead silent.
+        """
+        if not Config.ALL_KEYS or genai is None or not self.emergency_lifeboat_models:
+            return None
+
+        keys_snapshot = list(Config.ALL_KEYS)
+        n_keys = len(keys_snapshot)
+        with self._lifeboat_lock:
+            start_k = self.lifeboat_key_index % n_keys
+
+        clean_images = []
+        if image_data is not None:
+            if isinstance(image_data, list):
+                for item in image_data:
+                    if isinstance(item, list):
+                        clean_images.extend([x for x in item if x is not None])
+                    elif item is not None:
+                        clean_images.append(item)
+            else:
+                clean_images.append(image_data)
+
+        lifeboat_start = time.time()
+        max_lifeboat_budget = 25.0
+        overloaded_models = set()
+
+        for k_off in range(n_keys):
+            if (time.time() - lifeboat_start) >= max_lifeboat_budget:
+                break
+            if len(overloaded_models) >= len(self.emergency_lifeboat_models):
+                break
+
+            k_idx = (start_k + k_off) % n_keys
+            api_key = keys_snapshot[k_idx]
+            try:
+                lb_client = self._make_genai_client(api_key, timeout_ms=20_000)
+            except Exception:
+                continue
+
+            for m_idx, lb_model in enumerate(self.emergency_lifeboat_models):
+                if m_idx in overloaded_models:
+                    continue
+                if (time.time() - lifeboat_start) >= max_lifeboat_budget:
+                    break
+                now = time.time()
+                with self._lifeboat_lock:
+                    cd_until = float(self._lifeboat_pair_cooldown_until.get((k_idx, m_idx), 0.0))
+                    ov_until = float(self._lifeboat_model_overload_until.get(m_idx, 0.0))
+                if cd_until > now or ov_until > now:
+                    if ov_until > now:
+                        overloaded_models.add(m_idx)
+                    continue
+
+                try:
+                    contents = [prompt_text]
+                    if clean_images:
+                        contents.extend(clean_images)
+                    lb_cfg = self._build_generate_config(lb_model, use_search=False, deep_thinking=False)
+                    gen_kwargs = {"model": lb_model, "contents": contents}
+                    if lb_cfg is not None:
+                        gen_kwargs["config"] = lb_cfg
+                    print(f"   🛟 [Tier-3 Emergency Lifeboat | {lb_model} Key #{k_idx + 1}] Flagship + Gemma 4 down — serving fast rescue reply...")
+                    try:
+                        response = lb_client.models.generate_content(**gen_kwargs)
+                    except Exception as cfg_err:
+                        cfg_low = str(cfg_err).lower()
+                        if lb_cfg is not None and any(tok in cfg_low for tok in ("thinking", "invalid_argument", "400")):
+                            response = lb_client.models.generate_content(model=lb_model, contents=contents)
+                        else:
+                            raise
+                    txt = getattr(response, "text", None)
+                    if txt and str(txt).strip():
+                        with self._lifeboat_lock:
+                            self.lifeboat_key_index = k_idx
+                        self.last_error = ""
+                        return str(txt).strip()
+                except Exception as e:
+                    e_str = str(e).lower()
+                    if any(tok in e_str for tok in ("api_key_invalid", "api key not valid", "401", "unauthenticated")):
+                        with self._lifeboat_lock:
+                            for mi in range(len(self.emergency_lifeboat_models)):
+                                self._lifeboat_pair_cooldown_until[(k_idx, mi)] = time.time() + 3600.0
+                        break
+                    is_lb_quota = any(tok in e_str for tok in ("429", "resource_exhausted", "quota", "rate limit", "403", "404", "not found"))
+                    is_lb_overload = (not is_lb_quota) and any(
+                        tok in e_str for tok in ("503", "504", "unavailable", "overloaded", "deadline_exceeded", "readtimeout", "timed out", "timeout")
+                    )
+                    if is_lb_overload:
+                        print(f"   ⚠️ [Tier-3 Lifeboat] {lb_model} global 503/504 on Key #{k_idx + 1}: {str(e)[:110]}")
+                        overloaded_models.add(m_idx)
+                        with self._lifeboat_lock:
+                            self._lifeboat_model_overload_until[m_idx] = time.time() + 60.0
+                        continue
+                    if is_lb_quota:
+                        cd = 3600.0 if any(tok in e_str for tok in ("404", "not found", "403", "daily", "perday")) else 45.0
+                        with self._lifeboat_lock:
+                            self._lifeboat_pair_cooldown_until[(k_idx, m_idx)] = time.time() + cd
+                        continue
+                    print(f"   ⚠️ [Tier-3 Lifeboat] {lb_model} error on Key #{k_idx + 1}: {str(e)[:110]}")
                     continue
 
         return None
@@ -2739,13 +2976,6 @@ class AIBrain:
         if not self.client or types is None:
             return None
 
-        cfg_kwargs = {}
-        if use_search and self.search_tool:
-            cfg_kwargs["tools"] = self.search_tool
-        if temperature is not None:
-            cfg_kwargs["temperature"] = float(temperature)
-        current_config = types.GenerateContentConfig(**cfg_kwargs) if cfg_kwargs else None
-
         uploaded_doc = None
         uploaded_audio = None
         inline_audio_part = None
@@ -2760,20 +2990,27 @@ class AIBrain:
 
         active_youtube_url = str(youtube_url or "").strip() or None
         active_prompt = prompt_text
+        deep_thinking = bool(document_path or active_youtube_url)
         exhausted_pairs = set()
         overloaded_models = set()
         invalid_keys = set()
         network_retries = 0
         turn_start = time.time()
-        max_main_budget = 65.0 if (audio_path or document_path or active_youtube_url or image_data) else 32.0
+        max_main_budget = 75.0 if (audio_path or document_path or active_youtube_url or image_data) else 45.0
 
         def _try_gemma_overflow():
             if audio_path or document_path or active_youtube_url:
                 return None
-            return self._generate_gemma_fallback(
+            gemma_res = self._generate_gemma_fallback(
                 active_prompt,
                 image_data=image_data,
                 temperature=temperature,
+            )
+            if gemma_res:
+                return gemma_res
+            return self._generate_emergency_lifeboat(
+                active_prompt,
+                image_data=image_data,
             )
 
         # Immediately skip past any currently daily-429'd or 503-overloaded slot before sending HTTP request
@@ -2858,11 +3095,34 @@ class AIBrain:
                             print("   ⚠️ Could not attach audio file; aborting audio generation safely.")
                             return None
 
+                model_config = self._build_generate_config(
+                    model_name,
+                    use_search=use_search,
+                    temperature=temperature,
+                    deep_thinking=deep_thinking,
+                )
                 gen_kwargs = {"model": model_name, "contents": contents}
-                if current_config is not None:
-                    gen_kwargs["config"] = current_config
+                if model_config is not None:
+                    gen_kwargs["config"] = model_config
 
-                response = client.models.generate_content(**gen_kwargs)
+                try:
+                    response = client.models.generate_content(**gen_kwargs)
+                except Exception as cfg_err:
+                    cfg_low = str(cfg_err).lower()
+                    if model_config is not None and any(tok in cfg_low for tok in ("thinking", "temperature")) and any(tok in cfg_low for tok in ("400", "invalid_argument", "unsupported")):
+                        plain_cfg = self._build_generate_config(
+                            model_name,
+                            use_search=use_search,
+                            temperature=None,
+                            deep_thinking=deep_thinking,
+                            include_thinking=False,
+                        )
+                        retry_kwargs = {"model": model_name, "contents": contents}
+                        if plain_cfg is not None:
+                            retry_kwargs["config"] = plain_cfg
+                        response = client.models.generate_content(**retry_kwargs)
+                    else:
+                        raise
                 self.last_error = ""
                 text = getattr(response, "text", None)
                 return text.strip() if text else None
