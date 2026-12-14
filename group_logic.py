@@ -991,7 +991,15 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                 f"{icon} *{label} Mention in '{group_name}'*\n"
                 f"From: *{sender}*\n"
                 f"Msg: \"{message[:140]}\"\n\n"
-                f"👆 *Udo held silently (no excuse sent).* Open WhatsApp to view and reply."
+                f"👆 *Udo held silently (no excuse sent).* Reply here to quote-reply in '{group_name}', or open WhatsApp to view.",
+                meta={
+                    "source_chat": group_name,
+                    "source_jid": str(getattr(bot, "current_jid", "") or ""),
+                    "is_group": True,
+                    "sender": sender,
+                    "source_msg_id": str(quote_id or meta.get("msg_id") or ""),
+                    "source_text": str(raw_quote_text or message or "")[:240],
+                },
             )
             return "[VIEWONCE_ADMIN_HOLD]" if unseen_kind == "viewonce" else "[VIDEO_ADMIN_HOLD]"
         print(f"   ⏭️ [Unseen Media Skip] '{group_name}': skipping unseen {unseen_kind} message/reaction (0 API calls)")

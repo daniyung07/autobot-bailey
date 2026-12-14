@@ -256,6 +256,25 @@ class UdoDB:
             c.execute('''CREATE INDEX IF NOT EXISTS idx_token_usage_created
                          ON token_usage_logs(created_at DESC)''')
 
+            # 16. Admin Alerts (tracks exact source Group/DM JID, sender, and message ID for direct quote-replies from Admin chat)
+            c.execute('''CREATE TABLE IF NOT EXISTS admin_alerts (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            created_at REAL NOT NULL,
+                            admin_msg_id TEXT DEFAULT '',
+                            source_chat TEXT NOT NULL,
+                            source_jid TEXT DEFAULT '',
+                            is_group INTEGER DEFAULT 0,
+                            sender TEXT DEFAULT '',
+                            source_msg_id TEXT DEFAULT '',
+                            source_text TEXT DEFAULT '',
+                            alert_text TEXT DEFAULT '',
+                            replied INTEGER DEFAULT 0
+                        )''')
+            c.execute('''CREATE INDEX IF NOT EXISTS idx_admin_alerts_created
+                         ON admin_alerts(created_at DESC)''')
+            c.execute('''CREATE INDEX IF NOT EXISTS idx_admin_alerts_admin_msg
+                         ON admin_alerts(admin_msg_id)''')
+
             conn.commit()
         finally:
             conn.close()
@@ -2268,6 +2287,269 @@ class UdoDB:
             lines.append("- No AI calls recorded yet.")
 
         return "\n".join(lines)
+
+    # --- ADMIN ALERTS (EXACT GROUP / DM QUOTE-REPLY TARGETING FROM ADMIN CHAT) ---
+    def add_admin_alert(
+        self,
+        source_chat: str,
+        source_jid: str = "",
+        is_group: bool = False,
+        sender: str = "",
+        source_msg_id: str = "",
+        source_text: str = "",
+        alert_text: str = "",
+        admin_msg_id: str = "",
+        created_at: float = None,
+    ):
+        ts = time.time() if created_at is None else float(created_at)
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    INSERT INTO admin_alerts (
+                        created_at, admin_msg_id, source_chat, source_jid, is_group,
+                        sender, source_msg_id, source_text, alert_text, replied
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                    """,
+                    (
+                        ts,
+                        str(admin_msg_id or "")[:120],
+                        str(source_chat or "")[:140],
+                        str(source_jid or "")[:140],
+                        1 if is_group else 0,
+                        str(sender or "")[:140],
+                        str(source_msg_id or "")[:140],
+                        " ".join(str(source_text or "").split())[:400],
+                        " ".join(str(alert_text or "").split())[:400],
+                    ),
+                )
+                conn.commit()
+                return c.lastrowid
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _admin_alert_row_to_dict(r):
+        if not r:
+            return None
+        return {
+            "id": int(r[0]),
+            "created_at": float(r[1] or 0.0),
+            "admin_msg_id": r[2] or "",
+            "source_chat": r[3] or "",
+            "source_jid": r[4] or "",
+            "is_group": bool(r[5]),
+            "sender": r[6] or "",
+            "source_msg_id": r[7] or "",
+            "source_text": r[8] or "",
+            "alert_text": r[9] or "",
+            "replied": bool(r[10]),
+        }
+
+    def get_admin_alert_by_id(self, alert_id: int):
+        try:
+            aid = int(alert_id)
+        except Exception:
+            return None
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    SELECT id, created_at, admin_msg_id, source_chat, source_jid, is_group,
+                           sender, source_msg_id, source_text, alert_text, replied
+                    FROM admin_alerts
+                    WHERE id = ?
+                    """,
+                    (aid,),
+                )
+                return self._admin_alert_row_to_dict(c.fetchone())
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return None
+
+    def get_admin_alert_by_admin_msg_id(self, admin_msg_id: str):
+        mid = str(admin_msg_id or "").strip()
+        if not mid:
+            return None
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    SELECT id, created_at, admin_msg_id, source_chat, source_jid, is_group,
+                           sender, source_msg_id, source_text, alert_text, replied
+                    FROM admin_alerts
+                    WHERE admin_msg_id = ?
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT 1
+                    """,
+                    (mid,),
+                )
+                return self._admin_alert_row_to_dict(c.fetchone())
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return None
+
+    def get_recent_admin_alerts(self, max_age_sec: int = 7200, limit: int = 8):
+        cutoff = time.time() - max(60, int(max_age_sec or 7200))
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    SELECT id, created_at, admin_msg_id, source_chat, source_jid, is_group,
+                           sender, source_msg_id, source_text, alert_text, replied
+                    FROM admin_alerts
+                    WHERE created_at >= ?
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (cutoff, max(1, int(limit or 8))),
+                )
+                return [self._admin_alert_row_to_dict(r) for r in c.fetchall()]
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return []
+
+    def mark_admin_alert_replied(self, alert_id: int):
+        try:
+            aid = int(alert_id)
+        except Exception:
+            return False
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("UPDATE admin_alerts SET replied = 1 WHERE id = ?", (aid,))
+                conn.commit()
+                return True
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return False
+
+    def find_matching_admin_alert(
+        self,
+        target_hint: str = "",
+        quote_text: str = "",
+        quoted_msg_id: str = "",
+        user_text: str = "",
+        max_age_sec: int = 3600,
+    ):
+        """
+        Finds the exact Admin Alert Daniel is replying to:
+        1. Exact WhatsApp swipe-reply match via quoted_msg_id == admin_msg_id.
+        2. Quote-text match (when Daniel swipe-replied to an alert bubble).
+        3. Name/sender/chat match against recent alerts (prefers unreplied, newest first;
+           supports short prefixes like 'emma' -> 'EMMANUEL Class Rep').
+        """
+        import re as _re
+
+        if quoted_msg_id:
+            exact = self.get_admin_alert_by_admin_msg_id(quoted_msg_id)
+            if exact:
+                return exact
+
+        alerts = self.get_recent_admin_alerts(max_age_sec=max_age_sec, limit=15)
+        if not alerts:
+            return None
+
+        # 2. Match quote_text if Daniel swipe-replied to an alert bubble
+        q_low = str(quote_text or "").strip().lower()
+        if q_low and len(q_low) >= 6:
+            for a in alerts:
+                st = str(a.get("source_text") or "").strip().lower()
+                at = str(a.get("alert_text") or "").strip().lower()
+                sc = str(a.get("source_chat") or "").strip().lower()
+                sn = str(a.get("sender") or "").strip().lower()
+                if (st and len(st) >= 6 and (st[:32] in q_low or q_low[:32] in st)):
+                    return a
+                if (at and len(at) >= 12 and (at[:40] in q_low or q_low[:40] in at)):
+                    return a
+                if sc and sn and (sc in q_low) and (sn[:12] in q_low):
+                    return a
+
+        # 3. Match target_hint or user_text against sender / source_chat (unreplied first, then replied)
+        probe_str = " ".join(x for x in (str(target_hint or "").strip(), str(user_text or "").strip()) if x).lower()
+        if not probe_str:
+            return None
+
+        stop = {
+            "tell", "send", "reply", "answer", "message", "text", "what", "ever", "whatever",
+            "want", "just", "that", "this", "them", "with", "from", "have", "about", "group",
+            "chat", "back", "again", "please", "abeg", "anything", "something", "nothing",
+        }
+        probe_clean = _re.sub(r"[^a-z0-9]", "", probe_str)
+        probe_words = [w for w in _re.findall(r"[a-z0-9]{4,}", probe_str) if w not in stop]
+
+        ordered = [a for a in alerts if not a.get("replied")] + [a for a in alerts if a.get("replied")]
+
+        # 3A. Explicit sender/chat name match ALWAYS wins over generic pronoun fallback
+        # (e.g. 'Tell Emma what ever you want to tell him' must match Emma, NOT a newer alert from someone else!)
+        for a in ordered:
+            s_low = str(a.get("sender") or "").lower()
+            c_low = str(a.get("source_chat") or "").lower()
+            s_clean = _re.sub(r"[^a-z0-9]", "", s_low)
+            c_clean = _re.sub(r"[^a-z0-9]", "", c_low)
+            s_words = [w for w in _re.findall(r"[a-z0-9]{4,}", s_low) if w not in ("class", "group")]
+            c_words = [w for w in _re.findall(r"[a-z0-9]{4,}", c_low) if w not in ("class", "group")]
+
+            # Exact clean match
+            if target_hint:
+                th_clean = _re.sub(r"[^a-z0-9]", "", str(target_hint).lower())
+                if th_clean and len(th_clean) >= 4 and (th_clean in s_clean or s_clean in th_clean or th_clean in c_clean):
+                    return a
+
+            # Prefix/word match (e.g. 'emma' -> 'emmanuel', 'dave' -> 'young dave')
+            for pw in probe_words:
+                if any(sw.startswith(pw) or pw.startswith(sw) for sw in s_words):
+                    return a
+                if any(cw.startswith(pw) or pw.startswith(cw) for cw in c_words):
+                    return a
+                if len(pw) >= 4 and ((s_clean and pw in s_clean) or (c_clean and pw in c_clean)):
+                    return a
+
+        # 3B. Pronoun-only fallback ("reply him", "tell him I'm busy", "answer her") -> latest alert within 15 min
+        pronoun_reply = bool(
+            not target_hint
+            and _re.search(r"\b(?:reply|tell|answer|respond\s+to)\s+(?:him|her|them)\b", probe_str)
+        )
+        if pronoun_reply and ordered and (time.time() - float(ordered[0].get("created_at") or 0.0)) <= 900.0:
+            return ordered[0]
+
+        return None
+
 
 
 

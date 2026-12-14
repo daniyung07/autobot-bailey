@@ -427,7 +427,7 @@ class AIBrain:
 
         # Fallback: clean output itself (covers describe_owner_image, describe_image, wants_full_detail, YouTube follow-ups)
         stripped = txt
-        for tag in ("VISUAL_ANALYSIS", "VIDEO_ANALYSIS", "TRANSCRIPT", "GENERATE_IMAGE", "CROSS_CHAT_SEND"):
+        for tag in ("VISUAL_ANALYSIS", "VIDEO_ANALYSIS", "TRANSCRIPT", "GENERATE_IMAGE", "CROSS_CHAT_SEND", "ALERT_REPLY"):
             try:
                 _, span = cls.extract_bracket_tag(stripped, tag)
                 if span:
@@ -1094,7 +1094,7 @@ class AIBrain:
         if not text or wants_full_detail or is_coding_or_assignment:
             return text, False, ""
         if re.search(
-            r"\[(?:CREATE_PDF|GENERATE_IMAGE|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
+            r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
             text,
             re.IGNORECASE,
         ):
@@ -1513,7 +1513,7 @@ class AIBrain:
         if not txt or full_detail_mode:
             return txt
         if re.search(
-            r"\[(?:CREATE_PDF|GENERATE_IMAGE|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
+            r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
             txt,
             re.IGNORECASE,
         ):
@@ -1586,7 +1586,7 @@ class AIBrain:
         if not txt or "```" in txt:
             return txt
         if re.search(
-            r"\[(?:CREATE_PDF|GENERATE_IMAGE|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
+            r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
             txt,
             re.IGNORECASE,
         ):
@@ -5199,7 +5199,7 @@ class AIBrain:
             pass
 
     def generate_reply(self, chat_name, sender, message, is_must_reply, quote_text=None, image_data=None,
-                       document_path=None, audio_path=None, is_group=False, group_engaged=False):
+                       document_path=None, audio_path=None, is_group=False, group_engaged=False, quoted_msg_id=""):
         existing_ctx = self._get_usage_context()
         active_media_info = str(existing_ctx.get("media_info") or "").strip()
         if not active_media_info:
@@ -5730,11 +5730,47 @@ class AIBrain:
         alarm_rule = "4. **PERSONAL Qs:** If user asks for personal bot details you don't know, output `[PERSONAL_ALARM]`."
 
         if is_admin:
+            alerts_block = ""
+            try:
+                db_ref = getattr(self.history, "db", None)
+                if db_ref is not None and hasattr(db_ref, "get_recent_admin_alerts"):
+                    rec_alerts = db_ref.get_recent_admin_alerts(max_age_sec=7200, limit=6)
+                    matched_al = None
+                    if hasattr(db_ref, "find_matching_admin_alert"):
+                        matched_al = db_ref.find_matching_admin_alert(
+                            quote_text=quote_text or "",
+                            quoted_msg_id=quoted_msg_id or "",
+                            user_text=clean_user_msg,
+                            max_age_sec=3600,
+                        )
+                    if rec_alerts:
+                        al_lines = ["\n*** 📢 RECENT ADMIN ALERTS (QUOTE-REPLY DIRECTLY BACK IN ORIGINAL GROUP OR DM!) ***"]
+                        now_ep = time.time()
+                        for al in rec_alerts:
+                            age_min = max(0, int((now_ep - float(al.get("created_at") or now_ep)) / 60))
+                            scope_lbl = f"GROUP '{al['source_chat']}'" if al.get("is_group") else f"DM '{al['source_chat']}'"
+                            status_lbl = " [already replied]" if al.get("replied") else ""
+                            focus_lbl = " 👈 [LIKELY TARGET OF DANIEL'S REPLY!]" if (matched_al and matched_al.get("id") == al.get("id")) else ""
+                            al_lines.append(
+                                f"- Alert #{al['id']} ({age_min}m ago{status_lbl}): In {scope_lbl}, "
+                                f"sender '{al['sender']}' sent: \"{al['source_text'][:180]}\"{focus_lbl}"
+                            )
+                        alerts_block = "\n".join(al_lines) + "\n"
+            except Exception:
+                alerts_block = ""
+
             boss_instr = (
                 f"\n**👑 ADMIN MODE ACTIVATED ({sender} is your Creator):**\n"
                 "1. **NO SECRETS:** You are talking to your creator. **NEVER** output `[PERSONAL_ALARM]`. Give a chill answer like 'you own the database'.\n"
                 "2. **META-QUESTIONS:** If he asks about your behavior, talk about your code honestly in clean casual English.\n"
                 "3. **TREAT AS EQUAL:** Do NOT ass-kiss. NEVER call him 'Boss', 'Sir', or 'Creator' in your replies. Speak to him like a normal friend.\n"
+                "4. **REPLYING TO ADMIN ALERTS (QUOTE-REPLY IN ORIGINAL GROUP OR DM — CRITICAL!):**\n"
+                "   - If Daniel tells you to reply to / tell / answer someone from a recent Admin Alert below (e.g. 'Tell Emma whatever you want to tell him', 'tell him I was joking', 'reply him yes', or swipe-replying to an alert):\n"
+                "   - **ALWAYS output `[ALERT_REPLY: <Alert ID> | <Natural WhatsApp reply as Daniel>]`** alongside a short confirmation to Daniel (e.g. `alright quote-replied him in IT settings [ALERT_REPLY: 42 | nothing serious, just teasing you]`)!\n"
+                "   - **HOW IT WORKS:** If the alert came from a **GROUP** (like `IT settings`), `[ALERT_REPLY: <ID> | ...]` automatically goes back into **THAT GROUP** and **QUOTE-REPLIES** that person's exact message! If the alert came from a **DM**, it automatically goes back into **THAT DM** and **QUOTE-REPLIES** their exact message!\n"
+                "   - **NEVER** DM someone privately when the alert came from a Group (unless Daniel explicitly says 'DM him' / 'inbox him' / 'privately')!\n"
+                "   - **READ THE REAL CONTEXT FIRST:** Ground your reply in what that person actually said in the alert & connected group/DM chat history — NEVER invent random unrelated messages!\n"
+                f"{alerts_block}"
             )
             alarm_rule = "4. **PERSONAL Qs (ADMIN EXCEPTION):** Do NOT trigger alarms for the Admin. Answer freely or make a joke."
 
@@ -6184,7 +6220,7 @@ class AIBrain:
             "Use your Python/Bash sandbox to verify math/physics/accounting/coding results and Google Search/URL fetch "
             "when up-to-date facts are needed. If an image is attached, inspect every corner thoroughly without summarizing. "
             "OUTPUT RULES: Return ONLY the clean final WhatsApp reply following the prompt's exact persona/length/tags "
-            "(preserve `[CREATE_PDF: <Title> | <Full Content>]`, `[CROSS_CHAT_SEND: <Target> | <Message>]`, and `[VISUAL_ANALYSIS: ...]` if instructed). "
+            "(preserve `[CREATE_PDF: <Title> | <Full Content>]`, `[ALERT_REPLY: <Alert ID> | <Message>]`, `[CROSS_CHAT_SEND: <Target> | <Message>]`, and `[VISUAL_ANALYSIS: ...]` if instructed). "
             "NEVER mention your sandbox, Python scripts, bash commands, or internal tool calls in the final WhatsApp message."
         )
 
@@ -6470,7 +6506,7 @@ class AIBrain:
                 reply_text
                 and not wants_full_detail
                 and not is_coding_or_assignment
-                and not re.search(r"\[(?:CREATE_PDF|GENERATE_IMAGE|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD)", reply_text, re.IGNORECASE)
+                and not re.search(r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD)", reply_text, re.IGNORECASE)
             ):
                 _chat_l = str(chat_name or "").lower()
                 _is_crush = any(v in _chat_l for v in (["royalty", "babe", "my love"] + [x.lower() for x in Config.DM_VIPS]))

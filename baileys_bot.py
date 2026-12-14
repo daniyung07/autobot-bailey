@@ -518,6 +518,7 @@ class BaileysBot:
             print(f"   🛑 [Quote Guard] Aborted send ({res.get('aborted')}) to prevent wrong message tag!")
             return False
         if res and res.get("ok"):
+            self.last_sent_msg_id = str(res.get("id") or "")
             self.pending_read_ids = []
             q_tag = " [Quoted]" if target_reply_id else ""
             print(f"   ✅ [Baileys] Sent{q_tag}: {clean_text}")
@@ -688,17 +689,31 @@ class BaileysBot:
                 pass
         return jid, canonical
 
-    def send_text_to_target(self, target_name: str, text: str, current_chat_jid: str = ""):
+    def send_text_to_target(
+        self,
+        target_name: str,
+        text: str,
+        current_chat_jid: str = "",
+        target_jid_override: str = "",
+        reply_to_id: str = "",
+        expected_quote_text: str = "",
+        is_group: bool = None,
+    ):
         """
-        Sends a cross-chat message directly to another contact or group WITHOUT altering
-        self.current_jid / self.current_contact.
+        Sends a cross-chat message (or native WhatsApp quote-reply) directly to another contact
+        or group WITHOUT altering self.current_jid / self.current_contact.
         Returns (ok: bool, target_jid: str, canonical_name: str, err: str).
         """
         clean_text = str(text or "").strip()
-        if not target_name or not clean_text:
+        if (not target_name and not target_jid_override) or not clean_text:
             return False, "", str(target_name or ""), "empty_target_or_text"
 
-        target_jid, canonical_name = self.resolve_target_info(target_name)
+        target_jid = str(target_jid_override or "").strip()
+        canonical_name = str(target_name or "").strip()
+        if not target_jid:
+            target_jid, resolved_name = self.resolve_target_info(target_name)
+            if resolved_name:
+                canonical_name = resolved_name
         if not target_jid:
             print(f"   ⚠️ [Cross-Chat] Could not resolve target '{target_name}' in WhatsApp directory.")
             return False, "", str(target_name), "target_not_found"
@@ -713,20 +728,28 @@ class BaileysBot:
             return False, target_jid, canonical_name, "rate_limited"
 
         typing_segments = self.pacer.build_typing_segments_ms(clean_text, 1.4)
+        clean_reply_id = str(reply_to_id or "").strip()
         payload = {
             "jid": target_jid,
             "text": clean_text,
             "typing_ms": sum(typing_segments),
-            "typing_segments_ms": typing_segments,
+            "typing_segments": typing_segments,
         }
+        if clean_reply_id:
+            payload["reply_to_id"] = clean_reply_id
+            payload["expected_quote_text"] = str(expected_quote_text or "")
+            payload["require_quote"] = False
+
         res = self._post("/send-text", payload, timeout=max(30.0, (sum(typing_segments) / 1000.0) + 20.0))
         if isinstance(res, dict) and res.get("ok"):
             if hasattr(self.pacer, "record_sent"):
                 self.pacer.record_sent(target_jid)
-            print(f"   🔗 [Cross-Chat] Sent to '{canonical_name}' ({target_jid}): {clean_text[:120]}")
+            q_tag = " [Quoted]" if clean_reply_id else ""
+            scope_tag = " (Group)" if (is_group is True or target_jid.endswith("@g.us")) else ""
+            print(f"   🔗 [Cross-Chat] Sent{q_tag} to '{canonical_name}'{scope_tag} ({target_jid}): {clean_text[:120]}")
             self._emit_activity("out", f"Cross-Chat -> {canonical_name}", clean_text)
             return True, target_jid, canonical_name, ""
-        err = (res or {}).get("error", "send_failed") if isinstance(res, dict) else "send_failed"
+        err = (res or {}).get("error", (res or {}).get("aborted", "send_failed")) if isinstance(res, dict) else "send_failed"
         print(f"   ❌ [Cross-Chat] Send to '{canonical_name}' failed: {err}")
         return False, target_jid, canonical_name, str(err)
 

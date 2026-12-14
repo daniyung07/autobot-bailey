@@ -1282,35 +1282,61 @@ class UdoBaileysProcessor:
                     self.bot.close_chat()
                     return
                 elif _looks_like_admin_forward_command(m["text"]):
-                    print(f"   👑 Admin Send Command Detected: {m['text']}")
-                    targets, msg_to_send, sch_time = self.brain.parse_admin_command(m["text"])
-                    if targets and msg_to_send:
-                        valid_targets = []
-                        for tgt in targets:
-                            # Never bounce outbound send commands back to admin self-chat
-                            resolved_jid = self.bot._resolve_target_to_jid(tgt)
-                            if resolved_jid and resolved_jid != resolved_chat_jid:
-                                valid_targets.append(tgt)
-                        if valid_targets:
-                            for tgt in valid_targets:
-                                db.add_scheduled_message(tgt, msg_to_send, sch_time or 0)
-                            target_names_str = ", ".join(valid_targets)
-                            if sch_time:
-                                time_fmt = datetime.fromtimestamp(sch_time).strftime("%I:%M %p")
-                                self.bot.send_msg(
-                                    f"✅ Scheduled to send to {target_names_str} at {time_fmt}.",
-                                    reply_to_id=m["id"],
-                                    is_group=False,
-                                )
-                            else:
-                                self.bot.send_msg(
-                                    f"✅ Queued to send immediately to {target_names_str}.",
-                                    reply_to_id=m["id"],
-                                    is_group=False,
-                                )
-                            return
-                    # Not a valid third-party forward command — fall through to normal DM chat!
-                    print("   💬 Not a third-party forward command; handling as normal DM.")
+                    # If Daniel is replying to a recent Admin Alert (swipe-reply, open-ended 'whatever you want',
+                    # or naming someone from a recent group/DM alert without explicitly asking for a private DM or schedule),
+                    # let handle_dm handle it so Udo QUOTE-REPLIES the exact original message in that Group or DM!
+                    raw_admin_txt = str(m.get("text") or "")
+                    low_admin_txt = raw_admin_txt.lower()
+                    explicit_sched_or_dm = bool(
+                        re.search(r"\b(?:by\s+\d|at\s+\d|tomorrow|tonight|later|in\s+\d+\s*(?:min|hr|hour)|privately|private\s+chat|his\s+dm|her\s+dm|their\s+dm|inbox)\b", low_admin_txt)
+                    )
+                    is_open_compose = bool(
+                        re.search(r"\b(?:whatever\s+you\s+want|what\s+ever\s+you\s+want|anything\s+you\s+want|reply\s+(?:him|her|them)|answer\s+(?:him|her|them))\b", low_admin_txt)
+                    )
+                    has_admin_quote = bool(m.get("quoted_msg_id") or m.get("quote"))
+                    matched_recent_alert = None
+                    if not explicit_sched_or_dm:
+                        matched_recent_alert = db.find_matching_admin_alert(
+                            quote_text=m.get("quote") or "",
+                            quoted_msg_id=m.get("quoted_msg_id") or "",
+                            user_text=raw_admin_txt,
+                            max_age_sec=3600,
+                        )
+                    if has_admin_quote or is_open_compose or matched_recent_alert:
+                        print(
+                            f"   🔗 [Admin Alert Reply] Routing '{raw_admin_txt[:60]}' to smart DM handler "
+                            f"(matched_alert=#{matched_recent_alert['id'] if matched_recent_alert else 'none'}) for exact quote-reply."
+                        )
+                    else:
+                        print(f"   👑 Admin Send Command Detected: {m['text']}")
+                        targets, msg_to_send, sch_time = self.brain.parse_admin_command(m["text"])
+                        if targets and msg_to_send:
+                            valid_targets = []
+                            for tgt in targets:
+                                # Never bounce outbound send commands back to admin self-chat
+                                resolved_jid = self.bot._resolve_target_to_jid(tgt)
+                                if resolved_jid and resolved_jid != resolved_chat_jid:
+                                    valid_targets.append(tgt)
+                            if valid_targets:
+                                for tgt in valid_targets:
+                                    db.add_scheduled_message(tgt, msg_to_send, sch_time or 0)
+                                target_names_str = ", ".join(valid_targets)
+                                if sch_time:
+                                    time_fmt = datetime.fromtimestamp(sch_time).strftime("%I:%M %p")
+                                    self.bot.send_msg(
+                                        f"✅ Scheduled to send to {target_names_str} at {time_fmt}.",
+                                        reply_to_id=m["id"],
+                                        is_group=False,
+                                    )
+                                else:
+                                    self.bot.send_msg(
+                                        f"✅ Queued to send immediately to {target_names_str}.",
+                                        reply_to_id=m["id"],
+                                        is_group=False,
+                                    )
+                                return
+                        # Not a valid third-party forward command — fall through to normal DM chat!
+                        print("   💬 Not a third-party forward command; handling as normal DM.")
                 elif msg_text_lower.startswith(("save contact ", "add contact ", "update contact ", "save number ")):
                     from bot_utils import resolve_contact_name
                     cmd_text = m["text"]
@@ -1366,7 +1392,15 @@ class UdoBaileysProcessor:
                     if not is_group or is_direct_mention:
                         ctx_label = f"Group: {contact}" if is_group else "DM"
                         AdminNotifier.queue_notification(
-                            f"💤 *Missed Msg ({ctx_label}):*\nFrom: {m['sender']}\nMsg: {m['text'][:150]}"
+                            f"💤 *Missed Msg ({ctx_label}):*\nFrom: {m['sender']}\nMsg: {m['text'][:150]}",
+                            meta={
+                                "source_chat": contact,
+                                "source_jid": resolved_chat_jid or chat_jid,
+                                "is_group": bool(is_group),
+                                "sender": m["sender"],
+                                "source_msg_id": m.get("id") or "",
+                                "source_text": (m.get("raw_text") or m.get("text") or "")[:240],
+                            },
                         )
             AdminNotifier.process_notifications(self.bot)
             return
@@ -1461,7 +1495,15 @@ class UdoBaileysProcessor:
                     is_explicit_mention_m = bool(m.get("mentioned_bot")) or self._has_nickname_mention(m.get("text", ""))
                     if not is_admin_sender and is_explicit_mention_m:
                         AdminNotifier.queue_notification(
-                            f"📢 *Mentioned in '{contact}' by {m['sender']}*:\n\"{m['text'][:140]}\""
+                            f"📢 *Mentioned in '{contact}' by {m['sender']}*:\n\"{m['text'][:140]}\"",
+                            meta={
+                                "source_chat": contact,
+                                "source_jid": resolved_chat_jid or chat_jid,
+                                "is_group": True,
+                                "sender": m["sender"],
+                                "source_msg_id": m.get("id") or "",
+                                "source_text": (m.get("raw_text") or m.get("text") or "")[:240],
+                            },
                         )
             else:
                 is_question = any(
@@ -1498,6 +1540,7 @@ class UdoBaileysProcessor:
                         should_quote=should_quote,
                         media_seconds=int(m.get("media_seconds") or 0),
                         newer_dm_probe=lambda _seq=dm_seq_m, _jid=chat_jid: self.get_newer_dm_msg_count(_jid, _seq),
+                        quoted_msg_id=m.get("quoted_msg_id") or "",
                     )
                 finally:
                     self.brain.clear_usage_context()

@@ -15,18 +15,20 @@ class AdminNotifier:
     _lock = threading.RLock()
 
     @classmethod
-    def queue_notification(cls, message):
-        """Adds a message to the notification queue (thread-safe)."""
+    def queue_notification(cls, message, meta: dict = None):
+        """Adds a message (and optional source alert metadata) to the notification queue (thread-safe)."""
         if not message:
             return
+        clean_meta = dict(meta) if isinstance(meta, dict) else None
         with cls._lock:
-            if message not in cls._queue:
-                cls._queue.append(message)
+            existing_msgs = [item[0] if isinstance(item, tuple) else item for item in cls._queue]
+            if message not in existing_msgs:
+                cls._queue.append((message, clean_meta))
                 print(f"   📥 Queued Admin Notification: {message[:55].replace(chr(10), ' ')}...")
 
     @classmethod
     def process_notifications(cls, bot, admin_name="Nexus-prime"):
-        """Searches for the admin, sends all queued messages, and restores prior chat context."""
+        """Searches for the admin, sends all queued messages, persists replyable alerts, and restores prior chat context."""
         with cls._lock:
             if not cls._queue:
                 return
@@ -55,13 +57,20 @@ class AdminNotifier:
 
             # 4. Send all queued messages
             hist_mgr = None
+            db_ref = None
             try:
                 from data_managers import HistoryManager
                 hist_mgr = HistoryManager()
+                db_ref = getattr(hist_mgr, "db", None)
             except Exception:
                 hist_mgr = None
+                db_ref = None
 
-            for msg in pending:
+            for entry in pending:
+                if isinstance(entry, tuple):
+                    msg, meta = entry[0], (entry[1] if len(entry) > 1 and isinstance(entry[1], dict) else None)
+                else:
+                    msg, meta = entry, None
                 raw_msg = str(msg or "").strip()
                 # Telemetry/usage cards already carry their own clear header; avoid false emergency sirens
                 is_telemetry_card = raw_msg.startswith(("📊", "🖼️", "🎙️", "🎬", "📄"))
@@ -69,7 +78,27 @@ class AdminNotifier:
                     final_msg = raw_msg
                 else:
                     final_msg = f"🚨 *UDO SYSTEM ALERT* 🚨\n\n{raw_msg}"
+                if hasattr(bot, "last_sent_msg_id"):
+                    bot.last_sent_msg_id = ""
                 bot.send_msg(final_msg, typing_time=0.0)
+                admin_sent_id = str(getattr(bot, "last_sent_msg_id", "") or "").strip()
+
+                alert_id = None
+                if (not is_telemetry_card) and meta and meta.get("source_chat") and db_ref is not None and hasattr(db_ref, "add_admin_alert"):
+                    try:
+                        alert_id = db_ref.add_admin_alert(
+                            source_chat=str(meta.get("source_chat") or "").strip(),
+                            source_jid=str(meta.get("source_jid") or "").strip(),
+                            is_group=bool(meta.get("is_group", False)),
+                            sender=str(meta.get("sender") or "").strip(),
+                            source_msg_id=str(meta.get("source_msg_id") or "").strip(),
+                            source_text=str(meta.get("source_text") or "").strip(),
+                            alert_text=raw_msg[:360],
+                            admin_msg_id=admin_sent_id,
+                        )
+                    except Exception:
+                        alert_id = None
+
                 # Persist operational alerts (mentions, alarms, deliveries) to Admin chat history
                 # so replying right under an alert gives Udo full context of who/which group was alerted.
                 if (not is_telemetry_card) and hist_mgr is not None and raw_msg:
@@ -77,7 +106,12 @@ class AdminNotifier:
                         compact_alert = " | ".join(
                             ln.strip() for ln in raw_msg.splitlines() if ln.strip()
                         )[:320]
-                        hist_mgr.save_chat(admin_name, "Me", f"[Admin Alert]: {compact_alert}")
+                        if alert_id and meta:
+                            scope_lbl = "GROUP" if meta.get("is_group") else "DM"
+                            prefix = f"[Admin Alert #{alert_id} | {scope_lbl} '{meta.get('source_chat')}' | From: {meta.get('sender') or meta.get('source_chat')}]: "
+                        else:
+                            prefix = "[Admin Alert]: "
+                        hist_mgr.save_chat(admin_name, "Me", prefix + compact_alert)
                     except Exception:
                         pass
                 time.sleep(0.6)

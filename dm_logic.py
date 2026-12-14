@@ -64,22 +64,32 @@ def _extract_balanced_tag(text: str, tag_name: str):
     return text[body_start:].strip(), text[start:]
 
 
-def deliver_generated_media(bot, brain, sender, reply, quote_id=None, is_admin=False):
+def deliver_generated_media(
+    bot,
+    brain,
+    sender,
+    reply,
+    quote_id=None,
+    is_admin=False,
+    admin_user_msg: str = "",
+    admin_quote_text: str = "",
+    admin_quoted_msg_id: str = "",
+):
     """
-    Executes [CROSS_CHAT_SEND: <target> | <message>], [GENERATE_IMAGE: <prompt>], and
-    [CREATE_PDF: <title> | <content>] tags from AI output natively via Baileys.
+    Executes [ALERT_REPLY: <alert_id> | <message>], [CROSS_CHAT_SEND: <target> | <message>],
+    [GENERATE_IMAGE: <prompt>], and [CREATE_PDF: <title> | <content>] tags natively via Baileys.
     Returns (handled: bool, summary_or_clean_reply: str).
     """
-    if not reply or (not re.search(r"\[(?:CROSS_CHAT_SEND|GENERATE_IMAGE|CREATE_PDF)\s*:", reply, re.IGNORECASE)):
+    if not reply or (not re.search(r"\[(?:ALERT_REPLY|CROSS_CHAT_SEND|GENERATE_IMAGE|CREATE_PDF)\s*:", reply, re.IGNORECASE)):
         return False, reply
 
     handled_any = False
     summaries = []
     remaining = reply
 
-    # 0. Handle [CROSS_CHAT_SEND: <Target Name or Phone> | <Message>] (up to 2 per turn)
     current_chat = str(getattr(bot, "current_contact", "") or sender or "").strip()
     current_jid = str(getattr(bot, "current_jid", "") or "").strip()
+    db_ref = getattr(getattr(brain, "history", None), "db", None)
     cc_sent_count = 0
     cc_failed = []
     cc_blocked_financial = False
@@ -88,7 +98,84 @@ def deliver_generated_media(bot, brain, sender, reply, quote_id=None, is_admin=F
         r"account\s+(?:number|details)|acct\s+no|aza|opay|palmpay|moniepoint|kuda)\b",
         re.IGNORECASE,
     )
+    explicit_private_dm_re = re.compile(
+        r"(?:^\s*dm\s+\w+|\b(?:dm\s+(?:him|her|them)|send\s+(?:a\s+)?dm|in\s+(?:his|her|their)\s+dm|inbox|privately|private\s+chat|direct\s+message)\b)",
+        re.IGNORECASE,
+    )
 
+    def _send_alert_quote_reply(alert_obj: dict, out_text: str) -> bool:
+        nonlocal handled_any, cc_sent_count
+        if not alert_obj or not out_text or not hasattr(bot, "send_text_to_target"):
+            return False
+        src_chat = str(alert_obj.get("source_chat") or "").strip()
+        src_jid = str(alert_obj.get("source_jid") or "").strip()
+        src_is_grp = bool(alert_obj.get("is_group", False)) or src_jid.endswith("@g.us")
+        src_sender = str(alert_obj.get("sender") or src_chat).strip()
+        src_msg_id = str(alert_obj.get("source_msg_id") or "").strip()
+        src_text = str(alert_obj.get("source_text") or "").strip()
+
+        ok, target_jid, canonical_target, err = bot.send_text_to_target(
+            src_chat,
+            out_text,
+            current_chat_jid=current_jid,
+            target_jid_override=src_jid,
+            reply_to_id=src_msg_id,
+            expected_quote_text=src_text,
+            is_group=src_is_grp,
+        )
+        if ok:
+            handled_any = True
+            cc_sent_count += 1
+            final_target = canonical_target or src_chat
+            scope_lbl = f"{src_sender} in {final_target}" if src_is_grp else final_target
+            summaries.append(f"[Quote-Replied -> {scope_lbl}: {out_text[:60]}]")
+            try:
+                q_line = f"{src_sender}|{src_text[:120]}" if src_text else None
+                brain.history.save_chat(final_target, "Me", out_text, quote=q_line)
+            except Exception as hist_err:
+                print(f"   ⚠️ [Alert Reply] Could not save target history for '{final_target}': {hist_err}")
+            if db_ref is not None and hasattr(db_ref, "mark_admin_alert_replied") and alert_obj.get("id"):
+                try:
+                    db_ref.mark_admin_alert_replied(int(alert_obj["id"]))
+                except Exception:
+                    pass
+            return True
+        print(f"   ⚠️ [Alert Reply] Failed to quote-reply in '{src_chat}': {err}")
+        cc_failed.append((src_chat or src_sender, str(err or "failed")))
+        return False
+
+    # 0A. Handle [ALERT_REPLY: <Alert ID or Name> | <Message>] (Admin quote-reply back to original Group or DM!)
+    for _ in range(2):
+        raw_ar, ar_span = _extract_balanced_tag(remaining, "ALERT_REPLY")
+        if not ar_span:
+            break
+        remaining = remaining.replace(ar_span, "", 1).strip()
+        if not is_admin or not raw_ar or "|" not in raw_ar:
+            continue
+        raw_ref, out_msg = [p.strip() for p in raw_ar.split("|", 1)]
+        if not raw_ref or not out_msg:
+            continue
+
+        matched_alert = None
+        if db_ref is not None:
+            m_num = re.fullmatch(r"#?(\d+)", raw_ref.strip())
+            if m_num and hasattr(db_ref, "get_admin_alert_by_id"):
+                matched_alert = db_ref.get_admin_alert_by_id(int(m_num.group(1)))
+            if not matched_alert and hasattr(db_ref, "find_matching_admin_alert"):
+                matched_alert = db_ref.find_matching_admin_alert(
+                    target_hint=raw_ref if not m_num else "",
+                    quote_text=admin_quote_text,
+                    quoted_msg_id=admin_quoted_msg_id,
+                    user_text=admin_user_msg,
+                    max_age_sec=7200,
+                )
+
+        if matched_alert:
+            _send_alert_quote_reply(matched_alert, out_msg)
+        else:
+            cc_failed.append((raw_ref, "alert_not_found"))
+
+    # 0B. Handle [CROSS_CHAT_SEND: <Target Name or Phone> | <Message>] (up to 2 per turn)
     for _ in range(2):
         raw_cc, cc_span = _extract_balanced_tag(remaining, "CROSS_CHAT_SEND")
         if not cc_span:
@@ -116,6 +203,32 @@ def deliver_generated_media(bot, brain, sender, reply, quote_id=None, is_admin=F
             cc_failed.append((target_name, "Cross-chat delivery unsupported on this engine"))
             continue
 
+        # SMART ADMIN ALERT AUTO-REDIRECT:
+        # If Admin replied under/about a recent Group or DM Alert (e.g. 'Tell Emma whatever you want' right after
+        # 'Mentioned in IT settings by EMMANUEL') and did NOT explicitly ask for a private DM, automatically
+        # quote-reply the exact original message in that Group (or DM) instead of sending a random unquoted DM!
+        if (
+            is_admin
+            and db_ref is not None
+            and hasattr(db_ref, "find_matching_admin_alert")
+            and not explicit_private_dm_re.search(str(admin_user_msg or ""))
+        ):
+            auto_alert = db_ref.find_matching_admin_alert(
+                target_hint=target_name,
+                quote_text=admin_quote_text,
+                quoted_msg_id=admin_quoted_msg_id,
+                user_text=admin_user_msg,
+                max_age_sec=3600,
+            )
+            if auto_alert:
+                scope_str = "Group" if auto_alert.get("is_group") else "DM"
+                print(
+                    f"   🎯 [Alert Auto-Redirect] Routing Admin reply for '{target_name}' -> "
+                    f"QUOTE-REPLY in '{auto_alert['source_chat']}' ({scope_str}, Alert #{auto_alert['id']})"
+                )
+                _send_alert_quote_reply(auto_alert, out_msg)
+                continue
+
         ok, target_jid, canonical_target, err = bot.send_text_to_target(
             target_name,
             out_msg,
@@ -134,7 +247,6 @@ def deliver_generated_media(bot, brain, sender, reply, quote_id=None, is_admin=F
 
             # Track or complete open cross-chat relays in SQLite
             try:
-                db_ref = getattr(brain.history, "db", None)
                 if db_ref is not None:
                     open_for_cur = db_ref.get_open_relays_for_target(current_chat, current_jid)
                     t_clean = re.sub(r"[^a-z0-9]", "", final_target.lower())
@@ -169,7 +281,7 @@ def deliver_generated_media(bot, brain, sender, reply, quote_id=None, is_admin=F
         if any(tok in bad_err.lower() for tok in ("not found", "could not find", "resolve")):
             remaining = f"i couldnt find {bad_target} on my whatsapp"
         elif not remaining:
-            remaining = f"tried texting {bad_target} but it didnt go through right now"
+            remaining = f"tried replying {bad_target} but it didnt go through right now"
 
     # 1. Handle [GENERATE_IMAGE: <prompt>]
     img_prompt, img_span = _extract_balanced_tag(remaining, "GENERATE_IMAGE")
@@ -277,7 +389,7 @@ def deliver_generated_media(bot, brain, sender, reply, quote_id=None, is_admin=F
                     remaining = "pdf generation hit small issue, try again"
 
     # Strip any stray unclosed tags defensively
-    for stray_tag in ("CROSS_CHAT_SEND", "GENERATE_IMAGE", "CREATE_PDF"):
+    for stray_tag in ("ALERT_REPLY", "CROSS_CHAT_SEND", "GENERATE_IMAGE", "CREATE_PDF"):
         _, span = _extract_balanced_tag(remaining, stray_tag)
         while span:
             remaining = remaining.replace(span, "", 1).strip()
@@ -555,8 +667,18 @@ def _is_benign_dm_closer(message: str) -> bool:
 
 
 def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=None, document_path=None, audio_path=None,
-              quote_id=None, quote_text=None, should_quote=False, media_seconds=0, newer_dm_probe=None):
+              quote_id=None, quote_text=None, should_quote=False, media_seconds=0, newer_dm_probe=None, quoted_msg_id=""):
     print(f"   👤 Processing DM Logic for: {contact}")
+
+    def _dm_alert_meta(src_text=None):
+        return {
+            "source_chat": contact,
+            "source_jid": str(getattr(bot, "current_jid", "") or ""),
+            "is_group": False,
+            "sender": sender,
+            "source_msg_id": str(quote_id or ""),
+            "source_text": str(src_text if src_text is not None else (message or ""))[:240],
+        }
 
     # --- CONTACT LIST AUTO-INGESTION & LEARNING ---
     try:
@@ -616,7 +738,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             print(f"   ⚠️ Could not mark unread: {e}")
         preview_text = message[:120] if message else "(Attachment / Sticker)"
         AdminNotifier.queue_notification(
-            f"👑 *Royalty Message Received:*\nFrom: *{sender}* ({contact})\nMessage: \"{preview_text}\"\n\n👆 *Udo suppressed reply.* Please reply manually!"
+            f"👑 *Royalty Message Received:*\nFrom: *{sender}* ({contact})\nMessage: \"{preview_text}\"\n\n👆 *Udo suppressed reply.* Please reply manually!",
+            meta=_dm_alert_meta(preview_text),
         )
         return "[VIP_MANUAL_HOLD]"
 
@@ -692,7 +815,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                     f"🎮 *eFootball Match Challenge!*\n"
                     f"From: *{sender}* ({contact})\n"
                     f"Msg: \"{preview_text}\"\n\n"
-                    f"👆 *Udo held the chat unread.* Open your phone to drop code and play!"
+                    f"👆 *Udo held the chat unread.* Open your phone to drop code and play!",
+                    meta=_dm_alert_meta(preview_text),
                 )
                 return "[GAME_MANUAL_HOLD]"
 
@@ -709,7 +833,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             f"💰 *Money / Account / Payment Msg Held Unread!*\n"
             f"From: *{sender}* ({contact})\n"
             f"Msg: \"{preview_text}\"\n\n"
-            f"👆 *Udo suppressed auto-reply* (never asks for account details or quotes prices). Open WhatsApp to handle this personally!"
+            f"👆 *Udo suppressed auto-reply* (never asks for account details or quotes prices). Open WhatsApp to handle this personally!",
+            meta=_dm_alert_meta(preview_text),
         )
         return "[FINANCIAL_MANUAL_HOLD]"
 
@@ -755,7 +880,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                     f"💰 *Money / Account / Payment Nudge Held Unread!*\n"
                     f"From: *{sender}* ({contact})\n"
                     f"Quoted: \"{q_body[:140]}\" (Nudge: \"{msg_stripped}\")\n\n"
-                    f"👆 *Udo suppressed auto-reply* for your manual response."
+                    f"👆 *Udo suppressed auto-reply* for your manual response.",
+                    meta=_dm_alert_meta(q_body),
                 )
                 return "[FINANCIAL_MANUAL_HOLD]"
 
@@ -782,7 +908,9 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 ])
                 bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
                 AdminNotifier.queue_notification(
-                    f"🎤 *Long Voice Note ({dur_fmt})* from *{sender}*\nChat: {contact}\nSkipped auto-download (> 1 min limit).\n\n👆 Listen and reply on your phone.")
+                    f"🎤 *Long Voice Note ({dur_fmt})* from *{sender}*\nChat: {contact}\nSkipped auto-download (> 1 min limit).\n\n👆 Listen and reply on your phone.",
+                    meta=_dm_alert_meta(f"[Voice Note {dur_fmt}]"),
+                )
                 return f"VOICENOTE::{sender}"
             reason = "Disabled in Config" if not audio_enabled else "Audio file unavailable/download failed"
             print(f"   🎤 Voice Note fallback ({reason}). Skipping Brain.")
@@ -794,7 +922,9 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             ])
             bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
             AdminNotifier.queue_notification(
-                f"🎤 *Voice Note* from *{sender}*\nChat: {contact}\nContext: {message[:80] or '(no text)'}\n\n👆 You may need to listen and reply.")
+                f"🎤 *Voice Note* from *{sender}*\nChat: {contact}\nContext: {message[:80] or '(no text)'}\n\n👆 You may need to listen and reply.",
+                meta=_dm_alert_meta(),
+            )
             return f"VOICENOTE::{sender}"
 
     if "[Video Attached]" in message:
@@ -806,7 +936,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         AdminNotifier.queue_notification(
             f"🎥 *Video* from *{sender}* ({contact})\n"
             f"Context: {message[:100] or '(no caption)'}\n\n"
-            f"👆 *Udo held silently unread (no excuse sent).* Watch and reply on your phone."
+            f"👆 *Udo held silently unread (no excuse sent).* Watch and reply on your phone.",
+            meta=_dm_alert_meta(),
         )
         return "[VIDEO_ADMIN_HOLD]"
 
@@ -818,7 +949,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             pass
         AdminNotifier.queue_notification(
             f"🙈 *View Once* from *{sender}* ({contact})\n\n"
-            f"👆 *Udo held silently unread (no excuse sent).* Open on your phone to view and reply."
+            f"👆 *Udo held silently unread (no excuse sent).* Open on your phone to view and reply.",
+            meta=_dm_alert_meta("[View Once]"),
         )
         return "[VIEWONCE_ADMIN_HOLD]"
 
@@ -827,7 +959,9 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         reply = random.choice(["cant open this file rn", "send a screenshot?", "whats inside the file?"])
         bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
         AdminNotifier.queue_notification(
-            f"📄 *Document* from *{sender}*\nChat: {contact}\nFile: {message[:80]}\n\n👆 They sent a file. You may need to open and respond.")
+            f"📄 *Document* from *{sender}*\nChat: {contact}\nFile: {message[:80]}\n\n👆 They sent a file. You may need to open and respond.",
+            meta=_dm_alert_meta(),
+        )
         return "[Document Notified]"
 
     if "[Sticker]" in message:
@@ -928,7 +1062,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         image_data=img_to_analyze,
         document_path=document_path,
         audio_path=audio_path,
-        is_group=False
+        is_group=False,
+        quoted_msg_id=quoted_msg_id,
     )
 
     # --- 5. EXECUTE REPLY (With Silent Ignore, Closer Restraint & Newer-Message Supersede Guard) ---
@@ -942,7 +1077,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 f"🎮 *eFootball Match Challenge!*\n"
                 f"From: *{sender}* ({contact})\n"
                 f"Msg: \"{message[:120]}\"\n\n"
-                f"👆 *Udo held the chat unread.* Open your phone to drop code and play!"
+                f"👆 *Udo held the chat unread.* Open your phone to drop code and play!",
+                meta=_dm_alert_meta(),
             )
             return "[GAME_MANUAL_HOLD]"
 
@@ -974,7 +1110,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             AdminNotifier.queue_notification(
                 f"⚠️ *Unreplied Message from {sender}* ({contact}):\n"
                 f"\"{message[:160]}\"\n\n"
-                f"👆 Bot stayed silent / ignored. Chat marked unread so you are aware."
+                f"👆 Bot stayed silent / ignored. Chat marked unread so you are aware.",
+                meta=_dm_alert_meta(),
             )
         return None
 
@@ -994,7 +1131,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 f"🚨 *Sensitive / Financial DM Held Unread!*\n"
                 f"From: *{sender}* ({contact})\n"
                 f"Msg: \"{message[:140]}\"{transcript_note}\n\n"
-                f"👆 *Udo suppressed reply & kept chat unread* for your manual response."
+                f"👆 *Udo suppressed reply & kept chat unread* for your manual response.",
+                meta=_dm_alert_meta(),
             )
         return "[SILENT_ALARM]"
 
@@ -1022,6 +1160,9 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         reply=reply,
         quote_id=quote_id if should_quote else None,
         is_admin=is_super_admin,
+        admin_user_msg=message if is_super_admin else "",
+        admin_quote_text=(quote_text or "") if is_super_admin else "",
+        admin_quoted_msg_id=(quoted_msg_id or "") if is_super_admin else "",
     )
     if media_handled:
         return media_result
@@ -1090,7 +1231,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 f"From: *{sender}* ({contact})\n"
                 f"Msg: \"{message[:120]}\"\n"
                 f"Udo replied: \"{reply[:100]}\"\n\n"
-                f"👆 Reply directly on your phone if you actually want to share your exact building/classroom or drop a WhatsApp pin."
+                f"👆 Reply directly on your phone if you actually want to share your exact building/classroom or drop a WhatsApp pin.",
+                meta=_dm_alert_meta(),
             )
         elif is_external_link_action_request(message):
             direct_urls = brain.extract_urls(message) if hasattr(brain, "extract_urls") else []
@@ -1107,7 +1249,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                     f"Msg: \"{message[:120]}\"\n"
                     f"Link: {link_url}\n"
                     f"Udo replied: \"{reply[:100]}\"\n\n"
-                    f"👆 Tap the link on your phone to actually like, subscribe, or follow!"
+                    f"👆 Tap the link on your phone to actually like, subscribe, or follow!",
+                    meta=_dm_alert_meta(),
                 )
 
     return reply
