@@ -638,6 +638,68 @@ class AIBrain:
         ])
 
     @staticmethod
+    def _guard_captain_obvious_reply(
+        text: str,
+        visual_context: str = "",
+        user_message: str = "",
+        is_group: bool = False,
+        wants_full_detail: bool = False,
+        is_coding_or_assignment: bool = False,
+    ):
+        """
+        Post-generation Common Sense guardrail (especially vital when overflow models like
+        Gemma 4 handle a screenshot). Catches absurd 'Captain Obvious' AI replies such as:
+        - verifying/affirming that a calculator app did arithmetic correctly ('that math is actually correct')
+        - narrating obvious surface facts ('this is a screenshot', 'nice screenshot', 'I see numbers')
+        Returns (safe_text, triggered: bool, reason: str).
+        """
+        if not text or wants_full_detail or is_coding_or_assignment:
+            return text, False, ""
+        if re.search(
+            r"\[(?:CREATE_PDF|GENERATE_IMAGE|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
+            text,
+            re.IGNORECASE,
+        ):
+            return text, False, ""
+
+        low = re.sub(r"\s+", " ", str(text).lower()).strip()
+        vis_low = str(visual_context or "").lower()
+        u_low = str(user_message or "").lower()
+
+        # 1. Calculator app screenshot + bot grading the calculator's arithmetic!
+        is_calc_visual = any(tok in vis_low for tok in ("calculator", "calc app", "keypad"))
+        verifies_math = bool(
+            re.search(
+                r"\b(?:that|the|ur|your)?\s*(?:math|maths|calculation|arithmetic|sum|total|answer|equation|numbers?)\s+"
+                r"(?:is|are|looks?|seems?)\s+(?:actually\s+|indeed\s+|totally\s+|completely\s+)?(?:correct|right|accurate|valid|true)\b"
+                r"|\b(?:math|maths|calculation)\s+(?:checks?\s+out|adds?\s+up\s+correctly|is\s+spot\s+on)\b"
+                r"|\b(?:calculated|multiplied|added)\s+correctly\b",
+                low,
+            )
+        )
+        # Only suppress when user wasn't explicitly asking "is this math right?"
+        user_asked_check = bool(re.search(r"\b(?:correct|right|wrong|check\s+my\s+math|did\s+i\s+calculate)\b", u_low))
+        if verifies_math and not user_asked_check and (is_calc_visual or len(low.split()) <= 10):
+            if is_group:
+                return "[IGNORE]", True, "captain_obvious_calculator_math"
+            return "wait whats that calculation for", True, "captain_obvious_calculator_math"
+
+        # 2. Pure robotic surface narration of a screenshot/image
+        surface_narration = bool(
+            re.fullmatch(
+                r"(?:(?:that(?:'s|s)?|this\s+is)\s+(?:a\s+)?(?:screenshot|photo|image|picture|calculator(?:\s+screenshot)?|phone\s+screen)|"
+                r"nice\s+(?:screenshot|image|photo|picture)|i\s+see\s+(?:a\s+)?(?:screenshot|calculator|numbers?))\.?!?$",
+                low,
+            )
+        )
+        if surface_narration:
+            if is_group:
+                return "[IGNORE]", True, "captain_obvious_image_narration"
+            return "whats this for", True, "captain_obvious_image_narration"
+
+        return text, False, ""
+
+    @staticmethod
     def _guess_audio_mime(audio_path: str) -> str:
         ext = os.path.splitext(str(audio_path or "").lower())[1]
         return {
@@ -1146,7 +1208,7 @@ class AIBrain:
 
         def _warm():
             for key in keys_snapshot:
-                for t_ms in (12_000, 45_000, 120_000, 10_000):
+                for t_ms in (12_000, 20_000, 45_000, 120_000, 10_000):
                     try:
                         self._make_genai_client(key, timeout_ms=t_ms)
                     except Exception:
@@ -3305,7 +3367,8 @@ class AIBrain:
         active_youtube_url = str(youtube_url or "").strip() or None
         active_prompt = prompt_text
         deep_thinking = bool(document_path or active_youtube_url)
-        is_heavy_turn = bool(deep_work or long_output or audio_path or document_path or active_youtube_url or image_data)
+        is_heavy_turn = bool(deep_work or long_output or audio_path or document_path or active_youtube_url)
+        is_casual_image_turn = bool(image_data and not is_heavy_turn)
         if deep_work:
             call_timeout_ms = 120_000
             max_main_budget = 180.0
@@ -3313,6 +3376,9 @@ class AIBrain:
         elif is_heavy_turn:
             call_timeout_ms = 45_000
             max_main_budget = 90.0
+        elif is_casual_image_turn:
+            call_timeout_ms = 20_000
+            max_main_budget = 55.0
         else:
             call_timeout_ms = 12_000
             max_main_budget = 38.0
@@ -4678,18 +4744,19 @@ class AIBrain:
                     print("   👀 Visual photo detected. Feeding directly into unified multimodal reply (exhaustive hidden visual memory).")
                     if is_bare_image and is_group:
                         bare_img_intent_note = (
-                            "GROUP IMAGE CONTEXT (NO CAPTION): Inspect what is shown in this image in light of recent HISTORY (what were they just discussing or checking?). "
-                            "Reply in ONE brief natural sentence directly addressing their point in context (e.g. if it's a screenshot showing the wrong plan/price/option, briefly tell them what to check/do instead; if it's a meme or eFootball squad, drop a short casual reaction). "
-                            "STRICTLY NEVER transcribe status bars, battery icons, navigation bars, markdown headers, or full UI lists in your visible reply. "
-                            "If it is unrelated to the ongoing chat and nobody tagged you directly, output `[IGNORE]` — do NOT randomly ask 'whats this for?' in a group unless tagged. "
+                            "GROUP IMAGE CONTEXT (NO CAPTION — USE COMMON SENSE!): Inspect what is shown in this image in light of recent HISTORY (what were they just discussing or calculating?). "
+                            "Reply in ONE brief natural sentence addressing the REAL-WORLD point in context (e.g., if it's a calculator screenshot showing savings/cost like 2000x52x6=624,000, NEVER say 'that math is correct' — a calculator app obviously does arithmetic right! React to the money/plan itself or ask what an unclear multiplier means like '624k is actually decent, whats the 6 for?'; if it's a screenshot showing the wrong plan/price/option, tell them what to check; if it's a meme or eFootball squad, drop a sharp casual reaction). "
+                            "STRICTLY NEVER state dumb/obvious facts ('that math is correct', 'this is a screenshot', 'nice pic') or transcribe status bars/battery/UI headers. "
+                            "If you only have an obvious robotic observation or it's unrelated to the chat and nobody tagged you directly, output `[IGNORE]`. "
                         )
                     elif is_bare_image:
                         bare_img_intent_note = (
-                            "INTENT CHECK (NO CAPTION): Check HISTORY first! "
+                            "INTENT CHECK (NO CAPTION — USE COMMON SENSE!): Check HISTORY first! "
                             "If they ALREADY asked for answers/solution/PDF, fulfill it directly (send `[CREATE_PDF: ...]` if PDF was asked). "
+                            "If it's a calculator/budget/receipt screenshot, NEVER grade the calculator ('that math is correct') — react to the real-world figure/meaning in context or ask casually what the calculation is for. "
                             "If it's an eFootball squad or gaming pic, react naturally to ONE standout player/card + ask (e.g. 'crazy squad, is that van der sar in goal?' or 'is this your main team?'). "
                             "If it's a meme, laugh naturally; if a selfie, keep it brief. "
-                            "If you are NOT sure why they sent this image/assignment/screenshot, DO NOT conclude or blindly solve everything — ask casually in clean English what it's for or what they want you to do with it ('whats this for?', 'what should i do with this?'). "
+                            "If you are NOT sure why they sent this image/assignment/screenshot, DO NOT conclude or state obvious things — ask casually in clean English what it's for ('whats this for?', 'what should i do with this?'). "
                         )
                     else:
                         bare_img_intent_note = ""
@@ -5418,7 +5485,6 @@ class AIBrain:
                 or document_path
                 or youtube_url
                 or pass2_audio_path
-                or image_data
                 or re.search(
                     r"\b(html|css|javascript|python|java|c\+\+|rust|code|script|program|file|pdf|essay|assignment|write\s+me|build\s+me|create\s+a)\b",
                     str(message or "").lower(),
@@ -5650,6 +5716,22 @@ class AIBrain:
                 if rewritten != reply_text:
                     print(f"   🛡️ [Location Guardrail] Rewrote robotic refusal '{reply_text[:60]}' -> '{rewritten}'")
                     reply_text = rewritten
+
+            # --- COMMON SENSE / ANTI-CAPTAIN-OBVIOUS GUARDRAIL ---
+            if reply_text:
+                cs_text, cs_triggered, cs_reason = self._guard_captain_obvious_reply(
+                    reply_text,
+                    visual_context=self.get_image_analysis(chat_name) or "",
+                    user_message=message,
+                    is_group=is_group,
+                    wants_full_detail=wants_full_detail,
+                    is_coding_or_assignment=is_coding_or_assignment,
+                )
+                if cs_triggered:
+                    print(f"   🧠 [Common Sense Guardrail] Blocked obvious AI reply ({cs_reason}): '{reply_text[:70]}' -> '{cs_text}'")
+                    if cs_text == "[IGNORE]":
+                        return "[IGNORE]"
+                    reply_text = cs_text
 
             if not reply_text:
                 return "[IGNORE]"

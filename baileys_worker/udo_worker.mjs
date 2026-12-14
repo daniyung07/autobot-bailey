@@ -217,6 +217,7 @@ const sentMessageIds = new Set();       // our own outgoing IDs
 const recentBotSends = [];              // { keys: Set<string>, text: string, ts: number }
 const lastManualOwnerReplyByChat = new Map(); // normalized key -> epoch ms
 const contactNameByJid = new Map();     // normalized jid -> best known display name
+const lidToPhoneMap = new Map();        // lid jid or lid digits -> normalized phone jid
 const groupMetaCache = new Map();       // groupJid -> { subject, announce, fetchedAt }
 const typingStateByChat = new Map();    // chatJid -> { typing: bool, updatedAt: ms, participant: string }
 let socketOnlineSinceMs = 0;
@@ -981,10 +982,16 @@ async function refreshGroupsDirectory(sock) {
 
 async function resolveLidToPhoneJid(sock, jid) {
   if (!jid || !isLidJid(jid)) return jid;
+  const cached = lidToPhoneMap.get(jid);
+  if (cached) return cached;
   try {
     const mappedPn = await sock.signalRepository?.lidMapping?.getPNForLID?.(jid);
     if (mappedPn && !isLidJid(mappedPn)) {
-      return jidNormalizedUser(mappedPn) || mappedPn;
+      const normPn = jidNormalizedUser(mappedPn) || mappedPn;
+      lidToPhoneMap.set(jid, normPn);
+      const lidDigits = String(jid).split("@")[0].split(":")[0].replace(/\D/g, "");
+      if (lidDigits) lidToPhoneMap.set(lidDigits, normPn);
+      return normPn;
     }
   } catch {}
   return jid;

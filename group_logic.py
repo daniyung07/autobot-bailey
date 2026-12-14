@@ -165,7 +165,7 @@ _SPAM_MEDIA_CAPTION_RE = re.compile(
     r"\b(?:promo|register\s+now|apply\s+now|join\s+our|join\s+via|ticket|tickets|"
     r"flyer|advert|for\s+sale|dm\s+for|dm\s+me|price|discount|giveaway|"
     r"happy\s+birthday|hbd|church|fellowship|sunday\s+service|crusade|"
-    r"investment|crypto|forex|airdrop|vacancy|hiring|sponsored)\b",
+    r"investment\s+(?:platform|plan|scheme|opportunity|package)|crypto|forex|airdrop|vacancy|hiring|sponsored)\b",
     re.IGNORECASE,
 )
 
@@ -179,7 +179,8 @@ _IRRELEVANT_GROUP_START_RE = re.compile(
 
 _BROADCAST_GROUP_RE = re.compile(
     r"\b(?:forwarded|join\s+our|join\s+via|register\s+now|apply\s+now|link\s+in\s+bio|"
-    r"dm\s+for|dm\s+me\s+for|available\s+for\s+sale|promo|giveaway|investment|crypto|forex|"
+    r"dm\s+for|dm\s+me\s+for|available\s+for\s+sale|promo|giveaway|"
+    r"investment\s+(?:platform|plan|scheme|opportunity|package)|crypto|forex|"
     r"airdrop|click\s+the\s+link|share\s+to|broadcast|vacancy|now\s+hiring|tickets?\s+available|"
     r"venue\s*:|date\s*:|dress\s+code|whatsapp\s*0\d|call\s*0\d|kindly\s+note|"
     r"please\s+be\s+informed|this\s+is\s+to\s+inform|general\s+notice|public\s+notice|disclaimer\s*:)\b",
