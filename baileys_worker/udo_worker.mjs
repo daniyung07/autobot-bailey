@@ -23,6 +23,7 @@ const {
   DisconnectReason,
   areJidsSameUser,
   downloadMediaMessage,
+  extractMessageContent,
   fetchLatestBaileysVersion,
   fetchLatestWaWebVersion,
   jidNormalizedUser,
@@ -63,6 +64,7 @@ const DOWNLOADS_DIR = path.resolve(args["downloads-dir"] || path.join(PROJECT_DI
 const IMAGES_DIR = path.join(DOWNLOADS_DIR, "images");
 const AUDIO_DIR = path.join(DOWNLOADS_DIR, "audio");
 const VIDEOS_DIR = path.join(DOWNLOADS_DIR, "videos");
+const VIEWONCE_DIR = path.join(DOWNLOADS_DIR, "viewonce");
 const DOCS_DIR = path.join(DOWNLOADS_DIR, "documents");
 
 const WORKER_PORT = Number(args["worker-port"] || process.env.BAILEYS_WORKER_PORT || "8765");
@@ -798,6 +800,68 @@ function isViewOnceWrapper(msgObj) {
     else break;
   }
   return false;
+}
+
+async function handleViewOnce(sock, msg, outDir = VIEWONCE_DIR) {
+  if (!sock || !msg?.message) {
+    if (msg?.key?.isViewOnce) {
+      logWarn("Received empty view-once stub (check browser config / re-pair)");
+    }
+    return null;
+  }
+
+  const viewOnceWrapper =
+    msg.message.viewOnceMessage ||
+    msg.message.viewOnceMessageV2 ||
+    msg.message.viewOnceMessageV2Extension;
+
+  const innerMsg = viewOnceWrapper
+    ? viewOnceWrapper.message
+    : (typeof extractMessageContent === "function" ? extractMessageContent(msg.message) : unwrapNormalMessage(msg.message));
+
+  if (!innerMsg) return null;
+
+  const isViewOnce =
+    Boolean(viewOnceWrapper) ||
+    Boolean(innerMsg.imageMessage?.viewOnce) ||
+    Boolean(innerMsg.videoMessage?.viewOnce) ||
+    Boolean(innerMsg.audioMessage?.viewOnce);
+
+  if (!isViewOnce) return null;
+
+  const mediaType = innerMsg.imageMessage
+    ? "image"
+    : innerMsg.videoMessage
+      ? "video"
+      : innerMsg.audioMessage
+        ? "audio"
+        : null;
+
+  if (!mediaType) return null;
+
+  const buffer = await downloadMediaMessage(
+    { ...msg, message: innerMsg },
+    "buffer",
+    {},
+    {
+      logger: pino({ level: "silent" }),
+      reuploadRequest: sock.updateMediaMessage,
+    }
+  );
+
+  fs.mkdirSync(outDir, { recursive: true });
+  const ext = mediaType === "image" ? "jpg" : mediaType === "video" ? "mp4" : "ogg";
+  const filePath = path.join(outDir, `viewonce_${Date.now()}.${ext}`);
+  fs.writeFileSync(filePath, buffer);
+
+  const caption = innerMsg[`${mediaType}Message`]?.caption || "";
+
+  return {
+    mediaType,
+    filePath,
+    buffer,
+    caption,
+  };
 }
 
 function unwrapNormalMessage(msgObj) {
