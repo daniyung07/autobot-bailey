@@ -760,13 +760,13 @@ function writeCompanionMode(mode) {
   return clean;
 }
 
-function resolveSocketBrowser(creds) {
-  if (hasPairedCreds(creds)) {
-    const plat = String(creds?.platform || "").toLowerCase();
-    if (plat.includes("android")) {
-      return { mode: "android", browser: Browsers.android("Chrome"), source: "creds" };
-    }
-    return { mode: "web", browser: Browsers.macOS("Chrome"), source: "creds" };
+function resolveSocketBrowser(_creds) {
+  const envMode = String(process.env.UDO_COMPANION_MODE || "").trim().toLowerCase();
+  if (envMode === "android") {
+    return { mode: "android", browser: Browsers.android("Chrome"), source: "env" };
+  }
+  if (envMode === "web") {
+    return { mode: "web", browser: Browsers.macOS("Chrome"), source: "env" };
   }
   const pref = readCompanionMode();
   if (pref === "android") {
