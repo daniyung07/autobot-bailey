@@ -1043,15 +1043,30 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             )
             return "[VIDEO_ADMIN_HOLD]"
 
+    if "[View Once Forwarded" in message:
+        print("   🔓 View Once opened & forwarded to self-chat! Holding DM silently unread & notifying Admin.")
+        try:
+            bot.mark_as_unread()
+        except Exception:
+            pass
+        AdminNotifier.queue_notification(
+            f"🔓 *View Once* from *{sender}* ({contact})\n"
+            f"Summary: {message[:140]}\n\n"
+            f"✅ *Opened copy forwarded to your WhatsApp self-chat!* Held unread so you can reply.",
+            meta=_dm_alert_meta("[View Once]"),
+        )
+        return "[VIEWONCE_ADMIN_HOLD]"
+
     if "[View Once Detected]" in message:
-        print("   🙈 View Once detected in DM! Holding silently (no excuse) & notifying Admin.")
+        print("   🙈 View Once detected in DM (withheld by WhatsApp)! Holding silently (no excuse) & notifying Admin.")
         try:
             bot.mark_as_unread()
         except Exception:
             pass
         AdminNotifier.queue_notification(
             f"🙈 *View Once* from *{sender}* ({contact})\n\n"
-            f"👆 *Udo held silently unread (no excuse sent).* Open on your phone to view and reply.",
+            f"⚠️ WhatsApp withheld the View Once media from this linked Web session.\n"
+            f"👆 *Udo held silently unread (no excuse sent).* Open on your primary phone to view and reply.",
             meta=_dm_alert_meta("[View Once]"),
         )
         return "[VIEWONCE_ADMIN_HOLD]"

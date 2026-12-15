@@ -1905,13 +1905,29 @@ def _start_callback_and_monitor_server(
             return ""
         return digits
 
-    def _restart_worker(pair_phone: str = "", clear_auth: bool = False):
+    def _set_companion_mode(mode: str):
+        clean_mode = "android" if str(mode or "").strip().lower() == "android" else "web"
+        try:
+            mode_file = os.path.join(os.path.dirname(auth_dir), "companion_mode.json")
+            os.makedirs(os.path.dirname(mode_file), exist_ok=True)
+            tmp_file = f"{mode_file}.tmp"
+            with open(tmp_file, "w", encoding="utf-8") as mf:
+                json.dump({"mode": clean_mode, "updated_at": time.time()}, mf)
+            os.replace(tmp_file, mode_file)
+        except Exception as exc:
+            record_activity("sys", "System", f"Companion mode save warning: {exc}")
+        return clean_mode
+
+    def _restart_worker(pair_phone: str = "", clear_auth: bool = False, companion_mode: str = ""):
         with worker_ctrl_lock:
             clean_phone = _normalize_pair_phone(pair_phone) if pair_phone else ""
             pairing_state["pending"] = bool(clean_phone)
             pairing_state["phone"] = clean_phone
             pairing_state["started_at"] = time.time() if clean_phone else 0.0
             bot.quit()
+            if companion_mode:
+                saved_mode = _set_companion_mode(companion_mode)
+                record_activity("sys", "Pairing", f"Companion mode set to: {saved_mode}")
             if clear_auth:
                 try:
                     if os.path.isdir(auth_dir):
@@ -2852,8 +2868,10 @@ def _start_callback_and_monitor_server(
                 digits = _normalize_pair_phone(payload.get("phone") or "")
                 if not digits:
                     return self._send_json(400, {"ok": False, "error": "Enter a valid WhatsApp phone number with country code (e.g. 2348012345678)."})
-                record_activity("sys", "Pairing", f"Requesting verified 8-digit code for +{digits}")
-                _restart_worker(pair_phone=digits, clear_auth=True)
+                comp_mode = str(payload.get("companion_mode") or "").strip().lower()
+                comp_mode = comp_mode if comp_mode in ("web", "android") else ""
+                record_activity("sys", "Pairing", f"Requesting verified 8-digit code for +{digits}" + (f" ({comp_mode})" if comp_mode else ""))
+                _restart_worker(pair_phone=digits, clear_auth=True, companion_mode=comp_mode)
 
                 deadline = time.time() + 12.0
                 while time.time() < deadline:
@@ -2887,10 +2905,18 @@ def _start_callback_and_monitor_server(
                 user = self._require_auth(require_owner=True)
                 if not user:
                     return
-                record_activity("sys", "System", "Resetting WhatsApp session & generating fresh QR")
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                raw = self.rfile.read(length) if length > 0 else b"{}"
+                try:
+                    payload = json.loads(raw.decode("utf-8")) if raw.strip() else {}
+                except Exception:
+                    payload = {}
+                comp_mode = str(payload.get("companion_mode") or "").strip().lower()
+                comp_mode = comp_mode if comp_mode in ("web", "android") else ""
+                record_activity("sys", "System", "Resetting WhatsApp session & generating fresh QR" + (f" ({comp_mode})" if comp_mode else ""))
                 threading.Thread(
                     target=_restart_worker,
-                    kwargs={"pair_phone": "", "clear_auth": True},
+                    kwargs={"pair_phone": "", "clear_auth": True, "companion_mode": comp_mode},
                     daemon=True,
                 ).start()
                 return self._send_json(200, {"ok": True, "message": "Session reset. Fresh QR generating..."})

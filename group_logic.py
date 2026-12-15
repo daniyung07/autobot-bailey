@@ -982,14 +982,21 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
     group_video_context = ""
 
     if is_view_once_msg or is_quoting_view_once:
+        is_forwarded_vo = "[view once forwarded" in msg_lower
         if is_explicit_mention:
             from admin_notifier import AdminNotifier
             print(f"   🙈 [Group View Once] Explicitly tagged in '{group_name}' by {sender} — holding silently (no excuse) & notifying Admin.")
+            status_note = (
+                "✅ *Opened copy forwarded to your WhatsApp self-chat.*"
+                if is_forwarded_vo
+                else "⚠️ WhatsApp withheld View Once media on this Web session — open WhatsApp on your phone to view."
+            )
             AdminNotifier.queue_notification(
-                f"🙈 *View Once Mention in '{group_name}'*\n"
+                f"{'🔓' if is_forwarded_vo else '🙈'} *View Once Mention in '{group_name}'*\n"
                 f"From: *{sender}*\n"
-                f"Msg: \"{message[:140]}\"\n\n"
-                f"👆 *Udo held silently (no excuse sent).* Reply here to quote-reply in '{group_name}', or open WhatsApp to view.",
+                f"Msg: \"{message[:140]}\"\n"
+                f"{status_note}\n\n"
+                f"👆 *Udo held silently (no excuse sent).* Reply here to quote-reply in '{group_name}'.",
                 meta={
                     "source_chat": group_name,
                     "source_jid": str(getattr(bot, "current_jid", "") or ""),

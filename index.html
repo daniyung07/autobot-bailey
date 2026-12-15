@@ -827,6 +827,7 @@
         <div class="card">
           <div class="kpi-label">WhatsApp Line</div>
           <div class="kpi-val" id="phone">Not linked</div>
+          <div id="device-mode-sub" class="sub" style="margin-top:0.2rem;font-size:0.74rem;">Mode: Web</div>
         </div>
         <div class="card">
           <div class="kpi-label">Replies (10m)</div>
@@ -845,6 +846,15 @@
       <section id="pair-section" class="card">
         <h2>Link WhatsApp Device (QR or 8-Digit Code)</h2>
         <p class="sub">Scan the QR on desktop or enter your phone number for an 8-digit WhatsApp pairing code.</p>
+        <div style="margin:0.65rem 0 0.9rem;display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;padding:0.65rem 0.8rem;border:1px solid rgba(255,255,255,0.1);border-radius:10px;background:rgba(255,255,255,0.02);">
+          <label for="companion-mode-select" style="font-size:0.84rem;font-weight:600;">Companion Mode:</label>
+          <select id="companion-mode-select" style="padding:0.35rem 0.55rem;border-radius:8px;background:#0d1117;color:#e6edf3;border:1px solid #30363d;">
+            <option value="web">Standard Web (Chrome &middot; Most Reliable)</option>
+            <option value="android">Android Companion (Experimental &middot; Try View-Once Capture)</option>
+          </select>
+          <button type="button" class="btn btn-sm" onclick="applyCompanionModeReset()">Apply &amp; Refresh QR</button>
+          <span class="sub" style="font-size:0.76rem;flex-basis:100%;margin:0;">WhatsApp blocks View Once media on Standard Web sessions (Udo still detects &amp; alerts Admin). Android Companion tries View Once extraction on personal accounts (experimental; switch back to Standard Web if linking hits 401/516).</span>
+        </div>
         <div class="pair-grid">
           <div class="pair-box qr-wrap">
             <div class="kpi-label">Option 1 &middot; Scan QR Code</div>
@@ -1989,6 +1999,16 @@
       }
     }
 
+    let companionModeTouched = false;
+    function getSelectedCompanionMode() {
+      const sel = document.getElementById('companion-mode-select');
+      return sel && sel.value === 'android' ? 'android' : 'web';
+    }
+    const compSelEl = document.getElementById('companion-mode-select');
+    if (compSelEl) {
+      compSelEl.addEventListener('change', () => { companionModeTouched = true; });
+    }
+
     async function requestPairingCode() {
       if (pairInFlight) return;
       const phone = (document.getElementById('pair-phone-input').value || '').trim();
@@ -1996,6 +2016,7 @@
         showToast('Enter your WhatsApp phone number first');
         return;
       }
+      const companion_mode = getSelectedCompanionMode();
       const btn = document.getElementById('btn-pair');
       const stEl = document.getElementById('pair-status');
       const errEl = document.getElementById('pair-error');
@@ -2008,14 +2029,14 @@
       btn.textContent = 'Requesting...';
       errEl.style.display = 'none';
       pcWrap.style.display = 'none';
-      stEl.textContent = 'Connecting to WhatsApp and verifying your 8-digit code...';
+      stEl.textContent = `Connecting to WhatsApp (${companion_mode === 'android' ? 'Android Companion' : 'Standard Web'}) and verifying your 8-digit code...`;
       stEl.style.display = 'block';
 
       try {
         const r = await apiFetch('/api/pair', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ phone }),
+          body: JSON.stringify({ phone, companion_mode }),
         });
         const d = await r.json();
         if (!r.ok || !d.ok) {
@@ -2048,9 +2069,14 @@
       }
     }
 
-    async function resetSession() {
+    async function resetSession(explicitMode) {
       try {
-        const r = await apiFetch('/api/reset-session', { method: 'POST' });
+        const companion_mode = explicitMode || getSelectedCompanionMode();
+        const r = await apiFetch('/api/reset-session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ companion_mode }),
+        });
         const d = await r.json();
         showToast(d.message || 'Resetting session...');
         lastQrRefresh = 0;
@@ -2058,6 +2084,11 @@
       } catch (e) {
         showToast('Backend offline');
       }
+    }
+
+    async function applyCompanionModeReset() {
+      companionModeTouched = false;
+      await resetSession(getSelectedCompanionMode());
     }
 
     let locBusy = false;
@@ -2962,6 +2993,15 @@
         badge.className = 'badge ' + (w.connected ? 'ok' : (st === 'NEEDS_QR' || st === 'STARTING' ? '' : 'err'));
 
         document.getElementById('phone').textContent = w.phone || 'Not linked';
+        const modeEl = document.getElementById('device-mode-sub');
+        const activeMode = String(w.companion_mode || w.configured_companion_mode || 'web').toLowerCase();
+        if (modeEl) {
+          modeEl.textContent = activeMode === 'android' ? 'Mode: Android (View-Once Try)' : 'Mode: Standard Web';
+        }
+        const compSel = document.getElementById('companion-mode-select');
+        if (compSel && !companionModeTouched && (w.configured_companion_mode || w.companion_mode)) {
+          compSel.value = activeMode === 'android' ? 'android' : 'web';
+        }
         const pacer = d.pacer || {};
         const isUnlim = Boolean(pacer.unlimited) || Number(pacer.max_replies_10m ?? 0) <= 0;
         document.getElementById('rate').textContent = isUnlim

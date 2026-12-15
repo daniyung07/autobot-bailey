@@ -698,6 +698,143 @@ function scheduleSaveQuoteStore() {
   }, 2500);
 }
 
+const COMPANION_MODE_FILE = path.join(DATA_DIR, "companion_mode.json");
+let activeBrowserLabel = "web";
+const handledViewOnceIds = new Set();
+const viewOnceWireHints = new Map();
+const viewOnceFallbackTimers = new Map();
+
+function markViewOnceHandled(id) {
+  const key = String(id || "").trim();
+  if (!key) return;
+  handledViewOnceIds.add(key);
+  if (handledViewOnceIds.size > 500) {
+    const oldest = handledViewOnceIds.values().next().value;
+    if (oldest) handledViewOnceIds.delete(oldest);
+  }
+  const timer = viewOnceFallbackTimers.get(key);
+  if (timer) {
+    clearTimeout(timer);
+    viewOnceFallbackTimers.delete(key);
+  }
+}
+
+function recordViewOnceWireHint(id, info) {
+  const key = String(id || "").trim();
+  if (!key) return;
+  if (viewOnceWireHints.has(key)) viewOnceWireHints.delete(key);
+  viewOnceWireHints.set(key, info);
+  if (viewOnceWireHints.size > 300) {
+    const oldest = viewOnceWireHints.keys().next().value;
+    if (oldest) viewOnceWireHints.delete(oldest);
+  }
+}
+
+function normalizeCompanionMode(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  return s === "android" ? "android" : "web";
+}
+
+function readCompanionMode() {
+  const envMode = String(process.env.UDO_COMPANION_MODE || "").trim().toLowerCase();
+  if (envMode === "android" || envMode === "web") return envMode;
+  try {
+    if (fs.existsSync(COMPANION_MODE_FILE)) {
+      const data = JSON.parse(fs.readFileSync(COMPANION_MODE_FILE, "utf8"));
+      return normalizeCompanionMode(data?.mode);
+    }
+  } catch {}
+  return "web";
+}
+
+function writeCompanionMode(mode) {
+  const clean = normalizeCompanionMode(mode);
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const tmp = `${COMPANION_MODE_FILE}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify({ mode: clean, updated_at: new Date().toISOString() }, null, 2), "utf8");
+    fs.renameSync(tmp, COMPANION_MODE_FILE);
+  } catch (err) {
+    logWarn("Failed to persist companion_mode (%s): %s", clean, err?.message || err);
+  }
+  return clean;
+}
+
+function resolveSocketBrowser(creds) {
+  if (hasPairedCreds(creds)) {
+    const plat = String(creds?.platform || "").toLowerCase();
+    if (plat.includes("android")) {
+      return { mode: "android", browser: Browsers.android("Chrome"), source: "creds" };
+    }
+    return { mode: "web", browser: Browsers.macOS("Chrome"), source: "creds" };
+  }
+  const pref = readCompanionMode();
+  if (pref === "android") {
+    return { mode: "android", browser: Browsers.android("Chrome"), source: "pref" };
+  }
+  return { mode: "web", browser: Browsers.macOS("Chrome"), source: "pref" };
+}
+
+function unwrapViewOnceContainer(msgObj) {
+  let cur = msgObj;
+  for (let i = 0; i < 6 && cur && typeof cur === "object"; i++) {
+    const viewOnceWrapper =
+      cur.viewOnceMessage ||
+      cur.viewOnceMessageV2 ||
+      cur.viewOnceMessageV2Extension;
+    if (viewOnceWrapper?.message) {
+      const innerMsg = viewOnceWrapper.message;
+      const mediaType = innerMsg.imageMessage
+        ? "image"
+        : innerMsg.videoMessage
+          ? "video"
+          : innerMsg.ptvMessage
+            ? "video"
+            : innerMsg.audioMessage
+              ? "audio"
+              : null;
+      return {
+        isViewOnce: true,
+        wrapper: viewOnceWrapper,
+        innerMsg,
+        mediaType,
+        ptv: Boolean(innerMsg.ptvMessage),
+      };
+    }
+    const inner = cur.ephemeralMessage?.message
+      || cur.deviceSentMessage?.message
+      || cur.groupMentionedMessage?.message
+      || cur.documentWithCaptionMessage?.message;
+    if (inner && typeof inner === "object") {
+      cur = inner;
+      continue;
+    }
+    break;
+  }
+  const extracted = (typeof extractMessageContent === "function" ? extractMessageContent(msgObj) : null) || unwrapNormalMessage(msgObj);
+  if (extracted && typeof extracted === "object") {
+    const flagType = extracted.imageMessage?.viewOnce
+      ? "image"
+      : extracted.videoMessage?.viewOnce
+        ? "video"
+        : extracted.ptvMessage?.viewOnce
+          ? "video"
+          : extracted.audioMessage?.viewOnce
+            ? "audio"
+            : null;
+    if (flagType) {
+      return {
+        isViewOnce: true,
+        wrapper: null,
+        innerMsg: extracted,
+        mediaType: flagType,
+        ptv: Boolean(extracted.ptvMessage),
+      };
+    }
+  }
+  return { isViewOnce: false, wrapper: null, innerMsg: null, mediaType: null, ptv: false };
+}
+
 function cacheRawMessage(msg) {
   const id = msg?.key?.id;
   const chatJid = msg?.key?.remoteJid ? (jidNormalizedUser(msg.key.remoteJid) || msg.key.remoteJid) : "";
@@ -784,22 +921,10 @@ async function getCachedBaileysVersion(forceRefresh = false) {
   return undefined;
 }
 
-// --- PRIVACY-SAFE MESSAGE UNWRAPPING (NEVER EXTRACTS VIEW ONCE MEDIA) ---
+// --- VIEW ONCE UNWRAPPING & MEDIA EXTRACTION ---
 function isViewOnceWrapper(msgObj) {
   if (!msgObj || typeof msgObj !== "object") return false;
-  let cur = msgObj;
-  for (let i = 0; i < 6; i++) {
-    if (cur.viewOnceMessage || cur.viewOnceMessageV2 || cur.viewOnceMessageV2Extension) {
-      return true;
-    }
-    if (cur.imageMessage?.viewOnce || cur.videoMessage?.viewOnce || cur.audioMessage?.viewOnce) {
-      return true;
-    }
-    if (cur.ephemeralMessage?.message) cur = cur.ephemeralMessage.message;
-    else if (cur.deviceSentMessage?.message) cur = cur.deviceSentMessage.message;
-    else break;
-  }
-  return false;
+  return unwrapViewOnceContainer(msgObj).isViewOnce;
 }
 
 async function handleViewOnce(sock, msg, outDir = VIEWONCE_DIR) {
@@ -810,34 +935,21 @@ async function handleViewOnce(sock, msg, outDir = VIEWONCE_DIR) {
     return null;
   }
 
-  const viewOnceWrapper =
-    msg.message.viewOnceMessage ||
-    msg.message.viewOnceMessageV2 ||
-    msg.message.viewOnceMessageV2Extension;
+  const parsed = unwrapViewOnceContainer(msg.message);
+  if (!parsed.isViewOnce || !parsed.innerMsg || !parsed.mediaType) return null;
 
-  const innerMsg = viewOnceWrapper
-    ? viewOnceWrapper.message
-    : (typeof extractMessageContent === "function" ? extractMessageContent(msg.message) : unwrapNormalMessage(msg.message));
+  const { innerMsg, mediaType, ptv } = parsed;
+  const mediaObj =
+    mediaType === "image"
+      ? innerMsg.imageMessage
+      : mediaType === "video"
+        ? (innerMsg.videoMessage || innerMsg.ptvMessage)
+        : innerMsg.audioMessage;
 
-  if (!innerMsg) return null;
-
-  const isViewOnce =
-    Boolean(viewOnceWrapper) ||
-    Boolean(innerMsg.imageMessage?.viewOnce) ||
-    Boolean(innerMsg.videoMessage?.viewOnce) ||
-    Boolean(innerMsg.audioMessage?.viewOnce);
-
-  if (!isViewOnce) return null;
-
-  const mediaType = innerMsg.imageMessage
-    ? "image"
-    : innerMsg.videoMessage
-      ? "video"
-      : innerMsg.audioMessage
-        ? "audio"
-        : null;
-
-  if (!mediaType) return null;
+  if (!mediaObj?.mediaKey || (Buffer.isBuffer(mediaObj.mediaKey) && mediaObj.mediaKey.length === 0)) {
+    logWarn("View-once %s has empty mediaKey (WhatsApp stripped key on linked device)", mediaType);
+    return null;
+  }
 
   const buffer = await downloadMediaMessage(
     { ...msg, message: innerMsg },
@@ -850,17 +962,29 @@ async function handleViewOnce(sock, msg, outDir = VIEWONCE_DIR) {
   );
 
   fs.mkdirSync(outDir, { recursive: true });
+  const mimetype = String(
+    mediaObj?.mimetype ||
+      (mediaType === "image"
+        ? "image/jpeg"
+        : mediaType === "video"
+          ? "video/mp4"
+          : "audio/ogg; codecs=opus")
+  );
   const ext = mediaType === "image" ? "jpg" : mediaType === "video" ? "mp4" : "ogg";
   const filePath = path.join(outDir, `viewonce_${Date.now()}.${ext}`);
   fs.writeFileSync(filePath, buffer);
 
-  const caption = innerMsg[`${mediaType}Message`]?.caption || "";
+  const caption = mediaObj?.caption || "";
+  const ptt = Boolean(mediaType === "audio" && (mediaObj?.ptt ?? true));
 
   return {
     mediaType,
     filePath,
     buffer,
     caption,
+    mimetype,
+    ptt,
+    ptv: Boolean(ptv),
   };
 }
 
@@ -1530,6 +1654,9 @@ function startControlServer() {
           connected: connStatus === "ONLINE" && wsOpen,
           phone: ownPhoneStr,
           user_jid: activeSock?.user?.id || "",
+          companion_mode: activeBrowserLabel,
+          configured_companion_mode: readCompanionMode(),
+          creds_platform: activeSock?.authState?.creds?.platform || "",
           pairing_code: pairingCodeStr,
           pairing_phone: pairingPhoneStr,
           pairing_error: pairingErrorStr,
@@ -1543,6 +1670,13 @@ function startControlServer() {
           status_stanzas_acked: statusStanzasAcked,
           last_inbound_at: lastInboundAtMs,
         });
+      }
+
+      if (req.method === "POST" && pathname === "/companion-mode") {
+        const body = await readJsonBody(req);
+        const mode = writeCompanionMode(body.mode);
+        log("Updated companion_mode preference to %s (takes effect on fresh re-pair).", mode);
+        return sendJson(res, 200, { ok: true, companion_mode: mode });
       }
 
       if (req.method === "GET" && pathname === "/chats") {
@@ -1904,13 +2038,22 @@ async function startSocket() {
     hasPairedCreds(state.creds)
   );
 
+  const resolvedBrowser = resolveSocketBrowser(state.creds);
+  activeBrowserLabel = resolvedBrowser.mode;
+  log(
+    "Using WhatsApp browser mode=%s (source=%s, creds.platform=%s)",
+    resolvedBrowser.mode,
+    resolvedBrowser.source,
+    state?.creds?.platform || "(unregistered)"
+  );
+
   const sockConfig = {
     auth: {
       creds: state.creds,
       keys: makeCacheableSignalKeyStore(state.keys, logger),
     },
     logger,
-    browser: Browsers.macOS("Chrome"),
+    browser: resolvedBrowser.browser,
     printQRInTerminal: false,
     syncFullHistory: false,
     shouldSyncHistoryMessage: () => true, // Allow recent initial chunk, filtered strictly to last 48h below
@@ -1926,6 +2069,149 @@ async function startSocket() {
   if (version) sockConfig.version = version;
 
   const sock = makeWASocket(sockConfig);
+
+  // Wire-level watcher for withheld View Once stanzas (catches both <unavailable type="view_once"/> and view_once_unavailable_fanout)
+  if (sock?.ws?.on) {
+    sock.ws.on("CB:message", (node) => {
+      try {
+        if (!node || !Array.isArray(node.content)) return;
+        const attrs = node.attrs || {};
+        const msgId = String(attrs.id || "").trim();
+        const rawFrom = String(attrs.from || "").trim();
+        if (
+          !rawFrom ||
+          rawFrom === "status@broadcast" ||
+          rawFrom.endsWith("@broadcast") ||
+          rawFrom.endsWith("@newsletter") ||
+          attrs.recipient ||
+          String(attrs.category || "") === "peer"
+        ) {
+          return;
+        }
+        const unavailChild = node.content.find(
+          (c) => c?.tag === "unavailable" && String(c?.attrs?.type || "").toLowerCase().includes("view_once")
+        );
+        if (!unavailChild) return;
+        const hasDecryptable = node.content.some((c) => c?.tag === "enc" || c?.tag === "plaintext");
+        if (hasDecryptable) return;
+
+        const unavailType = String(unavailChild.attrs?.type || "view_once");
+        const wireTs = Number(attrs.t || 0) || Math.floor(Date.now() / 1000);
+        const rawParticipant = String(attrs.participant || "").trim();
+        const senderPn = String(attrs.sender_pn || "").trim();
+        const senderLid = String(attrs.sender_lid || "").trim();
+        const notifyName = String(attrs.notify || "").trim();
+
+        logWarn(
+          "[ViewOnce Wire] Received <unavailable type=%s> from=%s participant=%s id=%s browser=%s",
+          unavailType,
+          rawFrom,
+          rawParticipant || "-",
+          msgId || "-",
+          activeBrowserLabel
+        );
+
+        if (msgId) {
+          recordViewOnceWireHint(msgId, {
+            unavailType,
+            from: rawFrom,
+            participant: rawParticipant,
+            senderPn,
+            senderLid,
+            notify: notifyName,
+            ts: wireTs,
+          });
+          if (!handledViewOnceIds.has(msgId) && !viewOnceFallbackTimers.has(msgId)) {
+            const timer = setTimeout(async () => {
+              viewOnceFallbackTimers.delete(msgId);
+              if (handledViewOnceIds.has(msgId) || shuttingDown || activeSock !== sock) return;
+              const ageSec = Math.floor(Date.now() / 1000) - wireTs;
+              if (ageSec > 180) return;
+              markViewOnceHandled(msgId);
+
+              const chatJid = jidNormalizedUser(rawFrom) || rawFrom;
+              const isGroup = chatJid.endsWith("@g.us");
+              const rawSender = isGroup
+                ? (senderPn || rawParticipant || senderLid || chatJid)
+                : (senderPn || senderLid || chatJid);
+              const normSender = jidNormalizedUser(rawSender) || rawSender;
+              const resolvedChatJid =
+                !isGroup && senderPn && !isLidJid(senderPn)
+                  ? (jidNormalizedUser(senderPn) || senderPn)
+                  : !isGroup && isLidJid(chatJid) && lidToPhoneMap.get(chatJid)
+                    ? lidToPhoneMap.get(chatJid)
+                    : chatJid;
+
+              const ownJidNow = sock?.user?.id ? (jidNormalizedUser(sock.user.id) || sock.user.id) : "";
+              const ownLidNow = sock?.user?.lid ? (jidNormalizedUser(sock.user.lid) || sock.user.lid) : "";
+              const myIds = chatLookupKeys([ownJidNow, ownLidNow, sock?.user?.id, sock?.user?.lid]);
+              if (myIds.has(normSender)) return;
+
+              const senderPhone = jidToPhone(
+                senderPn || (!isLidJid(normSender) ? normSender : lidToPhoneMap.get(normSender) || "")
+              );
+              let groupMeta = isGroup ? groupMetaCache.get(chatJid) : null;
+              if (isGroup && !groupMeta) {
+                groupMeta = await resolveGroupMeta(sock, chatJid).catch(() => null);
+              }
+              const contactName = isGroup
+                ? (groupMeta?.subject || chatJid)
+                : (contactNameByJid.get(resolvedChatJid) || contactNameByJid.get(chatJid) || notifyName || senderPhone || chatJid);
+              const senderName =
+                contactNameByJid.get(normSender) ||
+                contactNameByJid.get(resolvedChatJid) ||
+                notifyName ||
+                senderPhone ||
+                "Unknown";
+
+              logWarn(
+                "[ViewOnce Wire] Fallback emitting [View Once Detected] for %s in %s (id=%s, type=%s)",
+                senderName,
+                contactName,
+                msgId,
+                unavailType
+              );
+              await postToPython("/inbound", {
+                chat_jid: chatJid,
+                resolved_chat_jid: resolvedChatJid,
+                sender_jid: normSender,
+                sender_phone: senderPhone,
+                push_name: notifyName,
+                contact: contactName,
+                sender: senderName,
+                is_group: isGroup,
+                is_restricted_group: isGroup ? Boolean(groupMeta?.announce) : false,
+                msg_id: msgId,
+                timestamp_epoch: wireTs,
+                text: "[View Once Detected]",
+                quote_text: "",
+                quoted_msg_id: "",
+                quoted_media_type: "",
+                location: null,
+                is_reply_to_me: false,
+                mentioned_bot: false,
+                image_path: "",
+                document_path: "",
+                audio_path: "",
+                video_path: "",
+                media_type: "viewonce",
+                media_mime: "",
+                media_seconds: 0,
+                media_bytes: 0,
+                media_filename: "",
+                media_is_animated: false,
+                view_once_withheld: true,
+                view_once_forwarded: false,
+              }).catch(() => {});
+            }, 900);
+            viewOnceFallbackTimers.set(msgId, timer);
+          }
+        }
+      } catch (cbErr) {
+        logWarn("CB:message view-once watcher error: %s", cbErr?.message || cbErr);
+      }
+    });
+  }
   activeSock = sock;
 
   // --- FIX 1 (WhiskeySockets/Baileys#2858 / #2866 / #2883): ACK TOP-LEVEL <status> STANZAS ---
@@ -2423,9 +2709,18 @@ async function startSocket() {
 
     for (const msg of messages) {
       try {
-        if (!msg?.message || !msg?.key?.remoteJid) continue;
+        const rawMsgId = String(msg?.key?.id || "").trim();
+        const wireHint = rawMsgId ? viewOnceWireHints.get(rawMsgId) : null;
+        const stubParam0 = Array.isArray(msg?.messageStubParameters) ? String(msg.messageStubParameters[0] || "") : "";
+        const isStubViewOnce = !msg?.message && (
+          Boolean(msg?.key?.isViewOnce) ||
+          Boolean(wireHint) ||
+          stubParam0.toLowerCase().includes("view_once")
+        );
+        if ((!msg?.message && !isStubViewOnce) || !msg?.key?.remoteJid) continue;
         const remoteJid = msg.key.remoteJid;
         if (remoteJid === "status@broadcast" || remoteJid.endsWith("@broadcast") || remoteJid.endsWith("@newsletter")) {
+          if (rawMsgId) markViewOnceHandled(rawMsgId);
           continue;
         }
         if (msg.key.id && sentMessageIds.has(msg.key.id)) continue;
@@ -2434,6 +2729,11 @@ async function startSocket() {
         const fromMe = Boolean(msg.key.fromMe);
         const chatJid = jidNormalizedUser(remoteJid) || remoteJid;
         const isGroup = chatJid.endsWith("@g.us");
+
+        if (isStubViewOnce && type !== "notify") {
+          if (rawMsgId) markViewOnceHandled(rawMsgId);
+          continue;
+        }
 
         // Offline caught-up incoming messages ('append') or stale backlog bursts (>15m old):
         // cache them & backfill silently into chat history without firing stale auto-replies!
@@ -2477,6 +2777,11 @@ async function startSocket() {
 
         // --- OWNER MANUAL REPLY / SELF-CHAT LOCATION & COMMAND DETECTION ---
         if (fromMe) {
+          if (isStubViewOnce) {
+            if (rawMsgId) markViewOnceHandled(rawMsgId);
+            logWarn("Detected withheld fromMe View Once stub in %s (msgId=%s).", chatJid, rawMsgId);
+            continue;
+          }
           const content = unwrapNormalMessage(msg.message);
           if (
             content.protocolMessage ||
@@ -2795,10 +3100,77 @@ async function startSocket() {
         let isReplyToMe = false;
         let mentionedBot = false;
 
-        // Privacy-safe View Once detection (never unwraps/extracts View Once media)
-        if (isViewOnceWrapper(msg.message)) {
+        // View Once detection (forwards opened media to owner self-chat when decrypted; holds/alerts Admin when withheld)
+        let viewOnceForwarded = false;
+        let viewOnceWithheld = false;
+        let viewOnceInnerType = "";
+        let viewOnceCaption = "";
+        const isDecryptedViewOnce = Boolean(msg?.message && isViewOnceWrapper(msg.message));
+        if (isDecryptedViewOnce || isStubViewOnce) {
+          if (rawMsgId) markViewOnceHandled(rawMsgId);
           mediaType = "viewonce";
           text = "[View Once Detected]";
+          if (isStubViewOnce) {
+            viewOnceWithheld = true;
+            logWarn(
+              "Detected withheld View Once stub from %s in %s (msgId=%s, key.isViewOnce=%s, wireHint=%s, browser=%s) — WhatsApp withheld media from linked device.",
+              senderName,
+              contactName,
+              rawMsgId || "-",
+              Boolean(msg?.key?.isViewOnce),
+              Boolean(wireHint),
+              activeBrowserLabel
+            );
+          } else {
+            log(
+              "Detected View Once media payload from %s in %s (msgId=%s, browser=%s) — extracting & forwarding...",
+              senderName,
+              contactName,
+              rawMsgId || "-",
+              activeBrowserLabel
+            );
+            try {
+              const viewOnceResult = await handleViewOnce(sock, msg);
+              if (viewOnceResult) {
+                viewOnceInnerType = viewOnceResult.mediaType || "";
+                viewOnceCaption = viewOnceResult.caption || "";
+                mediaMime = viewOnceResult.mimetype || mediaMime;
+                mediaBytes = viewOnceResult.buffer?.length || mediaBytes;
+                const selfTargetRaw = ownJid || sock.user?.id || "";
+                const selfJid = selfTargetRaw ? (jidNormalizedUser(selfTargetRaw) || selfTargetRaw) : "";
+                if (selfJid) {
+                  const srcLabel = isGroup ? `${senderName} in ${contactName}` : senderName;
+                  const payload = { [viewOnceResult.mediaType]: viewOnceResult.buffer };
+                  if (viewOnceResult.mediaType === "audio") {
+                    payload.mimetype = viewOnceResult.mimetype || "audio/ogg; codecs=opus";
+                    payload.ptt = Boolean(viewOnceResult.ptt);
+                  } else {
+                    payload.caption = viewOnceResult.caption
+                      ? `view once (${srcLabel}): ${viewOnceResult.caption}`
+                      : `opened view once (${srcLabel})`;
+                  }
+                  trackPendingBotSend([selfJid], payload.caption || "");
+                  const sentVo = await sock.sendMessage(selfJid, payload);
+                  if (sentVo?.key?.id) {
+                    trackSentId(sentVo.key.id);
+                    cacheRawMessage(sentVo);
+                  }
+                  viewOnceForwarded = true;
+                  text = viewOnceCaption
+                    ? `[View Once Forwarded: ${viewOnceInnerType || "media"}] ${viewOnceCaption}`
+                    : `[View Once Forwarded: ${viewOnceInnerType || "media"}]`;
+                  log(
+                    "Forwarded opened view-once (%s) from %s to self (%s)",
+                    viewOnceResult.mediaType,
+                    srcLabel,
+                    path.basename(viewOnceResult.filePath)
+                  );
+                }
+              }
+            } catch (voErr) {
+              logWarn("View-once extract/forward failed: %s", voErr?.stack || voErr?.message || voErr);
+            }
+          }
         } else {
           const content = unwrapNormalMessage(msg.message);
           if (
@@ -3019,6 +3391,10 @@ async function startSocket() {
           media_bytes: mediaBytes,
           media_filename: mediaFilename,
           media_is_animated: mediaIsAnimated,
+          view_once_forwarded: viewOnceForwarded,
+          view_once_withheld: viewOnceWithheld,
+          view_once_inner_type: viewOnceInnerType,
+          view_once_caption: viewOnceCaption,
         });
       } catch (err) {
         logWarn("Inbound error: %s", err?.message || err);
