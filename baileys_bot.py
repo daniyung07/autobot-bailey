@@ -703,6 +703,7 @@ class BaileysBot:
         expected_quote_text: str = "",
         is_group: bool = None,
         require_quote: bool = None,
+        allow_same_chat: bool = False,
     ):
         """
         Sends a cross-chat message (or native WhatsApp quote-reply) directly to another contact
@@ -723,7 +724,7 @@ class BaileysBot:
             print(f"   ⚠️ [Cross-Chat] Could not resolve target '{target_name}' in WhatsApp directory.")
             return False, "", str(target_name), "target_not_found"
 
-        if current_chat_jid and target_jid.split("@")[0] == str(current_chat_jid).split("@")[0]:
+        if (not allow_same_chat) and current_chat_jid and target_jid.split("@")[0] == str(current_chat_jid).split("@")[0]:
             print(f"   ⚠️ [Cross-Chat] Blocked self-bounce send to active chat '{canonical_name}'.")
             return False, target_jid, canonical_name, "same_chat_blocked"
 
@@ -789,6 +790,23 @@ class BaileysBot:
         self.pending_read_jid = ""
         self.current_batch_received_at = 0.0
         self.current_extra_jids = []
+
+    def sync_status_config(self, enabled: bool, stealth_mode: bool = True, watch_contacts=None) -> dict:
+        """Pushes live Status Saver & Stealth Viewer toggle config to the Baileys worker."""
+        payload = {
+            "enabled": bool(enabled),
+            "stealth_mode": bool(stealth_mode),
+            "watch_contacts": list(watch_contacts or []),
+        }
+        return self._post("/status-config", payload, timeout=4.0) or {"ok": False}
+
+    def mark_status_seen(self, msg_id: str, participant: str) -> dict:
+        """Optionally sends a real WhatsApp 'seen' receipt for a single captured status."""
+        return self._post(
+            "/status-mark-seen",
+            {"msg_id": str(msg_id or "").strip(), "participant": str(participant or "").strip()},
+            timeout=6.0,
+        ) or {"ok": False}
 
     def quit(self):
         if self.proc is None:

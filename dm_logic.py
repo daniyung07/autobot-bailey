@@ -123,6 +123,7 @@ def deliver_generated_media(
             expected_quote_text=src_text,
             is_group=src_is_grp,
             require_quote=bool(src_is_grp and src_msg_id),
+            allow_same_chat=bool(src_msg_id),
         )
         if ok:
             handled_any = True

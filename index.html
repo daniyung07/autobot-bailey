@@ -731,6 +731,145 @@
       cursor: pointer;
       padding: 0 0.15rem;
     }
+
+    .status-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 0.9rem;
+      margin-top: 0.9rem;
+    }
+
+    .status-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .status-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding: 0.65rem 0.8rem;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .status-card-sender {
+      font-weight: 700;
+      font-size: 0.88rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .status-card-meta {
+      font-size: 0.72rem;
+      color: var(--muted);
+    }
+
+    .status-media-box {
+      background: #0b1016;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 180px;
+      max-height: 320px;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .status-media-box img {
+      width: 100%;
+      max-height: 320px;
+      object-fit: cover;
+      cursor: zoom-in;
+      display: block;
+    }
+
+    .status-media-box video {
+      width: 100%;
+      max-height: 320px;
+      background: #000;
+      display: block;
+    }
+
+    .status-audio-box {
+      padding: 1.15rem 0.85rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+      align-items: stretch;
+      background: linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(59, 130, 246, 0.12));
+    }
+
+    .status-text-box {
+      min-height: 170px;
+      padding: 1.25rem 1rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      color: #ffffff;
+      font-weight: 600;
+      font-size: 0.98rem;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-word;
+      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+    }
+
+    .status-card-cap {
+      padding: 0.55rem 0.8rem 0.25rem;
+      font-size: 0.82rem;
+      color: var(--text);
+      line-height: 1.4;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .status-card-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      padding: 0.65rem 0.8rem 0.75rem;
+      margin-top: auto;
+    }
+
+    .status-lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 250;
+      background: rgba(0, 0, 0, 0.88);
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 1rem;
+      gap: 0.75rem;
+    }
+
+    .status-lightbox.open {
+      display: flex;
+    }
+
+    .status-lightbox img {
+      max-width: min(94vw, 900px);
+      max-height: 78vh;
+      border-radius: 12px;
+      object-fit: contain;
+    }
+
+    .status-lightbox-cap {
+      color: #f3f4f6;
+      max-width: min(92vw, 720px);
+      text-align: center;
+      font-size: 0.9rem;
+      line-height: 1.45;
+      white-space: pre-wrap;
+    }
   </style>
 </head>
 <body>
@@ -820,6 +959,10 @@
       <button type="button" id="tab-btn-contacts" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-contacts" onclick="switchTab('contacts')">
         <span>Contacts &amp; Memory</span>
         <span id="contacts-tab-pill" class="tab-pill">0</span>
+      </button>
+      <button type="button" id="tab-btn-statuses" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-statuses" onclick="switchTab('statuses')">
+        <span>Statuses</span>
+        <span id="statuses-tab-pill" class="tab-pill">OFF</span>
       </button>
       <button type="button" id="tab-btn-keys" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-keys" onclick="switchTab('keys')">
         <span>API Keys</span>
@@ -1158,6 +1301,30 @@
             <input type="checkbox" id="set-call-auto-reply" checked />
           </label>
 
+          <label class="toggle-row" for="set-status-saver">
+            <div>
+              <div class="field-label">📸 Status saver &amp; stealth capture</div>
+              <div class="sub">Automatically saves contacts&rsquo; WhatsApp photo, video, audio &amp; text statuses to the <strong>Statuses</strong> tab so you can view &amp; download them anytime.</div>
+            </div>
+            <input type="checkbox" id="set-status-saver" />
+          </label>
+
+          <label class="toggle-row" for="set-status-stealth">
+            <div>
+              <div class="field-label">🕶️ Stealth status viewer (hide &ldquo;Viewed by&rdquo;)</div>
+              <div class="sub">When ON, Udo captures statuses silently without sending a read receipt (posters won&rsquo;t see you viewed them). Turn OFF to auto-view statuses publicly.</div>
+            </div>
+            <input type="checkbox" id="set-status-stealth" checked />
+          </label>
+
+          <label class="toggle-row" for="set-status-forward">
+            <div>
+              <div class="field-label">📤 Auto-forward live statuses &rarr; Admin</div>
+              <div class="sub">Also forwards newly captured live statuses straight into your Admin WhatsApp chat (off by default to keep chat clean).</div>
+            </div>
+            <input type="checkbox" id="set-status-forward" />
+          </label>
+
           <div class="input-row">
             <button type="button" id="btn-save-settings" class="btn btn-primary" onclick="saveBotSettings()">Save Prompt &amp; Settings</button>
             <button type="button" id="btn-reset-settings" class="btn" onclick="resetBotSettings()">Reset Defaults</button>
@@ -1300,6 +1467,93 @@
           <div class="empty-box">Loading contacts &amp; memory...</div>
         </div>
       </section>
+    </div>
+
+    <div id="tab-statuses" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-statuses">
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Status Saver &amp; Stealth Viewer</h2>
+            <p class="sub">Toggle WhatsApp status capture on or off right here. In <strong>Stealth Mode</strong>, Udo downloads contacts&rsquo; photos, videos, audio, and text statuses silently without showing you in their &ldquo;Viewed by&rdquo; list.</p>
+          </div>
+          <span id="status-mode-badge" class="badge">OFF</span>
+        </div>
+
+        <div class="settings-form">
+          <label class="toggle-row" for="st-toggle-saver">
+            <div>
+              <div class="field-label">📸 Status Saver (Capture Contacts&rsquo; Statuses)</div>
+              <div class="sub">Silently downloads incoming WhatsApp statuses (kept for 48h, max 150 items) so you can view &amp; save them here.</div>
+            </div>
+            <input type="checkbox" id="st-toggle-saver" onchange="saveStatusToggles()" />
+          </label>
+
+          <label class="toggle-row" for="st-toggle-stealth">
+            <div>
+              <div class="field-label">🕶️ Stealth Mode (Hide &ldquo;Viewed by&rdquo; Receipt)</div>
+              <div class="sub"><strong>ON</strong> = 100% invisible stealth capture (no read receipt sent). <strong>OFF</strong> = auto-view statuses publicly so posters see you viewed them.</div>
+            </div>
+            <input type="checkbox" id="st-toggle-stealth" checked onchange="saveStatusToggles()" />
+          </label>
+
+          <label class="toggle-row" for="st-toggle-forward">
+            <div>
+              <div class="field-label">📤 Auto-Forward Live Statuses &rarr; Admin Chat</div>
+              <div class="sub">Optionally forward every new live status straight into your <code>Nexus-prime</code> WhatsApp chat (keep OFF to browse quietly here).</div>
+            </div>
+            <input type="checkbox" id="st-toggle-forward" onchange="saveStatusToggles()" />
+          </label>
+
+          <div class="field-group" style="margin-top:0.25rem;">
+            <label class="field-label" for="st-watch-input">Contact Watchlist <span>(optional &mdash; comma-separated names or numbers; leave blank to capture everyone)</span></label>
+            <div class="input-row">
+              <input type="text" id="st-watch-input" placeholder="e.g. Emma, Bebe, Young Dave (blank = all contacts)" autocomplete="off" />
+              <button type="button" class="btn btn-primary btn-sm" onclick="saveStatusToggles()">Save Filter</button>
+            </div>
+          </div>
+
+          <div id="statuses-ok" class="notice ok"></div>
+          <div id="statuses-err" class="notice err"></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Saved Statuses</h2>
+            <p class="sub" id="statuses-summary">Toggle Status Saver ON above to start capturing statuses silently.</p>
+          </div>
+          <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" onclick="loadStatuses(false)">Refresh</button>
+            <button type="button" class="btn btn-sm" onclick="clearAllStatuses()">Clear All</button>
+          </div>
+        </div>
+
+        <div class="input-row" style="margin-top:0.75rem;">
+          <input type="text" id="st-search" placeholder="Search by contact name, number, or caption..." oninput="renderStatuses()" />
+        </div>
+
+        <div style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-top:0.65rem;">
+          <button type="button" id="st-flt-all" class="btn btn-sm btn-primary" onclick="setStatusFilter('all')">All</button>
+          <button type="button" id="st-flt-image" class="btn btn-sm" onclick="setStatusFilter('image')">Photos</button>
+          <button type="button" id="st-flt-video" class="btn btn-sm" onclick="setStatusFilter('video')">Videos</button>
+          <button type="button" id="st-flt-audio" class="btn btn-sm" onclick="setStatusFilter('audio')">Audio</button>
+          <button type="button" id="st-flt-text" class="btn btn-sm" onclick="setStatusFilter('text')">Text</button>
+        </div>
+
+        <div id="statuses-grid" class="status-grid">
+          <div class="empty-box" style="grid-column:1 / -1;">No saved statuses yet.</div>
+        </div>
+      </section>
+    </div>
+
+    <div id="status-lightbox" class="status-lightbox" onclick="if (event.target === this) closeStatusLightbox()">
+      <img id="status-lightbox-img" src="" alt="Saved status preview" />
+      <div id="status-lightbox-cap" class="status-lightbox-cap"></div>
+      <div style="display:flex;gap:0.6rem;flex-wrap:wrap;justify-content:center;">
+        <a id="status-lightbox-dl" class="btn btn-primary btn-sm" href="#" download>Download</a>
+        <button type="button" class="btn btn-sm" onclick="closeStatusLightbox()">Close</button>
+      </div>
     </div>
 
     <div id="tab-keys" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-keys">
@@ -1587,7 +1841,9 @@
       if (location.hash === '#keys') switchTab('keys');
       else if (location.hash === '#settings') switchTab('settings');
       else if (location.hash === '#contacts') switchTab('contacts');
+      else if (location.hash === '#statuses') switchTab('statuses');
       loadContacts(true);
+      loadStatuses(true);
       if (location.protocol !== 'file:' && localStorage.getItem('bailey_auto_gps') === '1' && navigator.geolocation && gpsWatchId === null) {
         toggleAutoGps();
       }
@@ -1738,8 +1994,8 @@
     }
 
     function switchTab(tab) {
-      activeTab = (tab === 'keys' || tab === 'settings' || tab === 'contacts') ? tab : 'monitor';
-      const tabs = ['monitor', 'settings', 'contacts', 'keys'];
+      activeTab = (tab === 'keys' || tab === 'settings' || tab === 'contacts' || tab === 'statuses') ? tab : 'monitor';
+      const tabs = ['monitor', 'settings', 'contacts', 'statuses', 'keys'];
       for (const t of tabs) {
         const btn = document.getElementById('tab-btn-' + t);
         const panel = document.getElementById('tab-' + t);
@@ -1764,6 +2020,8 @@
         loadGroups();
       } else if (activeTab === 'contacts') {
         loadContacts();
+      } else if (activeTab === 'statuses') {
+        loadStatuses(false);
       }
     }
 
@@ -2679,6 +2937,12 @@
       setChk('set-anti-edit', s.anti_edit_enabled !== false);
       setChk('set-call-guard', s.call_guard_enabled !== false);
       setChk('set-call-auto-reply', s.call_auto_reply_enabled !== false);
+      setChk('set-status-saver', Boolean(s.status_saver_enabled));
+      setChk('set-status-stealth', s.status_stealth_mode !== false);
+      setChk('set-status-forward', Boolean(s.status_forward_admin));
+      if (typeof syncStatusSettingsUI === 'function') {
+        syncStatusSettingsUI(s);
+      }
       updateCooldownGuardText(s);
     }
 
@@ -2700,6 +2964,10 @@
           anti_edit_enabled: true,
           call_guard_enabled: true,
           call_auto_reply_enabled: true,
+          status_saver_enabled: false,
+          status_stealth_mode: true,
+          status_forward_admin: false,
+          status_watch_contacts: [],
         });
         return;
       }
@@ -2736,6 +3004,9 @@
         anti_edit_enabled: Boolean(document.getElementById('set-anti-edit')?.checked),
         call_guard_enabled: Boolean(document.getElementById('set-call-guard')?.checked),
         call_auto_reply_enabled: Boolean(document.getElementById('set-call-auto-reply')?.checked),
+        status_saver_enabled: Boolean(document.getElementById('set-status-saver')?.checked),
+        status_stealth_mode: Boolean(document.getElementById('set-status-stealth')?.checked),
+        status_forward_admin: Boolean(document.getElementById('set-status-forward')?.checked),
       };
 
       settingsBusy = true;
@@ -3677,6 +3948,347 @@
           ).join('');
         }
       } catch (e) {}
+    }
+
+    // --- STATUS SAVER & STEALTH VIEWER ---
+    let statusesCache = [];
+    let statusCountsCache = { total: 0, image: 0, video: 0, audio: 0, text: 0 };
+    let statusSettingsCache = {
+      status_saver_enabled: false,
+      status_stealth_mode: true,
+      status_forward_admin: false,
+      status_watch_contacts: [],
+    };
+    let statusFilterType = 'all';
+
+    function showStatusesFeedback(okMsg, errMsg) {
+      const okEl = document.getElementById('statuses-ok');
+      const errEl = document.getElementById('statuses-err');
+      if (okEl) {
+        okEl.textContent = okMsg || '';
+        okEl.style.display = okMsg ? 'block' : 'none';
+      }
+      if (errEl) {
+        errEl.textContent = errMsg || '';
+        errEl.style.display = errMsg ? 'block' : 'none';
+      }
+    }
+
+    function statusMediaUrl(id, asDownload = false) {
+      const tok = typeof getAuthToken === 'function' ? getAuthToken() : '';
+      const params = [];
+      if (asDownload) params.push('download=1');
+      if (tok) params.push('token=' + encodeURIComponent(tok));
+      return '/api/statuses/media/' + encodeURIComponent(id) + (params.length ? ('?' + params.join('&')) : '');
+    }
+
+    function syncStatusSettingsUI(s) {
+      if (!s) return;
+      statusSettingsCache = {
+        status_saver_enabled: Boolean(s.status_saver_enabled),
+        status_stealth_mode: s.status_stealth_mode !== false,
+        status_forward_admin: Boolean(s.status_forward_admin),
+        status_watch_contacts: Array.isArray(s.status_watch_contacts) ? s.status_watch_contacts : [],
+      };
+      const setC = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+      setC('st-toggle-saver', statusSettingsCache.status_saver_enabled);
+      setC('st-toggle-stealth', statusSettingsCache.status_stealth_mode);
+      setC('st-toggle-forward', statusSettingsCache.status_forward_admin);
+      setC('set-status-saver', statusSettingsCache.status_saver_enabled);
+      setC('set-status-stealth', statusSettingsCache.status_stealth_mode);
+      setC('set-status-forward', statusSettingsCache.status_forward_admin);
+      const watchEl = document.getElementById('st-watch-input');
+      if (watchEl && document.activeElement !== watchEl) {
+        watchEl.value = statusSettingsCache.status_watch_contacts.join(', ');
+      }
+      const badge = document.getElementById('status-mode-badge');
+      if (badge) {
+        if (!statusSettingsCache.status_saver_enabled) {
+          badge.textContent = 'OFF';
+          badge.className = 'badge';
+        } else if (statusSettingsCache.status_stealth_mode) {
+          badge.textContent = 'STEALTH ON';
+          badge.className = 'badge ok';
+        } else {
+          badge.textContent = 'AUTO-VIEW ON';
+          badge.className = 'badge warn';
+        }
+      }
+      const pill = document.getElementById('statuses-tab-pill');
+      if (pill) {
+        if (!statusSettingsCache.status_saver_enabled) {
+          pill.textContent = statusCountsCache.total > 0 ? String(statusCountsCache.total) : 'OFF';
+        } else {
+          pill.textContent = String(statusCountsCache.total || 0);
+        }
+      }
+    }
+
+    async function loadStatuses(silent = false) {
+      if (location.protocol === 'file:') return;
+      try {
+        const r = await apiFetch('/api/statuses?limit=120', { cache: 'no-store' });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          if (!silent) showStatusesFeedback('', d.error || 'Could not load statuses.');
+          return;
+        }
+        statusesCache = Array.isArray(d.statuses) ? d.statuses : [];
+        statusCountsCache = d.counts || { total: statusesCache.length, image: 0, video: 0, audio: 0, text: 0 };
+        syncStatusSettingsUI(d.settings || statusSettingsCache);
+        renderStatuses();
+      } catch (e) {
+        if (!silent) showStatusesFeedback('', 'Could not reach backend.');
+      }
+    }
+
+    async function saveStatusToggles() {
+      const enabled = Boolean(document.getElementById('st-toggle-saver')?.checked);
+      const stealth = Boolean(document.getElementById('st-toggle-stealth')?.checked);
+      const forward = Boolean(document.getElementById('st-toggle-forward')?.checked);
+      const rawWatch = (document.getElementById('st-watch-input')?.value || '').trim();
+      const watchList = rawWatch ? rawWatch.split(/[,;\n]+/).map(x => x.trim()).filter(Boolean) : [];
+      showStatusesFeedback('', '');
+      try {
+        const r = await apiFetch('/api/statuses/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            status_saver_enabled: enabled,
+            status_stealth_mode: stealth,
+            status_forward_admin: forward,
+            status_watch_contacts: watchList,
+          }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showStatusesFeedback('', d.error || 'Could not update Status Saver settings.');
+          return;
+        }
+        syncStatusSettingsUI(d.settings);
+        const modeTxt = !enabled
+          ? 'Status Saver turned OFF.'
+          : (stealth ? 'Status Saver ON (Stealth Mode — hidden views).' : 'Status Saver ON (Auto-View Mode).');
+        showStatusesFeedback(modeTxt, '');
+        showToast(modeTxt);
+        renderStatuses();
+      } catch (e) {
+        showStatusesFeedback('', 'Network error saving Status Saver toggles.');
+      }
+    }
+
+    function setStatusFilter(kind) {
+      statusFilterType = kind || 'all';
+      for (const k of ['all', 'image', 'video', 'audio', 'text']) {
+        const btn = document.getElementById('st-flt-' + k);
+        if (btn) btn.classList.toggle('btn-primary', k === statusFilterType);
+      }
+      renderStatuses();
+    }
+
+    function renderStatuses() {
+      const grid = document.getElementById('statuses-grid');
+      const summary = document.getElementById('statuses-summary');
+      if (!grid) return;
+
+      const c = statusCountsCache || { total: 0, image: 0, video: 0, audio: 0, text: 0 };
+      const lblMap = {
+        all: `All (${c.total || 0})`,
+        image: `Photos (${c.image || 0})`,
+        video: `Videos (${c.video || 0})`,
+        audio: `Audio (${c.audio || 0})`,
+        text: `Text (${c.text || 0})`,
+      };
+      for (const [k, txt] of Object.entries(lblMap)) {
+        const btn = document.getElementById('st-flt-' + k);
+        if (btn) btn.textContent = txt;
+      }
+
+      if (summary) {
+        if (!statusSettingsCache.status_saver_enabled) {
+          summary.textContent = c.total > 0
+            ? `Status Saver is currently OFF (${c.total} previously saved status${c.total === 1 ? '' : 'es'} still available).`
+            : 'Status Saver is OFF. Toggle it ON above to start capturing statuses silently.';
+        } else {
+          const watchInfo = statusSettingsCache.status_watch_contacts.length
+            ? ` · Filter: ${statusSettingsCache.status_watch_contacts.join(', ')}`
+            : ' · Capturing all contacts';
+          summary.textContent = `${c.total} saved status${c.total === 1 ? '' : 'es'} (auto-cleaned after 48h)${watchInfo}`;
+        }
+      }
+
+      const q = (document.getElementById('st-search')?.value || '').trim().toLowerCase();
+      const filtered = statusesCache.filter(item => {
+        if (statusFilterType !== 'all' && item.media_type !== statusFilterType) return false;
+        if (q) {
+          const hay = `${item.sender_name || ''} ${item.sender_phone || ''} ${item.caption || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      if (!filtered.length) {
+        grid.innerHTML = `<div class="empty-box" style="grid-column:1 / -1;">${
+          statusSettingsCache.status_saver_enabled
+            ? 'No matching saved statuses yet. New WhatsApp statuses from contacts will appear here automatically.'
+            : 'Status Saver is OFF. Flip the toggle above ON whenever you want to capture statuses.'
+        }</div>`;
+        return;
+      }
+
+      grid.innerHTML = filtered.map(item => {
+        const id = Number(item.id);
+        const sender = esc(item.sender_name || item.sender_phone || 'Unknown');
+        const when = esc([item.wat_date, item.wat_time].filter(Boolean).join(' · '));
+        const seenBadge = item.viewed_by_bot
+          ? '<span class="badge warn" style="font-size:0.68rem;">👁️ Seen</span>'
+          : '<span class="badge ok" style="font-size:0.68rem;">🕶️ Stealth</span>';
+        const mediaUrl = statusMediaUrl(id, false);
+        const dlUrl = statusMediaUrl(id, true);
+        let bodyHtml = '';
+
+        if (item.media_type === 'image' && item.has_file) {
+          bodyHtml = `<div class="status-media-box"><img src="${mediaUrl}" loading="lazy" alt="Status from ${sender}" onclick="openStatusLightbox(${id})" /></div>`;
+        } else if (item.media_type === 'video' && item.has_file) {
+          bodyHtml = `<div class="status-media-box"><video controls playsinline preload="metadata" src="${mediaUrl}"></video></div>`;
+        } else if (item.media_type === 'audio' && item.has_file) {
+          const dur = item.duration_sec ? ` · ${item.duration_sec}s` : '';
+          bodyHtml = `<div class="status-audio-box"><div style="font-size:0.8rem;font-weight:600;">🎙️ Voice Status${dur}</div><audio controls preload="metadata" style="width:100%;" src="${mediaUrl}"></audio></div>`;
+        } else if (item.media_type === 'text') {
+          const bg = /^#[0-9a-fA-F]{6}$/.test(item.bg_color || '') ? item.bg_color : '#1e3a5f';
+          bodyHtml = `<div class="status-text-box" style="background:${bg};">${esc(item.caption || '(Text Status)')}</div>`;
+        } else {
+          bodyHtml = `<div class="status-text-box" style="background:#1f2937;">Media unavailable (${esc(item.media_type || 'status')})</div>`;
+        }
+
+        const capHtml = (item.media_type !== 'text' && item.caption)
+          ? `<div class="status-card-cap">${esc(item.caption)}</div>`
+          : '';
+
+        const dlBtn = item.has_file
+          ? `<a class="btn btn-sm btn-primary" href="${dlUrl}" download>Download</a>`
+          : '';
+        const seenBtn = !item.viewed_by_bot
+          ? `<button type="button" class="btn btn-sm" onclick="markStatusSeen(${id})">Mark Seen</button>`
+          : '';
+
+        return `
+          <article class="status-card">
+            <div class="status-card-head">
+              <div style="min-width:0;">
+                <div class="status-card-sender">${sender}</div>
+                <div class="status-card-meta">${when}</div>
+              </div>
+              ${seenBadge}
+            </div>
+            ${bodyHtml}
+            ${capHtml}
+            <div class="status-card-actions">
+              ${dlBtn}
+              <button type="button" class="btn btn-sm btn-blue" onclick="forwardStatusToAdmin(${id})">Send to WA</button>
+              ${seenBtn}
+              <button type="button" class="btn btn-sm" onclick="deleteSavedStatus(${id})">Delete</button>
+            </div>
+          </article>
+        `;
+      }).join('');
+    }
+
+    function openStatusLightbox(id) {
+      const item = statusesCache.find(x => Number(x.id) === Number(id));
+      if (!item || !item.has_file) return;
+      const box = document.getElementById('status-lightbox');
+      const img = document.getElementById('status-lightbox-img');
+      const cap = document.getElementById('status-lightbox-cap');
+      const dl = document.getElementById('status-lightbox-dl');
+      if (!box || !img) return;
+      img.src = statusMediaUrl(id, false);
+      if (cap) cap.textContent = [item.sender_name, item.wat_time, item.caption].filter(Boolean).join(' — ');
+      if (dl) dl.href = statusMediaUrl(id, true);
+      box.classList.add('open');
+    }
+
+    function closeStatusLightbox() {
+      const box = document.getElementById('status-lightbox');
+      if (box) box.classList.remove('open');
+    }
+
+    async function forwardStatusToAdmin(id) {
+      try {
+        const r = await apiFetch('/api/statuses/forward', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showToast(d.error || 'Could not forward status');
+          return;
+        }
+        showToast(d.message || 'Sent to Nexus-prime');
+      } catch (e) {
+        showToast('Network error forwarding status');
+      }
+    }
+
+    async function markStatusSeen(id) {
+      try {
+        const r = await apiFetch('/api/statuses/mark-seen', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showToast(d.error || 'Could not mark status seen');
+          return;
+        }
+        const hit = statusesCache.find(x => Number(x.id) === Number(id));
+        if (hit) hit.viewed_by_bot = true;
+        renderStatuses();
+        showToast('Marked as seen on WhatsApp');
+      } catch (e) {
+        showToast('Network error marking seen');
+      }
+    }
+
+    async function deleteSavedStatus(id) {
+      try {
+        const r = await apiFetch('/api/statuses/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showToast(d.error || 'Delete failed');
+          return;
+        }
+        await loadStatuses(true);
+        showToast('Status deleted');
+      } catch (e) {
+        showToast('Network error deleting status');
+      }
+    }
+
+    async function clearAllStatuses() {
+      if (!confirm('Clear all saved statuses from the dashboard?')) return;
+      try {
+        const r = await apiFetch('/api/statuses/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ all: true }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showToast(d.error || 'Could not clear statuses');
+          return;
+        }
+        await loadStatuses(true);
+        showToast(d.message || 'Cleared all saved statuses');
+      } catch (e) {
+        showToast('Network error clearing statuses');
+      }
     }
 
     initAuth();

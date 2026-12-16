@@ -67,6 +67,7 @@ const VIDEOS_DIR = path.join(DOWNLOADS_DIR, "videos");
 const VIEWONCE_DIR = path.join(DOWNLOADS_DIR, "viewonce");
 const RECOVERED_DIR = path.join(DOWNLOADS_DIR, "recovered");
 const DOCS_DIR = path.join(DOWNLOADS_DIR, "documents");
+const STATUS_DIR = path.join(DATA_DIR, "statuses");
 
 const WORKER_PORT = Number(args["worker-port"] || process.env.BAILEYS_WORKER_PORT || "8765");
 const PYTHON_CALLBACK_URL = String(
@@ -98,7 +99,7 @@ const HISTORY_HOURS = Math.max(1, Number(args["history-hours"] || process.env.BA
 const MAX_RECONNECTS = Math.max(3, Number(args["max-reconnects"] || process.env.BAILEYS_MAX_RECONNECTS || "6"));
 const IS_CLOUD_ENV = Boolean(process.env.RAILWAY_ENVIRONMENT || process.env.RAILWAY_PROJECT_ID || process.env.PORT);
 
-for (const dir of [AUTH_DIR, AUTH_BACKUP_DIR, DOWNLOADS_DIR, IMAGES_DIR, AUDIO_DIR, VIDEOS_DIR, VIEWONCE_DIR, RECOVERED_DIR, DOCS_DIR]) {
+for (const dir of [AUTH_DIR, AUTH_BACKUP_DIR, DOWNLOADS_DIR, IMAGES_DIR, AUDIO_DIR, VIDEOS_DIR, VIEWONCE_DIR, RECOVERED_DIR, DOCS_DIR, STATUS_DIR]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
@@ -711,6 +712,235 @@ const MAX_RECENT_INBOUND = 1500;
 const handledRevokeIds = new Set();
 const handledEditKeys = new Set();
 const callStates = new Map(); // callId -> { from, chatId, isVideo, isGroup, answered, reported, offerAt }
+
+// --- WHATSAPP STATUS SAVER & STEALTH VIEWER ---
+const STATUS_CONFIG_FILE = path.join(DATA_DIR, "status_config.json");
+const seenStatusIds = new Set();
+let lastStatusPruneMs = 0;
+
+function sanitizeStatusConfig(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  let watch = [];
+  if (Array.isArray(src.watch_contacts)) {
+    watch = src.watch_contacts.map((x) => String(x || "").trim().toLowerCase()).filter(Boolean);
+  } else if (typeof src.watch_contacts === "string") {
+    watch = src.watch_contacts.split(/[,;\n]+/).map((x) => x.trim().toLowerCase()).filter(Boolean);
+  }
+  return {
+    enabled: Boolean(src.enabled),
+    stealth_mode: src.stealth_mode !== undefined ? Boolean(src.stealth_mode) : true,
+    watch_contacts: Array.from(new Set(watch)).slice(0, 100),
+  };
+}
+
+function loadStatusConfig() {
+  try {
+    if (fs.existsSync(STATUS_CONFIG_FILE)) {
+      return sanitizeStatusConfig(JSON.parse(fs.readFileSync(STATUS_CONFIG_FILE, "utf8")));
+    }
+  } catch {}
+  return sanitizeStatusConfig({});
+}
+
+let statusConfig = loadStatusConfig();
+
+function saveStatusConfig(raw) {
+  statusConfig = sanitizeStatusConfig(raw);
+  try {
+    fs.writeFileSync(STATUS_CONFIG_FILE, JSON.stringify(statusConfig, null, 2), "utf8");
+  } catch (err) {
+    logWarn("Could not persist status_config.json: %s", err?.message || err);
+  }
+  return statusConfig;
+}
+
+function argbToHex(argb) {
+  if (argb === undefined || argb === null) return "";
+  const num = Number(argb);
+  if (!Number.isFinite(num) || num === 0) return "";
+  const rgb = (num >>> 0) & 0xffffff;
+  return "#" + rgb.toString(16).padStart(6, "0");
+}
+
+function pruneOldStatusFiles() {
+  const now = Date.now();
+  if (now - lastStatusPruneMs < 30 * 60 * 1000) return;
+  lastStatusPruneMs = now;
+  try {
+    if (!fs.existsSync(STATUS_DIR)) return;
+    const cutoff = now - 48 * 3600 * 1000;
+    for (const name of fs.readdirSync(STATUS_DIR)) {
+      const fp = path.join(STATUS_DIR, name);
+      try {
+        const st = fs.statSync(fp);
+        if (st.isFile() && st.mtimeMs < cutoff) {
+          fs.unlinkSync(fp);
+        }
+      } catch {}
+    }
+  } catch {}
+}
+
+async function handleStatusBroadcastMessage(sock, msg, upsertType, nowSec) {
+  try {
+    if (!statusConfig.enabled) return;
+    if (!msg?.message || msg?.key?.fromMe) return;
+    const msgId = String(msg?.key?.id || "").trim();
+    if (!msgId || seenStatusIds.has(msgId)) return;
+
+    const msgTs = Number(msg.messageTimestamp || nowSec);
+    if (msgTs > 0 && msgTs < nowSec - 24 * 3600) return;
+
+    const content = unwrapNormalMessage(msg.message);
+    if (!content) return;
+    if (
+      content.protocolMessage ||
+      content.reactionMessage ||
+      (content.senderKeyDistributionMessage && Object.keys(content).length === 1)
+    ) {
+      return;
+    }
+
+    const rawParticipant = String(msg.key.participant || msg.key.participantAlt || "").trim();
+    const altParticipant = String(msg.key.participantAlt || msg.key.participant || "").trim();
+    if (!rawParticipant && !altParticipant) return;
+
+    let senderJid = altParticipant || rawParticipant;
+    if (isLidJid(senderJid)) {
+      senderJid = await resolveLidToPhoneJid(sock, senderJid);
+    }
+    senderJid = jidNormalizedUser(senderJid) || senderJid;
+    const senderPhone = jidToPhone(senderJid);
+    const pushName = String(msg.pushName || "").trim();
+    if (pushName && senderJid && !isLidJid(senderJid)) {
+      rememberContact(senderJid, pushName, false);
+    }
+    const senderName =
+      contactNameByJid.get(senderJid) ||
+      contactNameByJid.get(rawParticipant) ||
+      pushName ||
+      senderPhone ||
+      senderJid;
+
+    // Optional contact watchlist filter (empty = capture all contacts)
+    if (Array.isArray(statusConfig.watch_contacts) && statusConfig.watch_contacts.length > 0) {
+      const hay = `${senderName} ${senderPhone} ${senderJid}`.toLowerCase();
+      const matched = statusConfig.watch_contacts.some((term) => term && hay.includes(term));
+      if (!matched) return;
+    }
+
+    let mediaType = "";
+    let mObj = null;
+    let ext = "";
+    let mimeType = "";
+    let caption = "";
+    let bgColor = "";
+    let durationSec = 0;
+    let maxBytes = 10 * 1024 * 1024;
+
+    if (content.imageMessage) {
+      mediaType = "image";
+      mObj = content.imageMessage;
+      mimeType = String(mObj.mimetype || "image/jpeg");
+      ext = mimeType.includes("png") ? "png" : mimeType.includes("webp") ? "webp" : "jpg";
+      caption = String(mObj.caption || "").trim();
+      maxBytes = 10 * 1024 * 1024;
+    } else if (content.videoMessage) {
+      mediaType = "video";
+      mObj = content.videoMessage;
+      mimeType = String(mObj.mimetype || "video/mp4");
+      ext = "mp4";
+      caption = String(mObj.caption || "").trim();
+      durationSec = Number(mObj.seconds || 0);
+      maxBytes = 16 * 1024 * 1024;
+    } else if (content.audioMessage) {
+      mediaType = "audio";
+      mObj = content.audioMessage;
+      mimeType = String(mObj.mimetype || "audio/ogg");
+      ext = mimeType.includes("mp4") || mimeType.includes("m4a") ? "m4a" : mimeType.includes("mpeg") ? "mp3" : "ogg";
+      durationSec = Number(mObj.seconds || 0);
+      maxBytes = 10 * 1024 * 1024;
+    } else {
+      const txt = extractTextFromContent(content);
+      if (!txt) return;
+      mediaType = "text";
+      caption = txt;
+      bgColor = argbToHex(content.extendedTextMessage?.backgroundArgb);
+    }
+
+    trackBoundedSet(seenStatusIds, msgId, 800);
+
+    let filePath = "";
+    let fileSize = 0;
+    if (mObj) {
+      const fileLen = Number(mObj.fileLength || 0);
+      if (fileLen > maxBytes) {
+        logWarn("Status media from %s exceeds limit (%d bytes > %d) — saving metadata only.", senderName, fileLen, maxBytes);
+      } else {
+        try {
+          const buf = await downloadMediaMessage(
+            { ...msg, message: content },
+            "buffer",
+            {},
+            { logger: pino({ level: "silent" }), reuploadRequest: sock.updateMediaMessage }
+          );
+          if (buf && Buffer.isBuffer(buf) && buf.length > 0 && buf.length <= maxBytes) {
+            fs.mkdirSync(STATUS_DIR, { recursive: true });
+            const safeTail = msgId.replace(/[^a-zA-Z0-9_-]/g, "").slice(-10) || "st";
+            filePath = path.join(STATUS_DIR, `status_${msgTs}_${safeTail}.${ext}`);
+            fs.writeFileSync(filePath, buf);
+            fileSize = buf.length;
+          }
+        } catch (dlErr) {
+          logWarn("Status media download failed (%s from %s): %s", msgId, senderName, dlErr?.message || dlErr);
+        }
+      }
+    }
+
+    // Stealth Mode ON -> NEVER call readMessages (poster will NOT see Daniel in 'Viewed by').
+    // Stealth Mode OFF -> Auto-View mode (mark status read after a natural brief delay).
+    const isLive = upsertType === "notify" && (!msgTs || msgTs >= nowSec - 900);
+    let viewedByBot = false;
+    if (!statusConfig.stealth_mode && isLive) {
+      try {
+        await sleep(900 + Math.floor(Math.random() * 1400));
+        await sock.readMessages([msg.key]);
+        viewedByBot = true;
+      } catch (readErr) {
+        logWarn("Status auto-view readMessages note (%s): %s", msgId, readErr?.message || readErr);
+      }
+    }
+
+    pruneOldStatusFiles();
+    log(
+      "Status captured (%s, %s): %s%s",
+      mediaType,
+      viewedByBot ? "auto-viewed" : "stealth",
+      senderName,
+      caption ? ` — "${caption.slice(0, 60)}"` : ""
+    );
+
+    await postToPython("/status-captured", {
+      msg_id: msgId,
+      sender_jid: senderJid,
+      raw_participant: rawParticipant || senderJid,
+      sender_phone: senderPhone,
+      sender_name: senderName,
+      media_type: mediaType,
+      caption,
+      bg_color: bgColor,
+      file_path: filePath,
+      mime_type: mimeType,
+      file_size: fileSize,
+      duration_sec: durationSec,
+      viewed_by_bot: viewedByBot,
+      status_ts: msgTs,
+      is_live: isLive,
+    });
+  } catch (err) {
+    logWarn("handleStatusBroadcastMessage error: %s", err?.message || err);
+  }
+}
 
 function cacheInboundForGuard(entry) {
   const id = String(entry?.id || "").trim();
@@ -1885,7 +2115,46 @@ function startControlServer() {
           offline_batches_requested: offlineBatchesRequested,
           status_stanzas_acked: statusStanzasAcked,
           last_inbound_at: lastInboundAtMs,
+          status_saver_enabled: statusConfig.enabled,
+          status_stealth_mode: statusConfig.stealth_mode,
         });
+      }
+
+      if (req.method === "POST" && pathname === "/status-config") {
+        const body = await readJsonBody(req);
+        const saved = saveStatusConfig(body);
+        log(
+          "Updated status saver config: enabled=%s, stealth=%s, watch=%d",
+          saved.enabled,
+          saved.stealth_mode,
+          saved.watch_contacts.length
+        );
+        return sendJson(res, 200, { ok: true, config: saved });
+      }
+
+      if (req.method === "POST" && pathname === "/status-mark-seen") {
+        const body = await readJsonBody(req);
+        if (!activeSock || connStatus !== "ONLINE") {
+          return sendJson(res, 503, { ok: false, error: "not_connected" });
+        }
+        const msgId = String(body.msg_id || "").trim();
+        const participant = String(body.participant || body.sender_jid || "").trim();
+        if (!msgId || !participant) {
+          return sendJson(res, 400, { ok: false, error: "missing_msg_id_or_participant" });
+        }
+        try {
+          await activeSock.readMessages([
+            {
+              remoteJid: "status@broadcast",
+              id: msgId,
+              participant,
+              fromMe: false,
+            },
+          ]);
+          return sendJson(res, 200, { ok: true, msg_id: msgId });
+        } catch (err) {
+          return sendJson(res, 500, { ok: false, error: err?.message || String(err) });
+        }
       }
 
       if (req.method === "POST" && pathname === "/companion-mode") {
@@ -3045,7 +3314,14 @@ async function startSocket() {
         );
         if ((!msg?.message && !isStubViewOnce) || !msg?.key?.remoteJid) continue;
         const remoteJid = msg.key.remoteJid;
-        if (remoteJid === "status@broadcast" || remoteJid.endsWith("@broadcast") || remoteJid.endsWith("@newsletter")) {
+        if (remoteJid === "status@broadcast") {
+          if (statusConfig.enabled && msg?.message && !msg?.key?.fromMe) {
+            await handleStatusBroadcastMessage(sock, msg, type, nowSec);
+          }
+          if (rawMsgId) markViewOnceHandled(rawMsgId);
+          continue;
+        }
+        if (remoteJid.endsWith("@broadcast") || remoteJid.endsWith("@newsletter")) {
           if (rawMsgId) markViewOnceHandled(rawMsgId);
           continue;
         }

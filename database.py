@@ -322,6 +322,31 @@ class UdoDB:
             c.execute('''CREATE INDEX IF NOT EXISTS idx_contact_rules_jid
                          ON contact_rules(jid)''')
 
+            # 19. WhatsApp Status Saver & Stealth Viewer
+            c.execute('''CREATE TABLE IF NOT EXISTS whatsapp_statuses (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            msg_id TEXT UNIQUE NOT NULL,
+                            sender_jid TEXT DEFAULT '',
+                            raw_participant TEXT DEFAULT '',
+                            sender_phone TEXT DEFAULT '',
+                            sender_name TEXT DEFAULT '',
+                            media_type TEXT DEFAULT 'text',
+                            caption TEXT DEFAULT '',
+                            bg_color TEXT DEFAULT '',
+                            file_path TEXT DEFAULT '',
+                            mime_type TEXT DEFAULT '',
+                            file_size INTEGER DEFAULT 0,
+                            duration_sec INTEGER DEFAULT 0,
+                            viewed_by_bot INTEGER DEFAULT 0,
+                            forwarded_admin INTEGER DEFAULT 0,
+                            status_ts REAL NOT NULL,
+                            created_at REAL NOT NULL
+                        )''')
+            c.execute('''CREATE INDEX IF NOT EXISTS idx_whatsapp_statuses_ts
+                         ON whatsapp_statuses(status_ts DESC, id DESC)''')
+            c.execute('''CREATE INDEX IF NOT EXISTS idx_whatsapp_statuses_type
+                         ON whatsapp_statuses(media_type, status_ts DESC)''')
+
             conn.commit()
         finally:
             conn.close()
@@ -1741,12 +1766,17 @@ class UdoDB:
         "anti_edit_enabled": True,
         "call_guard_enabled": True,
         "call_auto_reply_enabled": True,
+        "status_saver_enabled": False,
+        "status_stealth_mode": True,
+        "status_forward_admin": False,
+        "status_watch_contacts": [],
     }
 
     @classmethod
     def sanitize_bot_settings(cls, raw: dict) -> dict:
         out = dict(cls.DEFAULT_BOT_SETTINGS)
         out["no_pidgin_chats"] = []
+        out["status_watch_contacts"] = []
         if not isinstance(raw, dict):
             return out
         if "custom_prompt" in raw:
@@ -1794,6 +1824,33 @@ class UdoDB:
             out["call_guard_enabled"] = bool(raw.get("call_guard_enabled"))
         if "call_auto_reply_enabled" in raw:
             out["call_auto_reply_enabled"] = bool(raw.get("call_auto_reply_enabled"))
+        if "status_saver_enabled" in raw:
+            out["status_saver_enabled"] = bool(raw.get("status_saver_enabled"))
+        if "status_stealth_mode" in raw:
+            out["status_stealth_mode"] = bool(raw.get("status_stealth_mode"))
+        if "status_forward_admin" in raw:
+            out["status_forward_admin"] = bool(raw.get("status_forward_admin"))
+        if "status_watch_contacts" in raw:
+            raw_sw = raw.get("status_watch_contacts")
+            if isinstance(raw_sw, str):
+                sw_items = re.split(r"[,\n;]+", raw_sw)
+            elif isinstance(raw_sw, (list, tuple)):
+                sw_items = [str(x or "") for x in raw_sw]
+            else:
+                sw_items = []
+            sw_cleaned = []
+            sw_seen = set()
+            for item in sw_items:
+                s = item.strip()[:80]
+                if not s:
+                    continue
+                low = s.lower()
+                if low not in sw_seen:
+                    sw_seen.add(low)
+                    sw_cleaned.append(s)
+                if len(sw_cleaned) >= 100:
+                    break
+            out["status_watch_contacts"] = sw_cleaned
         for key, lo, hi in (("group_cooldown_sec", 0, 180), ("dm_cooldown_sec", 0, 180)):
             if key in raw and raw.get(key) is not None and str(raw.get(key)).strip() != "":
                 try:
@@ -3135,6 +3192,366 @@ class UdoDB:
             return self._execute_with_retry(op)
         except Exception:
             return None
+
+    # --- WHATSAPP STATUS SAVER & STEALTH VIEWER ---
+
+    @staticmethod
+    def _status_row_to_dict(row):
+        if not row:
+            return None
+        file_path = str(row[9] or "")
+        return {
+            "id": int(row[0]),
+            "msg_id": str(row[1] or ""),
+            "sender_jid": str(row[2] or ""),
+            "raw_participant": str(row[3] or ""),
+            "sender_phone": str(row[4] or ""),
+            "sender_name": str(row[5] or ""),
+            "media_type": str(row[6] or "text"),
+            "caption": str(row[7] or ""),
+            "bg_color": str(row[8] or ""),
+            "file_path": file_path,
+            "has_file": bool(file_path and os.path.exists(file_path)),
+            "mime_type": str(row[10] or ""),
+            "file_size": int(row[11] or 0),
+            "duration_sec": int(row[12] or 0),
+            "viewed_by_bot": bool(row[13]),
+            "forwarded_admin": bool(row[14]),
+            "status_ts": float(row[15] or 0.0),
+            "created_at": float(row[16] or 0.0),
+        }
+
+    def save_whatsapp_status(
+        self,
+        msg_id: str,
+        sender_jid: str = "",
+        raw_participant: str = "",
+        sender_phone: str = "",
+        sender_name: str = "",
+        media_type: str = "text",
+        caption: str = "",
+        bg_color: str = "",
+        file_path: str = "",
+        mime_type: str = "",
+        file_size: int = 0,
+        duration_sec: int = 0,
+        viewed_by_bot: bool = False,
+        forwarded_admin: bool = False,
+        status_ts: float = None,
+        max_keep: int = 150,
+        max_age_sec: int = 48 * 3600,
+    ):
+        """
+        Saves a captured WhatsApp status (deduped by msg_id) and auto-prunes old statuses (>48h or >max_keep).
+        Returns (saved_dict_or_None, inserted_new: bool, pruned_file_paths: list[str]).
+        """
+        mid = str(msg_id or "").strip()
+        if not mid:
+            return None, False, []
+        now = time.time()
+        ts = float(status_ts) if status_ts else now
+        mtype = str(media_type or "text").strip().lower()
+        if mtype not in ("image", "video", "audio", "text"):
+            mtype = "text"
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    SELECT id, msg_id, sender_jid, raw_participant, sender_phone, sender_name,
+                           media_type, caption, bg_color, file_path, mime_type, file_size,
+                           duration_sec, viewed_by_bot, forwarded_admin, status_ts, created_at
+                    FROM whatsapp_statuses
+                    WHERE msg_id = ?
+                    LIMIT 1
+                    """,
+                    (mid,),
+                )
+                existing = c.fetchone()
+                inserted_new = False
+                if existing:
+                    # Update viewed flag or file_path if previously missing
+                    upd_file = str(file_path or "").strip() or str(existing[9] or "")
+                    upd_viewed = 1 if (existing[13] or viewed_by_bot) else 0
+                    upd_fwd = 1 if (existing[14] or forwarded_admin) else 0
+                    c.execute(
+                        """
+                        UPDATE whatsapp_statuses
+                        SET file_path = ?, viewed_by_bot = ?, forwarded_admin = ?
+                        WHERE id = ?
+                        """,
+                        (upd_file, upd_viewed, upd_fwd, existing[0]),
+                    )
+                    row_id = existing[0]
+                else:
+                    c.execute(
+                        """
+                        INSERT INTO whatsapp_statuses (
+                            msg_id, sender_jid, raw_participant, sender_phone, sender_name,
+                            media_type, caption, bg_color, file_path, mime_type, file_size,
+                            duration_sec, viewed_by_bot, forwarded_admin, status_ts, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            mid,
+                            str(sender_jid or "").strip()[:120],
+                            str(raw_participant or "").strip()[:120],
+                            str(sender_phone or "").strip()[:40],
+                            str(sender_name or "").strip()[:120],
+                            mtype,
+                            str(caption or "").strip()[:2000],
+                            str(bg_color or "").strip()[:20],
+                            str(file_path or "").strip()[:500],
+                            str(mime_type or "").strip()[:80],
+                            max(0, int(file_size or 0)),
+                            max(0, int(duration_sec or 0)),
+                            1 if viewed_by_bot else 0,
+                            1 if forwarded_admin else 0,
+                            ts,
+                            now,
+                        ),
+                    )
+                    row_id = c.lastrowid
+                    inserted_new = True
+
+                # Auto-prune statuses older than max_age_sec or exceeding max_keep
+                pruned_files = []
+                cutoff = now - float(max_age_sec)
+                c.execute(
+                    "SELECT id, file_path FROM whatsapp_statuses WHERE created_at < ? AND id != ?",
+                    (cutoff, row_id),
+                )
+                old_rows = c.fetchall()
+                if old_rows:
+                    old_ids = [r[0] for r in old_rows]
+                    pruned_files.extend(str(r[1]) for r in old_rows if r[1])
+                    c.execute(
+                        f"DELETE FROM whatsapp_statuses WHERE id IN ({','.join('?' for _ in old_ids)})",
+                        old_ids,
+                    )
+
+                c.execute(
+                    """
+                    SELECT id, file_path FROM whatsapp_statuses
+                    WHERE id NOT IN (
+                        SELECT id FROM whatsapp_statuses ORDER BY status_ts DESC, id DESC LIMIT ?
+                    )
+                    """,
+                    (max(20, int(max_keep)),),
+                )
+                overflow_rows = c.fetchall()
+                if overflow_rows:
+                    ov_ids = [r[0] for r in overflow_rows]
+                    pruned_files.extend(str(r[1]) for r in overflow_rows if r[1])
+                    c.execute(
+                        f"DELETE FROM whatsapp_statuses WHERE id IN ({','.join('?' for _ in ov_ids)})",
+                        ov_ids,
+                    )
+
+                conn.commit()
+                c.execute(
+                    """
+                    SELECT id, msg_id, sender_jid, raw_participant, sender_phone, sender_name,
+                           media_type, caption, bg_color, file_path, mime_type, file_size,
+                           duration_sec, viewed_by_bot, forwarded_admin, status_ts, created_at
+                    FROM whatsapp_statuses
+                    WHERE id = ?
+                    """,
+                    (row_id,),
+                )
+                return self._status_row_to_dict(c.fetchone()), inserted_new, pruned_files
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return None, False, []
+
+    def list_whatsapp_statuses(self, limit: int = 80, media_type: str = "", search: str = ""):
+        lim = max(1, min(200, int(limit or 80)))
+        mtype = str(media_type or "").strip().lower()
+        q = str(search or "").strip().lower()
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                clauses = []
+                params = []
+                if mtype in ("image", "video", "audio", "text"):
+                    clauses.append("media_type = ?")
+                    params.append(mtype)
+                if q:
+                    clauses.append("(LOWER(sender_name) LIKE ? OR LOWER(sender_phone) LIKE ? OR LOWER(caption) LIKE ?)")
+                    like = f"%{q}%"
+                    params.extend([like, like, like])
+                where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+                params.append(lim)
+                c.execute(
+                    f"""
+                    SELECT id, msg_id, sender_jid, raw_participant, sender_phone, sender_name,
+                           media_type, caption, bg_color, file_path, mime_type, file_size,
+                           duration_sec, viewed_by_bot, forwarded_admin, status_ts, created_at
+                    FROM whatsapp_statuses
+                    {where_sql}
+                    ORDER BY status_ts DESC, id DESC
+                    LIMIT ?
+                    """,
+                    params,
+                )
+                return [self._status_row_to_dict(r) for r in c.fetchall()]
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return []
+
+    def get_whatsapp_status_counts(self):
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("SELECT media_type, COUNT(*) FROM whatsapp_statuses GROUP BY media_type")
+                counts = {"total": 0, "image": 0, "video": 0, "audio": 0, "text": 0}
+                for mtype, cnt in c.fetchall():
+                    n = int(cnt or 0)
+                    counts["total"] += n
+                    if mtype in counts:
+                        counts[mtype] = n
+                return counts
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return {"total": 0, "image": 0, "video": 0, "audio": 0, "text": 0}
+
+    def get_whatsapp_status_by_id(self, status_id: int):
+        try:
+            sid = int(status_id)
+        except Exception:
+            return None
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    SELECT id, msg_id, sender_jid, raw_participant, sender_phone, sender_name,
+                           media_type, caption, bg_color, file_path, mime_type, file_size,
+                           duration_sec, viewed_by_bot, forwarded_admin, status_ts, created_at
+                    FROM whatsapp_statuses
+                    WHERE id = ?
+                    LIMIT 1
+                    """,
+                    (sid,),
+                )
+                return self._status_row_to_dict(c.fetchone())
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return None
+
+    def mark_whatsapp_status_viewed(self, status_id: int) -> bool:
+        try:
+            sid = int(status_id)
+        except Exception:
+            return False
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("UPDATE whatsapp_statuses SET viewed_by_bot = 1 WHERE id = ?", (sid,))
+                ok = c.rowcount > 0
+                conn.commit()
+                return ok
+            finally:
+                conn.close()
+
+        try:
+            return bool(self._execute_with_retry(op))
+        except Exception:
+            return False
+
+    def mark_whatsapp_status_forwarded(self, status_id: int) -> bool:
+        try:
+            sid = int(status_id)
+        except Exception:
+            return False
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("UPDATE whatsapp_statuses SET forwarded_admin = 1 WHERE id = ?", (sid,))
+                ok = c.rowcount > 0
+                conn.commit()
+                return ok
+            finally:
+                conn.close()
+
+        try:
+            return bool(self._execute_with_retry(op))
+        except Exception:
+            return False
+
+    def delete_whatsapp_status(self, status_id: int):
+        """Deletes a saved status row and returns its file_path (or None if not found)."""
+        try:
+            sid = int(status_id)
+        except Exception:
+            return False, ""
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("SELECT file_path FROM whatsapp_statuses WHERE id = ?", (sid,))
+                row = c.fetchone()
+                if not row:
+                    return False, ""
+                fp = str(row[0] or "")
+                c.execute("DELETE FROM whatsapp_statuses WHERE id = ?", (sid,))
+                conn.commit()
+                return True, fp
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return False, ""
+
+    def clear_all_whatsapp_statuses(self):
+        """Deletes all saved status rows and returns list of file_paths for disk cleanup."""
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("SELECT file_path FROM whatsapp_statuses WHERE file_path != ''")
+                files = [str(r[0]) for r in c.fetchall() if r and r[0]]
+                c.execute("DELETE FROM whatsapp_statuses")
+                conn.commit()
+                return files
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return []
+
 
 
 

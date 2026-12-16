@@ -795,6 +795,112 @@ class UdoBaileysProcessor:
         except Exception as err:
             print(f"   ⚠️ [Call Guard] Handler note: {err}")
 
+    def forward_status_to_admin(self, status_row: dict) -> bool:
+        """Forwards a captured WhatsApp status (photo/video/audio/text) to Admin (Nexus-prime)."""
+        if not status_row:
+            return False
+        try:
+            sender_name = str(status_row.get("sender_name") or status_row.get("sender_phone") or "Unknown").strip()
+            sender_phone = str(status_row.get("sender_phone") or "").strip()
+            sender_jid = str(status_row.get("sender_jid") or "").strip()
+            mtype = str(status_row.get("media_type") or "text").strip().lower()
+            caption = str(status_row.get("caption") or "").strip()
+            fp = str(status_row.get("file_path") or "").strip()
+            has_file = bool(fp and os.path.exists(fp))
+            viewed = bool(status_row.get("viewed_by_bot"))
+            mode_badge = "👁️ Viewed" if viewed else "🕶️ Stealth (Unseen)"
+            ts_val = float(status_row.get("status_ts") or time.time())
+            wat_str = datetime.fromtimestamp(ts_val, WAT_TZ).strftime("%I:%M %p WAT")
+            type_label = {"image": "Photo", "video": "Video", "audio": "Audio", "text": "Text"}.get(mtype, "Status")
+            phone_bit = f" (+{sender_phone})" if sender_phone and sender_phone not in sender_name else ""
+
+            lines = [
+                f"📸 *WHATSAPP STATUS SAVED ({type_label})*",
+                f"👤 *From:* {sender_name}{phone_bit}",
+                f"🕒 *Posted:* {wat_str} · {mode_badge}",
+            ]
+            if caption:
+                lines.append(f"💬 \"{caption[:500]}\"")
+            if has_file and mtype in ("image", "video", "audio"):
+                lines.append("\n_Swipe-reply *analyze* for full breakdown (0 tokens until asked)._")
+            msg_body = "\n".join(lines)
+
+            meta = {
+                "source_chat": sender_name,
+                "source_jid": sender_jid,
+                "is_group": False,
+                "sender": sender_name,
+                "source_msg_id": "",
+                "source_text": caption[:240] or f"[{type_label} Status]",
+            }
+            if has_file and mtype in ("image", "video", "audio"):
+                meta["media_file"] = fp
+                meta["media_type"] = mtype
+                if mtype == "audio":
+                    meta["media_as_ptt"] = True
+
+            AdminNotifier.queue_notification(msg_body, meta=meta)
+            self._flush_admin_notifications_safe()
+            if status_row.get("id") and hasattr(db, "mark_whatsapp_status_forwarded"):
+                db.mark_whatsapp_status_forwarded(int(status_row["id"]))
+            return True
+        except Exception as err:
+            print(f"   ⚠️ [Status Forward] Error: {err}")
+            return False
+
+    def handle_status_captured(self, ev: dict):
+        """Persists a captured WhatsApp status from the worker, prunes expired files, and optionally forwards live statuses to Admin."""
+        try:
+            live_settings = Config.get_bot_settings(db=db)
+            if not bool(live_settings.get("status_saver_enabled", False)):
+                return
+            msg_id = str(ev.get("msg_id") or "").strip()
+            if not msg_id:
+                return
+
+            saved_row, inserted_new, pruned_files = db.save_whatsapp_status(
+                msg_id=msg_id,
+                sender_jid=str(ev.get("sender_jid") or ""),
+                raw_participant=str(ev.get("raw_participant") or ""),
+                sender_phone=str(ev.get("sender_phone") or ""),
+                sender_name=str(ev.get("sender_name") or ""),
+                media_type=str(ev.get("media_type") or "text"),
+                caption=str(ev.get("caption") or ""),
+                bg_color=str(ev.get("bg_color") or ""),
+                file_path=str(ev.get("file_path") or ""),
+                mime_type=str(ev.get("mime_type") or ""),
+                file_size=int(ev.get("file_size") or 0),
+                duration_sec=int(ev.get("duration_sec") or 0),
+                viewed_by_bot=bool(ev.get("viewed_by_bot", False)),
+                status_ts=float(ev.get("status_ts") or time.time()),
+            )
+            # Clean up auto-pruned files from disk
+            for pfp in (pruned_files or []):
+                try:
+                    if pfp and os.path.exists(pfp):
+                        os.remove(pfp)
+                except Exception:
+                    pass
+
+            if not saved_row or not inserted_new:
+                return
+
+            sname = saved_row.get("sender_name") or saved_row.get("sender_phone") or "Unknown"
+            mtype = saved_row.get("media_type") or "text"
+            mode_lbl = "Viewed" if saved_row.get("viewed_by_bot") else "Stealth"
+            cap_prev = (saved_row.get("caption") or "")[:60]
+            record_activity(
+                "sys",
+                f"Status · {sname}",
+                f"[{mtype.upper()} · {mode_lbl}] {cap_prev}" if cap_prev else f"[{mtype.upper()} · {mode_lbl}] Saved to dashboard",
+            )
+
+            # Auto-forward ONLY live statuses when Admin explicitly toggled status_forward_admin ON
+            if bool(live_settings.get("status_forward_admin", False)) and bool(ev.get("is_live", True)):
+                self.forward_status_to_admin(saved_row)
+        except Exception as err:
+            print(f"   ⚠️ [Status Saver] Handler note: {err}")
+
     def get_newer_group_msg_count(self, group_jid: str, msg_seq: int) -> int:
         gid = str(group_jid or "").strip()
         if not gid or int(msg_seq or 0) <= 0:
@@ -2168,6 +2274,22 @@ def _start_callback_and_monitor_server(
     location_cache_lock = threading.Lock()
     _LAST_GPS_POST_CACHE = {}
     pairing_state = {"pending": False, "phone": "", "started_at": 0.0}
+    status_dir = os.path.abspath(
+        os.path.join(data_dir_env, "statuses") if data_dir_env else os.path.join(bot.project_dir, "statuses")
+    )
+
+    def _sync_status_config_to_worker(settings_dict=None):
+        try:
+            cfg = settings_dict if isinstance(settings_dict, dict) else Config.get_bot_settings(db=db)
+            if hasattr(bot, "sync_status_config"):
+                return bot.sync_status_config(
+                    enabled=bool(cfg.get("status_saver_enabled", False)),
+                    stealth_mode=bool(cfg.get("status_stealth_mode", True)),
+                    watch_contacts=cfg.get("status_watch_contacts") or [],
+                )
+        except Exception as sync_err:
+            print(f"   ⚠️ [Status Saver] Worker config sync note: {sync_err}")
+        return {"ok": False}
 
     def _serialize_keys_payload(user_id=None) -> dict:
         entries = Config.get_api_key_entries(db=db, user_id=user_id)
@@ -2662,6 +2784,124 @@ def _start_callback_and_monitor_server(
                 }
                 return self._send_json(200, {"ok": True, "contacts": contacts_out[:500], "stats": stats})
 
+            if path_only == "/api/statuses":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                mtype = str((query_params.get("type") or [""])[0] or "").strip().lower()
+                q_text = str((query_params.get("q") or [""])[0] or "").strip()
+                try:
+                    lim = int((query_params.get("limit") or ["80"])[0] or 80)
+                except Exception:
+                    lim = 80
+                live_settings = Config.get_bot_settings(db=db, user_id=user["id"])
+                rows = db.list_whatsapp_statuses(limit=lim, media_type=mtype, search=q_text)
+                counts = db.get_whatsapp_status_counts()
+                # Format WAT time strings for clean UI rendering
+                for r in rows:
+                    try:
+                        ts_v = float(r.get("status_ts") or r.get("created_at") or time.time())
+                        r["wat_time"] = datetime.fromtimestamp(ts_v, WAT_TZ).strftime("%I:%M %p WAT")
+                        r["wat_date"] = datetime.fromtimestamp(ts_v, WAT_TZ).strftime("%d %b")
+                    except Exception:
+                        r["wat_time"] = ""
+                        r["wat_date"] = ""
+                return self._send_json(200, {
+                    "ok": True,
+                    "settings": {
+                        "status_saver_enabled": bool(live_settings.get("status_saver_enabled", False)),
+                        "status_stealth_mode": bool(live_settings.get("status_stealth_mode", True)),
+                        "status_forward_admin": bool(live_settings.get("status_forward_admin", False)),
+                        "status_watch_contacts": live_settings.get("status_watch_contacts") or [],
+                    },
+                    "counts": counts,
+                    "statuses": rows,
+                })
+
+            if path_only.startswith("/api/statuses/media/"):
+                # Allow Cookie, Bearer header, or ?token=<session_token> so <video>/<audio>/<img> stream natively with HTTP Range!
+                user = self._get_current_user()
+                if not user:
+                    q_tok = str((query_params.get("token") or [""])[0] or "").strip()
+                    if q_tok:
+                        user = db.get_session_user(q_tok)
+                if not user:
+                    return self._send_json(401, {"ok": False, "error": "Please sign in to continue.", "login_required": True})
+                if user.get("role") != "owner":
+                    return self._send_json(403, {"ok": False, "error": "Owner access required."})
+
+                sid_str = path_only[len("/api/statuses/media/"):].strip("/")
+                if not sid_str.isdigit():
+                    return self._send_json(400, {"ok": False, "error": "Invalid status ID."})
+                row = db.get_whatsapp_status_by_id(int(sid_str))
+                if not row:
+                    return self._send_json(404, {"ok": False, "error": "Status not found."})
+                fp = os.path.abspath(str(row.get("file_path") or ""))
+                if not fp or not os.path.exists(fp) or not os.path.isfile(fp):
+                    return self._send_json(404, {"ok": False, "error": "Status media file unavailable."})
+                # Strict directory containment guard
+                if not (fp == status_dir or fp.startswith(status_dir + os.sep)):
+                    return self._send_json(403, {"ok": False, "error": "Access denied."})
+
+                ext = os.path.splitext(fp)[1].lower()
+                mime = str(row.get("mime_type") or "").strip()
+                if not mime:
+                    mime = {
+                        ".jpg": "image/jpeg",
+                        ".jpeg": "image/jpeg",
+                        ".png": "image/png",
+                        ".webp": "image/webp",
+                        ".mp4": "video/mp4",
+                        ".ogg": "audio/ogg",
+                        ".opus": "audio/ogg",
+                        ".mp3": "audio/mpeg",
+                        ".m4a": "audio/mp4",
+                    }.get(ext, "application/octet-stream")
+
+                total_size = os.path.getsize(fp)
+                force_dl = str((query_params.get("download") or [""])[0] or "").strip().lower() in ("1", "true", "yes")
+                safe_sender = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(row.get("sender_name") or "status"))[:36].strip("_") or "status"
+                dl_name = f"status_{safe_sender}_{row['id']}{ext or '.bin'}"
+                range_hdr = str(self.headers.get("Range") or "").strip()
+
+                start = 0
+                end = total_size - 1
+                is_partial = False
+                if range_hdr.startswith("bytes=") and total_size > 0 and not force_dl:
+                    try:
+                        r_spec = range_hdr[6:].split(",")[0].strip()
+                        r_start, r_end = r_spec.split("-", 1)
+                        if r_start:
+                            start = max(0, min(total_size - 1, int(r_start)))
+                        if r_end:
+                            end = max(start, min(total_size - 1, int(r_end)))
+                        is_partial = True
+                    except Exception:
+                        start, end, is_partial = 0, total_size - 1, False
+
+                length = max(0, end - start + 1) if total_size > 0 else 0
+                self.send_response(206 if is_partial else 200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Cache-Control", "private, max-age=3600")
+                self.send_header("Content-Length", str(length))
+                if is_partial:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total_size}")
+                if force_dl:
+                    self.send_header("Content-Disposition", f'attachment; filename="{dl_name}"')
+                self.end_headers()
+                if self.command != "HEAD" and length > 0:
+                    with open(fp, "rb") as fh:
+                        fh.seek(start)
+                        remaining = length
+                        while remaining > 0:
+                            chunk = fh.read(min(65536, remaining))
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            remaining -= len(chunk)
+                return
+
             if path_only == "/api/monitor":
                 user = self._require_auth()
                 if not user:
@@ -3138,6 +3378,7 @@ def _start_callback_and_monitor_server(
                 saved = Config.save_bot_settings(updates, db=db, user_id=uid)
                 if user.get("role") == "owner":
                     processor.owner_takeover_sec = int(saved.get("dm_cooldown_sec", 35))
+                    threading.Thread(target=_sync_status_config_to_worker, args=(saved,), daemon=True).start()
                 record_activity(
                     "sys",
                     "Settings",
@@ -3257,6 +3498,92 @@ def _start_callback_and_monitor_server(
                     "facts": facts_now,
                     "message": "Memory removed." if deleted else "Memory not found.",
                 })
+            if path_only == "/api/statuses/config":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                updates = {}
+                for k in ("status_saver_enabled", "status_stealth_mode", "status_forward_admin", "status_watch_contacts"):
+                    if k in payload:
+                        updates[k] = payload[k]
+                saved = Config.save_bot_settings(updates, db=db, user_id=int(user["id"]))
+                sync_res = _sync_status_config_to_worker(saved)
+                record_activity(
+                    "sys",
+                    "Status Saver",
+                    f"Saver={'ON' if saved.get('status_saver_enabled') else 'OFF'}, Stealth={'ON' if saved.get('status_stealth_mode') else 'OFF'}, AdminFwd={'ON' if saved.get('status_forward_admin') else 'OFF'}",
+                )
+                return self._send_json(200, {
+                    "ok": True,
+                    "settings": {
+                        "status_saver_enabled": bool(saved.get("status_saver_enabled", False)),
+                        "status_stealth_mode": bool(saved.get("status_stealth_mode", True)),
+                        "status_forward_admin": bool(saved.get("status_forward_admin", False)),
+                        "status_watch_contacts": saved.get("status_watch_contacts") or [],
+                    },
+                    "worker_synced": bool((sync_res or {}).get("ok")),
+                })
+            if path_only == "/api/statuses/forward":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                sid = payload.get("id")
+                row = db.get_whatsapp_status_by_id(sid)
+                if not row:
+                    return self._send_json(404, {"ok": False, "error": "Status not found."})
+                ok_fwd = processor.forward_status_to_admin(row)
+                return self._send_json(200 if ok_fwd else 500, {
+                    "ok": bool(ok_fwd),
+                    "message": f"Sent {row.get('sender_name') or 'contact'}'s status to Nexus-prime." if ok_fwd else "Could not forward status right now.",
+                })
+            if path_only == "/api/statuses/mark-seen":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                row = db.get_whatsapp_status_by_id(payload.get("id"))
+                if not row:
+                    return self._send_json(404, {"ok": False, "error": "Status not found."})
+                participant = row.get("raw_participant") or row.get("sender_jid") or ""
+                res = bot.mark_status_seen(row.get("msg_id") or "", participant)
+                if (res or {}).get("ok"):
+                    db.mark_whatsapp_status_viewed(int(row["id"]))
+                    return self._send_json(200, {"ok": True, "message": "Marked as seen on WhatsApp."})
+                return self._send_json(502, {"ok": False, "error": str((res or {}).get("error") or "Worker could not mark seen.")})
+            if path_only == "/api/statuses/delete":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                if bool(payload.get("all")):
+                    files = db.clear_all_whatsapp_statuses()
+                    for fp in files:
+                        try:
+                            ap = os.path.abspath(fp)
+                            if (ap == status_dir or ap.startswith(status_dir + os.sep)) and os.path.exists(ap):
+                                os.remove(ap)
+                        except Exception:
+                            pass
+                    return self._send_json(200, {"ok": True, "cleared": len(files), "message": "All saved statuses cleared."})
+                ok_del, fp = db.delete_whatsapp_status(payload.get("id"))
+                if ok_del and fp:
+                    try:
+                        ap = os.path.abspath(fp)
+                        if (ap == status_dir or ap.startswith(status_dir + os.sep)) and os.path.exists(ap):
+                            os.remove(ap)
+                    except Exception:
+                        pass
+                return self._send_json(200, {"ok": bool(ok_del), "message": "Status deleted." if ok_del else "Status not found."})
             if path_only == "/api/keys":
                 user = self._require_auth()
                 if not user:
@@ -3557,6 +3884,12 @@ def _start_callback_and_monitor_server(
                     args=(data,),
                     daemon=True,
                 ).start()
+            elif path_only == "/status-captured":
+                threading.Thread(
+                    target=processor.handle_status_captured,
+                    args=(data,),
+                    daemon=True,
+                ).start()
             elif path_only == "/event":
                 ev_type = data.get("type", "")
                 if ev_type == "online":
@@ -3564,6 +3897,7 @@ def _start_callback_and_monitor_server(
                     pairing_state["pending"] = False
                     print(f"🟢 [Baileys] Socket online ({phone})")
                     record_activity("sys", "Baileys", f"Online as {phone}")
+                    threading.Thread(target=_sync_status_config_to_worker, daemon=True).start()
                 elif ev_type == "pairing_code":
                     pairing_state["pending"] = False
                     record_activity("sys", "Pairing", f"WhatsApp confirmed code {data.get('code')} for +{data.get('phone')}")
