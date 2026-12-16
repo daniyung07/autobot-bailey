@@ -781,17 +781,43 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         print("   🚫 Bot detected. Ignoring.")
         return None
 
+    is_super_admin = (sender.lower().strip() == "nexus-prime")
+
+    # --- PER-CONTACT DASHBOARD RULES (MUTED / VIP HOLD) ---
+    contact_rule = None
+    if not is_super_admin:
+        try:
+            _db_cr = getattr(getattr(brain, "history", None), "db", None)
+            if _db_cr is None:
+                from database import UdoDB
+                _db_cr = UdoDB()
+            if hasattr(_db_cr, "get_contact_rule"):
+                contact_rule = (
+                    _db_cr.get_contact_rule(name=contact, jid=str(getattr(bot, "current_jid", "") or ""))
+                    or _db_cr.get_contact_rule(name=sender)
+                )
+        except Exception:
+            contact_rule = None
+
+    if contact_rule and contact_rule.get("mode") == "muted":
+        print(f"   🔇 Contact Muted Rule active for '{contact}' ({sender}). Logged silently (0 replies).")
+        return None
+
     # --- 👑 VIP / ROYALTY MANUAL HOLD (STRICT NO-AUTO-REPLY) ---
-    is_vip_hold = any(v.lower() in contact.lower() or v.lower() in sender.lower() for v in Config.DM_VIPS)
-    if is_vip_hold:
-        print(f"   👑 VIP Manual Hold: {contact} ({sender}). Suppressing auto-reply & marking unread.")
+    is_vip_hold = (
+        any(v.lower() in contact.lower() or v.lower() in sender.lower() for v in Config.DM_VIPS)
+        or bool(contact_rule and contact_rule.get("mode") == "vip_hold")
+    )
+    if is_vip_hold and not is_super_admin:
+        hold_label = "Royalty" if any(v.lower() in contact.lower() or v.lower() in sender.lower() for v in Config.DM_VIPS) else "VIP Contact"
+        print(f"   👑 VIP Manual Hold ({hold_label}): {contact} ({sender}). Suppressing auto-reply & marking unread.")
         try:
             bot.mark_as_unread()
         except Exception as e:
             print(f"   ⚠️ Could not mark unread: {e}")
         preview_text = message[:120] if message else "(Attachment / Sticker)"
         AdminNotifier.queue_notification(
-            f"👑 *Royalty Message Received:*\nFrom: *{sender}* ({contact})\nMessage: \"{preview_text}\"\n\n👆 *Udo suppressed reply.* Please reply manually!",
+            f"👑 *{hold_label} Message Received:*\nFrom: *{sender}* ({contact})\nMessage: \"{preview_text}\"\n\n👆 *Udo suppressed reply.* Please reply manually!",
             meta=_dm_alert_meta(preview_text),
         )
         return "[VIP_MANUAL_HOLD]"
@@ -800,9 +826,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
     if not _passes_dm_security(bot, sender, message):
         return "[IGNORE]"
 
-    is_super_admin = (sender.lower().strip() == "nexus-prime")
-
-    # --- NEW: ADMIN DYNAMIC LOCATION UPDATE ---
+    # --- NEW: ADMIN DYNAMIC LOCATION UPDATE & ON-DEMAND MEDIA ANALYSIS ---
     if is_super_admin:
         msg_lower = message.lower().strip()
         if msg_lower.startswith("udo i dey "):
@@ -810,6 +834,123 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             Config.set_live_location(label=new_loc, source="whatsapp_cmd")
             paste_message(bot, f"Noted. Location updated to: {Config.CURRENT_LOCATION}")
             return "[Location Updated]"
+
+        # On-demand View Once / Deleted Media full analysis (0 tokens until Admin asks!)
+        clean_admin_cmd = re.sub(r"[^a-z0-9\s]", "", msg_lower).strip()
+        admin_words = clean_admin_cmd.split()
+        is_analyze_cmd = (
+            1 <= len(admin_words) <= 8
+            and (
+                clean_admin_cmd in (
+                    "analyze", "analyse", "analyze this", "analyse this", "analyze it", "analyse it",
+                    "describe", "describe this", "describe it", "transcribe", "transcribe this",
+                    "transcribe it", "breakdown", "break down", "break this down", "full details",
+                    "details", "what is this", "whats this", "whats in this", "what is in this",
+                    "what did they say", "read this", "explain this", "check this", "open analysis",
+                )
+                or clean_admin_cmd.startswith(("analyze ", "analyse ", "transcribe ", "describe "))
+            )
+            and not any(x in msg_lower for x in ("send ", "tell ", "message ", "reply "))
+        )
+        if is_analyze_cmd:
+            try:
+                _db_adm = getattr(getattr(brain, "history", None), "db", None)
+                if _db_adm is None:
+                    from database import UdoDB
+                    _db_adm = UdoDB()
+                target_alert = None
+                if quoted_msg_id and hasattr(_db_adm, "get_admin_alert_by_admin_msg_id"):
+                    target_alert = _db_adm.get_admin_alert_by_admin_msg_id(quoted_msg_id)
+                if not target_alert and quote_text and hasattr(_db_adm, "find_matching_admin_alert"):
+                    cand = _db_adm.find_matching_admin_alert(quote_text=quote_text, max_age_sec=86400)
+                    if cand and cand.get("media_file"):
+                        target_alert = cand
+                if not target_alert and hasattr(_db_adm, "get_latest_media_admin_alert"):
+                    target_alert = _db_adm.get_latest_media_admin_alert(max_age_sec=1800)
+
+                media_fp = str((target_alert or {}).get("media_file") or "").strip()
+                if target_alert and media_fp and os.path.exists(media_fp):
+                    m_type = str(target_alert.get("media_type") or "").strip().lower()
+                    ext_l = os.path.splitext(media_fp)[1].lower()
+                    src_chat = target_alert.get("source_chat") or contact
+                    src_sender = target_alert.get("sender") or src_chat
+                    src_is_grp = bool(target_alert.get("is_group", False))
+                    src_cap = str(target_alert.get("source_text") or "").strip()
+                    print(f"   🔍 [On-Demand Admin Analysis] Analyzing {m_type or ext_l} from {src_sender} ({src_chat})...")
+
+                    analysis_text = ""
+                    analysis_kind = "Media"
+                    brain.set_usage_context(
+                        chat_name=src_chat,
+                        sender=src_sender,
+                        is_group=src_is_grp,
+                        media_info=f"On-demand {m_type or ext_l}",
+                        is_owner_media=False,
+                    )
+                    try:
+                        if m_type in ("audio", "ptt") or ext_l in (".ogg", ".opus", ".mp3", ".m4a", ".wav"):
+                            analysis_kind = "Voice Note Transcript"
+                            res_aud = brain.transcribe_and_audit_audio(
+                                media_fp, recent_history="", chat_name=src_chat, sender=src_sender
+                            )
+                            if isinstance(res_aud, dict):
+                                analysis_text = str(res_aud.get("transcript") or res_aud.get("text") or "").strip()
+                            elif isinstance(res_aud, str):
+                                analysis_text = res_aud.strip()
+                        elif m_type == "video" or ext_l == ".mp4":
+                            analysis_kind = "Video Analysis"
+                            res_vid = brain.analyze_whatsapp_video(
+                                media_fp,
+                                chat_name=src_chat,
+                                sender=src_sender,
+                                caption=src_cap,
+                                is_group=src_is_grp,
+                            )
+                            if isinstance(res_vid, dict):
+                                v_body = str(res_vid.get("analysis") or "").strip()
+                                v_tr = str(res_vid.get("transcript") or "").strip()
+                                if v_body and v_tr and v_tr.lower() not in v_body.lower():
+                                    analysis_text = f"{v_body}\n\n🎙️ *Audio Transcript:*\n{v_tr}"
+                                elif v_body:
+                                    analysis_text = v_body
+                                elif v_tr:
+                                    analysis_text = f"🎙️ *Audio Transcript:*\n{v_tr}"
+                                elif res_vid.get("error"):
+                                    analysis_text = f"⚠️ Video analysis note: {res_vid.get('error')}"
+                            elif isinstance(res_vid, str):
+                                analysis_text = res_vid.strip()
+                        else:
+                            analysis_kind = "Visual Analysis"
+                            from PIL import Image as _PILImage
+                            with _PILImage.open(media_fp) as _im:
+                                _pil_copy = _im.copy()
+                            analysis_text = str(
+                                brain.describe_owner_image(_pil_copy, caption=src_cap, chat_name=src_chat) or ""
+                            ).strip()
+                    finally:
+                        brain.clear_usage_context()
+
+                    if analysis_text:
+                        scope_tag = "Group" if src_is_grp else "DM"
+                        out_report = (
+                            f"🔍 *On-Demand {analysis_kind}*\n"
+                            f"👤 *From:* {src_sender} ({src_chat} · {scope_tag})\n\n"
+                            f"{analysis_text}"
+                        )
+                        bot.send_msg(out_report, quote_el=quote_element, typing_time=0.0, reply_to_id=quote_id, is_group=False)
+                        brain.history.save_chat(contact, sender, message)
+                        brain.history.save_chat(contact, "Me", f"[On-Demand {analysis_kind} for {src_sender} @ {src_chat}]: {analysis_text[:450]}")
+                        return "[On-Demand Media Analysis]"
+                    else:
+                        bot.send_msg("Could not extract details from that media right now — try again in a sec.", quote_el=quote_element, typing_time=0.0, reply_to_id=quote_id, is_group=False)
+                        return "[On-Demand Media Analysis Failed]"
+                elif quoted_msg_id and not (vip_image or audio_path or video_path):
+                    # Admin explicitly quoted an alert that has no cached media file on disk
+                    if target_alert:
+                        bot.send_msg("No local media file cached for that alert (it may have been cleared on restart).", quote_el=quote_element, typing_time=0.0, reply_to_id=quote_id, is_group=False)
+                        return "[On-Demand Media Missing]"
+            except Exception as adm_ana_err:
+                print(f"   ⚠️ [On-Demand Admin Analysis] Note: {adm_ana_err}")
 
     # --- 🎮 E-FOOTBALL MATCH CHALLENGE / ROOM CODE (OPTION 3: MANUAL HOLD) ---
     if not is_super_admin and message:
@@ -1057,7 +1198,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             vo_meta["media_type"] = str(view_once_inner_type or "").strip().lower()
             vo_meta["media_as_ptt"] = bool(view_once_ptt)
         status_line = (
-            "✅ *Opened copy delivered here (and backed up to your self-chat).* Held unread so you can reply."
+            "✅ *Opened copy delivered here (backed up to self-chat).* Held unread.\n_Swipe-reply *analyze* for full breakdown (0 tokens until asked), or reply normally to answer them._"
             if vo_file
             else "✅ *Opened copy forwarded to your WhatsApp self-chat!* Held unread so you can reply."
         )

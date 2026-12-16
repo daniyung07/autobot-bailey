@@ -85,6 +85,8 @@ class AdminNotifier:
                 media_as_ptt = bool((meta or {}).get("media_as_ptt", False))
                 has_media_file = bool(media_file and os.path.exists(media_file) and hasattr(bot, "media_handler"))
                 sent_via_media = False
+                admin_sent_id = ""
+                media_sent_id = ""
                 if has_media_file:
                     ext_low = os.path.splitext(media_file)[1].lower()
                     is_visual_media = (
@@ -99,17 +101,24 @@ class AdminNotifier:
                                 as_document=False,
                             )
                         )
+                        if sent_via_media:
+                            admin_sent_id = str(getattr(bot, "last_sent_msg_id", "") or "").strip()
+                            media_sent_id = admin_sent_id
                     else:
                         bot.send_msg(final_msg, typing_time=0.0)
+                        admin_sent_id = str(getattr(bot, "last_sent_msg_id", "") or "").strip()
+                        if hasattr(bot, "last_sent_msg_id"):
+                            bot.last_sent_msg_id = ""
                         bot.media_handler.send_attachment(
                             media_file,
                             as_ptt=media_as_ptt or ext_low in (".ogg", ".opus"),
                             as_document=False,
                         )
+                        media_sent_id = str(getattr(bot, "last_sent_msg_id", "") or "").strip()
                         sent_via_media = True
                 if not sent_via_media:
                     bot.send_msg(final_msg, typing_time=0.0)
-                admin_sent_id = str(getattr(bot, "last_sent_msg_id", "") or "").strip()
+                    admin_sent_id = str(getattr(bot, "last_sent_msg_id", "") or "").strip()
 
                 alert_id = None
                 if (not is_telemetry_card) and meta and meta.get("source_chat") and db_ref is not None and hasattr(db_ref, "add_admin_alert"):
@@ -123,6 +132,9 @@ class AdminNotifier:
                             source_text=str(meta.get("source_text") or "").strip(),
                             alert_text=raw_msg[:360],
                             admin_msg_id=admin_sent_id,
+                            media_file=media_file if has_media_file else "",
+                            media_type=media_type if has_media_file else "",
+                            media_msg_id=media_sent_id,
                         )
                     except Exception:
                         alert_id = None

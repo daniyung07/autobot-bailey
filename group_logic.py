@@ -1000,7 +1000,7 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
             tag_lbl = "View Once Mention" if is_explicit_mention else "View Once"
             print(f"   {'🔓' if is_forwarded_vo else '🙈'} [Group View Once] In '{group_name}' by {sender} — holding silently (no excuse) & forwarding to Admin.")
             status_note = (
-                "✅ *Opened copy delivered here (and backed up to your self-chat).*"
+                "✅ *Opened copy delivered here (backed up to self-chat).* _Swipe-reply *analyze* for full breakdown (0 tokens until asked)._"
                 if (is_forwarded_vo and vo_file)
                 else (
                     "✅ *Opened copy forwarded to your WhatsApp self-chat.*"

@@ -65,6 +65,7 @@ const IMAGES_DIR = path.join(DOWNLOADS_DIR, "images");
 const AUDIO_DIR = path.join(DOWNLOADS_DIR, "audio");
 const VIDEOS_DIR = path.join(DOWNLOADS_DIR, "videos");
 const VIEWONCE_DIR = path.join(DOWNLOADS_DIR, "viewonce");
+const RECOVERED_DIR = path.join(DOWNLOADS_DIR, "recovered");
 const DOCS_DIR = path.join(DOWNLOADS_DIR, "documents");
 
 const WORKER_PORT = Number(args["worker-port"] || process.env.BAILEYS_WORKER_PORT || "8765");
@@ -97,7 +98,7 @@ const HISTORY_HOURS = Math.max(1, Number(args["history-hours"] || process.env.BA
 const MAX_RECONNECTS = Math.max(3, Number(args["max-reconnects"] || process.env.BAILEYS_MAX_RECONNECTS || "6"));
 const IS_CLOUD_ENV = Boolean(process.env.RAILWAY_ENVIRONMENT || process.env.RAILWAY_PROJECT_ID || process.env.PORT);
 
-for (const dir of [AUTH_DIR, AUTH_BACKUP_DIR, DOWNLOADS_DIR, IMAGES_DIR, AUDIO_DIR, VIDEOS_DIR, DOCS_DIR]) {
+for (const dir of [AUTH_DIR, AUTH_BACKUP_DIR, DOWNLOADS_DIR, IMAGES_DIR, AUDIO_DIR, VIDEOS_DIR, VIEWONCE_DIR, RECOVERED_DIR, DOCS_DIR]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
@@ -703,6 +704,212 @@ let activeBrowserLabel = "web";
 const handledViewOnceIds = new Set();
 const viewOnceWireHints = new Map();
 const viewOnceFallbackTimers = new Map();
+
+// --- ANTI-DELETE, ANTI-EDIT & CALL GUARD CACHES ---
+const recentInboundCache = new Map(); // msgId -> { id, chatJid, resolvedChatJid, contactName, senderName, isGroup, isRestrictedGroup, text, mediaType, filePath, mediaMime, mediaPtt, ts }
+const MAX_RECENT_INBOUND = 1500;
+const handledRevokeIds = new Set();
+const handledEditKeys = new Set();
+const callStates = new Map(); // callId -> { from, chatId, isVideo, isGroup, answered, reported, offerAt }
+
+function cacheInboundForGuard(entry) {
+  const id = String(entry?.id || "").trim();
+  if (!id) return;
+  if (recentInboundCache.has(id)) recentInboundCache.delete(id);
+  recentInboundCache.set(id, { ...entry, id });
+  while (recentInboundCache.size > MAX_RECENT_INBOUND) {
+    const oldest = recentInboundCache.keys().next().value;
+    if (!oldest) break;
+    recentInboundCache.delete(oldest);
+  }
+}
+
+function trackBoundedSet(setObj, key, maxSize = 600) {
+  setObj.add(key);
+  while (setObj.size > maxSize) {
+    const oldest = setObj.values().next().value;
+    if (!oldest) break;
+    setObj.delete(oldest);
+  }
+}
+
+async function recoverDeletedMediaIfNeeded(sock, targetId, cachedEntry) {
+  try {
+    if (cachedEntry?.filePath && fs.existsSync(cachedEntry.filePath)) {
+      return {
+        filePath: cachedEntry.filePath,
+        mediaType: cachedEntry.mediaType || "",
+        mediaPtt: Boolean(cachedEntry.mediaPtt),
+      };
+    }
+    const origRaw = rawMessageById.get(targetId);
+    if (!origRaw?.message) return { filePath: "", mediaType: cachedEntry?.mediaType || "", mediaPtt: Boolean(cachedEntry?.mediaPtt) };
+
+    // If original was a View Once wrapper, unwrap it first
+    const voInfo = detectViewOncePayload(origRaw.message);
+    const inner = voInfo.isViewOnce && voInfo.innerMsg ? voInfo.innerMsg : unwrapNormalMessage(origRaw.message);
+    let mType = "";
+    let mObj = null;
+    let ext = "bin";
+    let maxBytes = 6 * 1024 * 1024;
+    if (inner?.imageMessage) {
+      mType = "image"; mObj = inner.imageMessage; ext = "jpg"; maxBytes = 8 * 1024 * 1024;
+    } else if (inner?.stickerMessage) {
+      mType = "sticker"; mObj = inner.stickerMessage; ext = "webp"; maxBytes = 4 * 1024 * 1024;
+    } else if (inner?.audioMessage) {
+      mType = "audio"; mObj = inner.audioMessage; ext = "ogg"; maxBytes = 5 * 1024 * 1024;
+    } else if (inner?.videoMessage) {
+      mType = "video"; mObj = inner.videoMessage; ext = "mp4"; maxBytes = 14 * 1024 * 1024;
+    }
+    if (!mObj) {
+      return { filePath: "", mediaType: cachedEntry?.mediaType || "", mediaPtt: Boolean(cachedEntry?.mediaPtt) };
+    }
+    const fileLen = Number(mObj.fileLength || 0);
+    if (fileLen > maxBytes) {
+      return { filePath: "", mediaType: mType, mediaPtt: Boolean(mObj.ptt) };
+    }
+    const buf = await downloadMediaMessage(
+      { ...origRaw, message: inner },
+      "buffer",
+      {},
+      { logger: pino({ level: "silent" }), reuploadRequest: sock.updateMediaMessage }
+    );
+    if (!buf || !Buffer.isBuffer(buf) || buf.length === 0) {
+      return { filePath: "", mediaType: mType, mediaPtt: Boolean(mObj.ptt) };
+    }
+    fs.mkdirSync(RECOVERED_DIR, { recursive: true });
+    const outPath = path.join(RECOVERED_DIR, `deleted_${Date.now()}_${targetId.slice(-6)}.${ext}`);
+    fs.writeFileSync(outPath, buf);
+    return { filePath: outPath, mediaType: mType, mediaPtt: Boolean(mObj.ptt) };
+  } catch (err) {
+    logWarn("Deleted media recovery skipped (%s): %s", targetId, err?.message || err);
+    return { filePath: "", mediaType: cachedEntry?.mediaType || "", mediaPtt: Boolean(cachedEntry?.mediaPtt) };
+  }
+}
+
+async function handleProtocolRevokeOrEdit(sock, protoMsg, meta = {}) {
+  try {
+    if (!protoMsg || typeof protoMsg !== "object") return false;
+    const rawType = protoMsg.type;
+    const isRevoke = rawType === 0 || rawType === "REVOKE";
+    const isEdit = rawType === 14 || rawType === "MESSAGE_EDIT" || Boolean(protoMsg.editedMessage);
+    if (!isRevoke && !isEdit) return false;
+
+    const targetKey = protoMsg.key || {};
+    const targetId = String(targetKey.id || "").trim();
+    if (!targetId) return true;
+    if (targetKey.fromMe || trackedSentIds.has(targetId) || meta.fromMe) return true;
+
+    const cached = recentInboundCache.get(targetId) || null;
+    const stub = quoteStubById.get(targetId) || null;
+    const rawOrig = rawMessageById.get(targetId) || null;
+
+    let chatJid = meta.chatJid || targetKey.remoteJid || cached?.chatJid || stub?.key?.remoteJid || "";
+    chatJid = chatJid ? (jidNormalizedUser(chatJid) || chatJid) : "";
+    if (!chatJid || chatJid === "status@broadcast" || chatJid.endsWith("@newsletter")) return true;
+
+    const isGroup = chatJid.endsWith("@g.us");
+    let resolvedChatJid = meta.resolvedChatJid || cached?.resolvedChatJid || chatJid;
+    if (!isGroup && isLidJid(resolvedChatJid)) {
+      resolvedChatJid = await resolveLidToPhoneJid(sock, resolvedChatJid);
+    }
+
+    let contactName = meta.contactName || cached?.contactName || "";
+    let isRestrictedGroup = Boolean(meta.isRestrictedGroup || cached?.isRestrictedGroup);
+    if (!contactName) {
+      if (isGroup) {
+        const gMeta = await resolveGroupMeta(sock, chatJid);
+        contactName = gMeta?.subject || chatJid;
+        isRestrictedGroup = Boolean(gMeta?.announce);
+      } else {
+        contactName = contactNameByJid.get(resolvedChatJid) || contactNameByJid.get(chatJid) || jidToPhone(resolvedChatJid) || chatJid;
+      }
+    }
+    let senderName = meta.senderName || cached?.senderName || "";
+    if (!senderName) {
+      const pRaw = targetKey.participant || meta.participant || resolvedChatJid;
+      const pRes = await resolveLidToPhoneJid(sock, pRaw);
+      const pNorm = jidNormalizedUser(pRes) || pRes;
+      senderName = contactNameByJid.get(pNorm) || jidToPhone(pNorm) || contactName || "Someone";
+    }
+
+    let origText = cached?.text || "";
+    if (!origText && stub?.message) {
+      origText = extractTextFromContent(unwrapNormalMessage(stub.message));
+    }
+    if (!origText && rawOrig?.message) {
+      origText = extractTextFromContent(unwrapNormalMessage(rawOrig.message));
+    }
+
+    if (isRevoke) {
+      if (handledRevokeIds.has(targetId)) return true;
+      trackBoundedSet(handledRevokeIds, targetId, 600);
+      const recMedia = await recoverDeletedMediaIfNeeded(sock, targetId, cached);
+      log(
+        "Caught DELETED message in %s from %s (id=%s, media=%s, text=%s)",
+        contactName,
+        senderName,
+        targetId,
+        recMedia.mediaType || "none",
+        (origText || "(lookup in DB)").slice(0, 60)
+      );
+      await postToPython("/message-revoked", {
+        msg_id: targetId,
+        chat_jid: resolvedChatJid || chatJid,
+        raw_chat_jid: chatJid,
+        contact: contactName,
+        sender: senderName,
+        is_group: isGroup,
+        is_restricted_group: isRestrictedGroup,
+        original_text: origText,
+        media_type: recMedia.mediaType || "",
+        recovered_file_path: recMedia.filePath || "",
+        media_ptt: Boolean(recMedia.mediaPtt),
+        original_ts: Number(cached?.ts || 0),
+      });
+      return true;
+    }
+
+    if (isEdit) {
+      const editedInner = unwrapNormalMessage(protoMsg.editedMessage || {});
+      const newText = extractTextFromContent(editedInner);
+      if (!newText) return true;
+      const editDedupKey = `${targetId}:${newText}`;
+      if (handledEditKeys.has(editDedupKey)) return true;
+      trackBoundedSet(handledEditKeys, editDedupKey, 600);
+
+      // Update cache so subsequent edits show exact previous version
+      if (cached) {
+        cached.text = newText;
+        recentInboundCache.set(targetId, cached);
+      }
+      log(
+        "Caught EDITED message in %s from %s (id=%s): '%s' -> '%s'",
+        contactName,
+        senderName,
+        targetId,
+        (origText || "(lookup in DB)").slice(0, 45),
+        newText.slice(0, 45)
+      );
+      await postToPython("/message-edited", {
+        msg_id: targetId,
+        chat_jid: resolvedChatJid || chatJid,
+        raw_chat_jid: chatJid,
+        contact: contactName,
+        sender: senderName,
+        is_group: isGroup,
+        is_restricted_group: isRestrictedGroup,
+        old_text: origText,
+        new_text: newText,
+      });
+      return true;
+    }
+    return false;
+  } catch (err) {
+    logWarn("Anti-delete/edit handler note: %s", err?.message || err);
+    return false;
+  }
+}
 
 function markViewOnceHandled(id) {
   const key = String(id || "").trim();
@@ -2561,6 +2768,114 @@ async function startSocket() {
     } catch {}
   });
 
+  // Track incoming / missed WhatsApp voice & video calls (Call Guard)
+  sock.ev.on("call", async (events) => {
+    if (shuttingDown || activeSock !== sock) return;
+    for (const ev of events || []) {
+      try {
+        const callId = String(ev?.id || "").trim();
+        if (!callId) continue;
+        const status = String(ev?.status || "").toLowerCase();
+        const prev = callStates.get(callId) || {
+          from: String(ev?.from || ""),
+          chatId: String(ev?.chatId || ev?.from || ""),
+          isVideo: Boolean(ev?.isVideo),
+          isGroup: Boolean(ev?.isGroup),
+          answered: false,
+          reported: false,
+          offerAt: Date.now(),
+        };
+        if (ev?.from) prev.from = String(ev.from);
+        if (ev?.chatId) prev.chatId = String(ev.chatId);
+        if (ev?.isVideo) prev.isVideo = true;
+        if (ev?.isGroup) prev.isGroup = true;
+        if (status === "accept") {
+          prev.answered = true;
+        }
+        callStates.set(callId, prev);
+        while (callStates.size > 300) {
+          const oldest = callStates.keys().next().value;
+          if (!oldest) break;
+          callStates.delete(oldest);
+        }
+
+        const isMissedOrRejected =
+          status === "timeout" ||
+          status === "reject" ||
+          (status === "terminate" && !prev.answered);
+
+        if (isMissedOrRejected && !prev.reported && !ev?.offline) {
+          prev.reported = true;
+          callStates.set(callId, prev);
+
+          const rawFrom = prev.from || prev.chatId || "";
+          if (!rawFrom || rawFrom === "status@broadcast") continue;
+          const resolvedFrom = await resolveLidToPhoneJid(sock, rawFrom);
+          const normFrom = jidNormalizedUser(resolvedFrom) || resolvedFrom;
+          const callerPhone = jidToPhone(normFrom);
+          const callerName =
+            contactNameByJid.get(normFrom) ||
+            contactNameByJid.get(rawFrom) ||
+            callerPhone ||
+            normFrom;
+          const rawChat = prev.chatId || normFrom;
+          const isGroupCall = Boolean(prev.isGroup || rawChat.endsWith("@g.us"));
+          let chatName = callerName;
+          if (isGroupCall) {
+            const gMeta = await resolveGroupMeta(sock, rawChat);
+            chatName = gMeta?.subject || rawChat;
+          }
+          log(
+            "📞 Missed/ended %s call (%s) from %s (%s)",
+            prev.isVideo ? "video" : "voice",
+            status,
+            callerName,
+            normFrom
+          );
+          await postToPython("/call-event", {
+            call_id: callId,
+            status,
+            caller_jid: normFrom,
+            raw_caller_jid: rawFrom,
+            caller_phone: callerPhone,
+            caller_name: callerName,
+            is_video: Boolean(prev.isVideo),
+            is_group: isGroupCall,
+            chat_jid: isGroupCall ? rawChat : normFrom,
+            chat_name: chatName,
+            ts_epoch: Math.floor(Date.now() / 1000),
+          });
+        }
+      } catch (callErr) {
+        logWarn("Call event note: %s", callErr?.message || callErr);
+      }
+    }
+  });
+
+  // Catch revokes/edits that arrive via messages.update in addition to messages.upsert
+  sock.ev.on("messages.update", async (updates) => {
+    if (shuttingDown || activeSock !== sock) return;
+    for (const u of updates || []) {
+      try {
+        const upd = u?.update || {};
+        const key = u?.key || {};
+        if (key?.fromMe) continue;
+        const msgObj = upd?.message;
+        const protoMsg =
+          msgObj?.protocolMessage ||
+          msgObj?.editedMessage?.message?.protocolMessage ||
+          (upd?.messageStubType === 1 ? { type: 0, key } : null);
+        if (protoMsg) {
+          await handleProtocolRevokeOrEdit(sock, protoMsg, {
+            chatJid: key?.remoteJid || "",
+            participant: key?.participant || "",
+            fromMe: Boolean(key?.fromMe),
+          });
+        }
+      } catch {}
+    }
+  });
+
   sock.ev.on("connection.update", async (update) => {
     if (shuttingDown || activeSock !== sock) return;
     const { connection, lastDisconnect, qr, isNewLogin } = update;
@@ -3194,8 +3509,23 @@ async function startSocket() {
           }
         } else {
           const content = unwrapNormalMessage(msg.message);
-          if (
+          const inlineProto =
             content.protocolMessage ||
+            content.editedMessage?.message?.protocolMessage ||
+            null;
+          if (inlineProto) {
+            await handleProtocolRevokeOrEdit(sock, inlineProto, {
+              chatJid,
+              resolvedChatJid,
+              contactName,
+              senderName,
+              isRestrictedGroup,
+              participant: normSenderJid,
+              fromMe: Boolean(msg?.key?.fromMe),
+            });
+            continue;
+          }
+          if (
             content.reactionMessage ||
             (content.senderKeyDistributionMessage && Object.keys(content).length === 1)
           ) {
@@ -3382,6 +3712,24 @@ async function startSocket() {
 
         typingStateByChat.set(chatJid, { typing: false, updatedAt: Date.now(), participant: "" });
         lastInboundAtMs = Date.now();
+
+        if (msg?.key?.id) {
+          cacheInboundForGuard({
+            id: msg.key.id,
+            chatJid,
+            resolvedChatJid,
+            contactName,
+            senderName,
+            isGroup,
+            isRestrictedGroup,
+            text,
+            mediaType: viewOnceInnerType || mediaType || "",
+            filePath: viewOnceFilePath || imagePath || audioPath || videoPath || documentPath || "",
+            mediaMime,
+            mediaPtt: Boolean(viewOncePtt || (mediaType === "audio")),
+            ts: msgTs,
+          });
+        }
 
         await postToPython("/inbound", {
           chat_jid: chatJid,

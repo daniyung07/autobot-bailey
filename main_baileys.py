@@ -501,6 +501,299 @@ class UdoBaileysProcessor:
                 pass
 
         self.brain.on_token_usage = _on_token_usage
+        self._seen_revokes = set()
+        self._seen_edits = set()
+        self._seen_calls = set()
+        self._last_call_followup_at = {}
+
+    def _flush_admin_notifications_safe(self):
+        if pause_mode in ("keyboard", "monitor"):
+            return
+        try:
+            with self._process_lock:
+                AdminNotifier.process_notifications(self.bot)
+        except Exception as err:
+            print(f"   ⚠️ [Admin Flush] Note: {err}")
+
+    def handle_message_revoked(self, ev: dict):
+        """Catches 'Delete for Everyone' messages and forwards the original text/media straight to Admin."""
+        try:
+            live_settings = Config.get_bot_settings(db=db)
+            if not bool(live_settings.get("anti_delete_enabled", True)):
+                return
+            msg_id = str(ev.get("msg_id") or "").strip()
+            if not msg_id:
+                return
+            with self._lock:
+                if msg_id in self._seen_revokes:
+                    return
+                self._seen_revokes.add(msg_id)
+                if len(self._seen_revokes) > 800:
+                    self._seen_revokes = set(list(self._seen_revokes)[-400:])
+
+            is_group = bool(ev.get("is_group"))
+            is_restricted = bool(ev.get("is_restricted_group"))
+            chat_jid = str(ev.get("chat_jid") or ev.get("raw_chat_jid") or "").strip()
+            contact = str(ev.get("contact") or chat_jid or "Unknown").strip()
+            sender = str(ev.get("sender") or contact or "Someone").strip()
+            orig_text = str(ev.get("original_text") or "").strip()
+            media_type = str(ev.get("media_type") or "").strip().lower()
+            rec_file = str(ev.get("recovered_file_path") or "").strip()
+            media_ptt = bool(ev.get("media_ptt", False))
+
+            # Fallback to SQLite chat_msg_index when deleted message pre-dates worker restart
+            if not orig_text and hasattr(db, "get_chat_message_by_id"):
+                db_row = db.get_chat_message_by_id(msg_id)
+                if db_row:
+                    orig_text = str(db_row.get("text") or "").strip()
+                    if not contact or contact == chat_jid:
+                        contact = db_row.get("chat_name") or contact
+                    if not sender or sender in ("Someone", contact):
+                        sender = db_row.get("sender") or sender
+
+            # Skip announcement-only / muted groups & muted contacts to keep Admin noise-free
+            if is_group:
+                if is_restricted:
+                    return
+                gp = db.get_group_engagement(chat_jid, contact)
+                if gp and str(gp.get("manual_mode") or "").lower() == "muted":
+                    return
+            else:
+                if any(a.lower() in sender.lower() for a in getattr(Config, "ADMINS", [])):
+                    return
+                cr = db.get_contact_rule(name=contact, jid=chat_jid)
+                if cr and cr.get("mode") == "muted":
+                    return
+
+            if not orig_text and not (rec_file and os.path.exists(rec_file)):
+                return
+
+            scope_lbl = "Group" if is_group else "DM"
+            wat_now = datetime.now(WAT_TZ).strftime("%I:%M %p WAT")
+            body_lines = [
+                "🗑️ *Deleted Message Caught!*",
+                f"👤 *From:* {sender}",
+                f"💬 *Chat:* {contact} ({scope_lbl})",
+                f"🕒 *Time:* {wat_now}",
+            ]
+            if orig_text:
+                body_lines.append(f"📝 *Original:* \"{orig_text[:350]}\"")
+            if rec_file and os.path.exists(rec_file):
+                body_lines.append("📎 *Recovered deleted media attached!* _Swipe-reply *analyze* for full breakdown._")
+            elif media_type:
+                body_lines.append(f"📎 *Type:* {media_type}")
+
+            meta = {
+                "source_chat": contact,
+                "source_jid": chat_jid,
+                "is_group": is_group,
+                "sender": sender,
+                "source_msg_id": msg_id,
+                "source_text": orig_text[:240],
+            }
+            if rec_file and os.path.exists(rec_file):
+                meta["media_file"] = rec_file
+                meta["media_type"] = media_type
+                meta["media_as_ptt"] = media_ptt
+
+            record_activity("sys", contact, f"🗑️ Caught deleted msg from {sender}: {(orig_text or media_type)[:90]}")
+            AdminNotifier.queue_notification("\n".join(body_lines), meta=meta)
+            self._flush_admin_notifications_safe()
+        except Exception as err:
+            print(f"   ⚠️ [Anti-Delete] Handler note: {err}")
+
+    def handle_message_edited(self, ev: dict):
+        """Catches edited WhatsApp messages and alerts Admin with Before -> After."""
+        try:
+            live_settings = Config.get_bot_settings(db=db)
+            if not bool(live_settings.get("anti_edit_enabled", True)):
+                return
+            msg_id = str(ev.get("msg_id") or "").strip()
+            new_text = str(ev.get("new_text") or "").strip()
+            if not msg_id or not new_text:
+                return
+            dedup_key = f"{msg_id}:{new_text}"
+            with self._lock:
+                if dedup_key in self._seen_edits:
+                    return
+                self._seen_edits.add(dedup_key)
+                if len(self._seen_edits) > 800:
+                    self._seen_edits = set(list(self._seen_edits)[-400:])
+
+            is_group = bool(ev.get("is_group"))
+            is_restricted = bool(ev.get("is_restricted_group"))
+            chat_jid = str(ev.get("chat_jid") or ev.get("raw_chat_jid") or "").strip()
+            contact = str(ev.get("contact") or chat_jid or "Unknown").strip()
+            sender = str(ev.get("sender") or contact or "Someone").strip()
+            old_text = str(ev.get("old_text") or "").strip()
+
+            if not old_text and hasattr(db, "get_chat_message_by_id"):
+                db_row = db.get_chat_message_by_id(msg_id)
+                if db_row:
+                    old_text = str(db_row.get("text") or "").strip()
+
+            if hasattr(db, "update_chat_message_text"):
+                db.update_chat_message_text(msg_id, new_text)
+
+            # Skip announcement/muted groups, Admin self-edits, or identical/whitespace-only edits
+            if is_group:
+                if is_restricted:
+                    return
+                gp = db.get_group_engagement(chat_jid, contact)
+                if gp and str(gp.get("manual_mode") or "").lower() == "muted":
+                    return
+            else:
+                if any(a.lower() in sender.lower() for a in getattr(Config, "ADMINS", [])):
+                    return
+                cr = db.get_contact_rule(name=contact, jid=chat_jid)
+                if cr and cr.get("mode") == "muted":
+                    return
+
+            if not old_text or re.sub(r"\s+", " ", old_text.lower()) == re.sub(r"\s+", " ", new_text.lower()):
+                return
+
+            scope_lbl = "Group" if is_group else "DM"
+            wat_now = datetime.now(WAT_TZ).strftime("%I:%M %p WAT")
+            msg_body = (
+                f"✏️ *Edited Message Caught!*\n"
+                f"👤 *From:* {sender}\n"
+                f"💬 *Chat:* {contact} ({scope_lbl}) · {wat_now}\n"
+                f"• *Before:* \"{old_text[:240]}\"\n"
+                f"• *After:* \"{new_text[:240]}\""
+            )
+            record_activity("sys", contact, f"✏️ Caught edit from {sender}: '{old_text[:40]}' -> '{new_text[:40]}'")
+            AdminNotifier.queue_notification(
+                msg_body,
+                meta={
+                    "source_chat": contact,
+                    "source_jid": chat_jid,
+                    "is_group": is_group,
+                    "sender": sender,
+                    "source_msg_id": msg_id,
+                    "source_text": new_text[:240],
+                },
+            )
+            self._flush_admin_notifications_safe()
+        except Exception as err:
+            print(f"   ⚠️ [Anti-Edit] Handler note: {err}")
+
+    def handle_call_event(self, ev: dict):
+        """Catches missed/ended WhatsApp voice & video calls, alerts Admin, and optionally sends a natural human follow-up."""
+        try:
+            live_settings = Config.get_bot_settings(db=db)
+            if not bool(live_settings.get("call_guard_enabled", True)):
+                return
+            call_id = str(ev.get("call_id") or "").strip()
+            if not call_id:
+                return
+            with self._lock:
+                if call_id in self._seen_calls:
+                    return
+                self._seen_calls.add(call_id)
+                if len(self._seen_calls) > 400:
+                    self._seen_calls = set(list(self._seen_calls)[-200:])
+
+            caller_jid = str(ev.get("caller_jid") or ev.get("raw_caller_jid") or "").strip()
+            caller_phone = str(ev.get("caller_phone") or "").strip()
+            caller_name = str(ev.get("caller_name") or caller_phone or "Unknown").strip()
+            is_video = bool(ev.get("is_video"))
+            is_group = bool(ev.get("is_group"))
+            chat_name = str(ev.get("chat_name") or caller_name).strip()
+            status = str(ev.get("status") or "missed").lower()
+            call_kind = "Video Call" if is_video else "Voice Call"
+            wat_now = datetime.now(WAT_TZ).strftime("%I:%M %p WAT")
+            phone_bit = f" (+{caller_phone})" if caller_phone and caller_phone not in caller_name else ""
+
+            record_activity("sys", chat_name, f"📞 Missed {call_kind.lower()} from {caller_name} ({status})")
+            AdminNotifier.queue_notification(
+                f"📞 *Missed {call_kind}*\n"
+                f"👤 *From:* {caller_name}{phone_bit}\n"
+                f"💬 *Chat:* {chat_name} ({'Group' if is_group else 'DM'})\n"
+                f"🕒 *Time:* {wat_now}\n\n"
+                f"👆 _Reply here to message {caller_name} back._",
+                meta={
+                    "source_chat": chat_name,
+                    "source_jid": caller_jid,
+                    "is_group": is_group,
+                    "sender": caller_name,
+                    "source_msg_id": "",
+                    "source_text": f"[Missed {call_kind}]",
+                },
+            )
+            self._flush_admin_notifications_safe()
+
+            # Optional Smart Follow-Up for known 1-on-1 DM contacts (never strangers, never VIP hold/muted/Admin)
+            if is_group or not bool(live_settings.get("call_auto_reply_enabled", True)):
+                return
+            if pause_mode in ("keyboard", "monitor"):
+                return
+            if any(a.lower() in caller_name.lower() for a in getattr(Config, "ADMINS", [])):
+                return
+            if any(v.lower() in caller_name.lower() for v in getattr(Config, "DM_VIPS", [])):
+                return
+            from personalities import is_unknown_sender
+            if is_unknown_sender(caller_name) or (caller_phone and caller_name.replace("+", "").strip() == caller_phone):
+                return
+            cr = db.get_contact_rule(name=caller_name, jid=caller_jid, phone=caller_phone)
+            if cr and cr.get("mode") in ("muted", "vip_hold"):
+                return
+
+            now_ts = time.time()
+            with self._lock:
+                last_fu = float(self._last_call_followup_at.get(caller_jid, 0.0))
+                if (now_ts - last_fu) < 1800.0:
+                    return
+                self._last_call_followup_at[caller_jid] = now_ts
+                start_dm_seq = int(self._dm_msg_seq.get(caller_jid, 0))
+                start_raw_seq = int(self._dm_msg_seq.get(str(ev.get("raw_caller_jid") or ""), 0))
+
+            def _delayed_call_followup():
+                try:
+                    delay_s = random.uniform(28.0, 36.0)
+                    time.sleep(delay_s)
+                    if pause_mode in ("keyboard", "monitor"):
+                        return
+                    cur_settings = Config.get_bot_settings(db=db)
+                    if not bool(cur_settings.get("call_auto_reply_enabled", True)):
+                        return
+                    with self._lock:
+                        # Abort if caller already texted or Daniel already replied manually
+                        if int(self._dm_msg_seq.get(caller_jid, 0)) > start_dm_seq:
+                            return
+                        raw_cj = str(ev.get("raw_caller_jid") or "")
+                        if raw_cj and int(self._dm_msg_seq.get(raw_cj, 0)) > start_raw_seq:
+                            return
+                        owner_ts = max(
+                            float(self._last_owner_reply_at.get(caller_jid, 0.0)),
+                            float(self._last_owner_reply_at.get(raw_cj, 0.0)) if raw_cj else 0.0,
+                        )
+                        if owner_ts >= now_ts - 30.0:
+                            return
+
+                    follow_text = random.choice([
+                        "my bad missed your call, whats up",
+                        "just saw your missed call, whats good",
+                        "sorry missed that, whats up",
+                    ])
+                    with self._process_lock:
+                        ok_send, _, _, _ = self.bot.send_text_to_target(
+                            caller_name,
+                            follow_text,
+                            target_jid=caller_jid,
+                            is_group=False,
+                        )
+                    if ok_send:
+                        try:
+                            self.brain.history.save_chat(caller_name, "Me", follow_text)
+                        except Exception:
+                            pass
+                        record_activity("out", caller_name, f"[Call Follow-Up] {follow_text}")
+                except Exception as fu_err:
+                    print(f"   ⚠️ [Call Follow-Up] Note: {fu_err}")
+
+            threading.Thread(target=_delayed_call_followup, daemon=True).start()
+        except Exception as err:
+            print(f"   ⚠️ [Call Guard] Handler note: {err}")
 
     def get_newer_group_msg_count(self, group_jid: str, msg_seq: int) -> int:
         gid = str(group_jid or "").strip()
@@ -2265,6 +2558,110 @@ def _start_callback_and_monitor_server(
                 )
                 return self._send_json(200, {"ok": True, "groups": groups_out})
 
+            if path_only == "/api/contacts":
+                user = self._require_auth()
+                if not user:
+                    return
+                by_key = {}
+                facts_grouped = db.list_all_facts_grouped() if hasattr(db, "list_all_facts_grouped") else {}
+
+                # 1. Saved per-contact rules
+                for r in (db.list_contact_rules() if hasattr(db, "list_contact_rules") else []):
+                    ck = r["key"]
+                    by_key[ck] = {
+                        "key": ck,
+                        "name": r.get("display_name") or ck,
+                        "jid": r.get("jid") or "",
+                        "phone": r.get("phone") or "",
+                        "mode": r.get("mode") or "auto",
+                        "no_pidgin": bool(r.get("no_pidgin", False)),
+                        "relationship": r.get("relationship") or "",
+                        "custom_rule": r.get("custom_rule") or "",
+                        "has_rule": bool(
+                            (r.get("mode") and r.get("mode") != "auto")
+                            or r.get("no_pidgin")
+                            or r.get("relationship")
+                            or r.get("custom_rule")
+                        ),
+                        "facts": list(facts_grouped.get(ck) or []),
+                        "updated_at": float(r.get("updated_at") or 0.0),
+                    }
+
+                # 2. Merge live WhatsApp DM directory from Baileys worker (/chats)
+                try:
+                    chats_res = bot._get("/chats", timeout=3.0) or {}
+                    for c_item in (chats_res.get("contacts") or []):
+                        cjid = str(c_item.get("jid") or "").strip()
+                        cname = str(c_item.get("name") or "").strip()
+                        cphone = str(c_item.get("phone") or "").strip()
+                        if not cname or "@g.us" in cjid or cjid == "status@broadcast":
+                            continue
+                        ck = db.normalize_contact_key(cname or cphone or cjid)
+                        if not ck:
+                            continue
+                        if ck not in by_key:
+                            by_key[ck] = {
+                                "key": ck,
+                                "name": cname,
+                                "jid": cjid,
+                                "phone": cphone,
+                                "mode": "auto",
+                                "no_pidgin": False,
+                                "relationship": "",
+                                "custom_rule": "",
+                                "has_rule": False,
+                                "facts": list(facts_grouped.get(ck) or []),
+                                "updated_at": 0.0,
+                            }
+                        else:
+                            if cjid and not by_key[ck]["jid"]:
+                                by_key[ck]["jid"] = cjid
+                            if cphone and not by_key[ck]["phone"]:
+                                by_key[ck]["phone"] = cphone
+                except Exception:
+                    pass
+
+                # 3. Ensure every contact with saved user_facts appears even if not in current worker cache
+                for fk, f_list in facts_grouped.items():
+                    if fk not in by_key:
+                        by_key[fk] = {
+                            "key": fk,
+                            "name": fk,
+                            "jid": "",
+                            "phone": "",
+                            "mode": "auto",
+                            "no_pidgin": False,
+                            "relationship": "",
+                            "custom_rule": "",
+                            "has_rule": False,
+                            "facts": list(f_list),
+                            "updated_at": 0.0,
+                        }
+                    else:
+                        existing = set(by_key[fk]["facts"])
+                        for fv in f_list:
+                            if fv not in existing:
+                                by_key[fk]["facts"].append(fv)
+
+                contacts_out = list(by_key.values())
+                contacts_out.sort(
+                    key=lambda x: (
+                        0 if x["has_rule"] else (1 if x["facts"] else 2),
+                        -len(x["facts"]),
+                        -float(x.get("updated_at") or 0.0),
+                        str(x.get("name") or "").lower(),
+                    )
+                )
+                stats = {
+                    "total": len(contacts_out),
+                    "with_rules": sum(1 for x in contacts_out if x["has_rule"]),
+                    "with_facts": sum(1 for x in contacts_out if x["facts"]),
+                    "no_pidgin": sum(1 for x in contacts_out if x["no_pidgin"]),
+                    "vip_hold": sum(1 for x in contacts_out if x["mode"] == "vip_hold"),
+                    "muted": sum(1 for x in contacts_out if x["mode"] == "muted"),
+                }
+                return self._send_json(200, {"ok": True, "contacts": contacts_out[:500], "stats": stats})
+
             if path_only == "/api/monitor":
                 user = self._require_auth()
                 if not user:
@@ -2784,6 +3181,82 @@ def _start_callback_and_monitor_server(
                     "group": updated,
                     "message": f"'{disp_name}' set to {label_map.get(mode, mode)}.",
                 })
+            if path_only == "/api/contacts/rule":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                cname = str(payload.get("name") or payload.get("display_name") or "").strip()
+                ckey = str(payload.get("key") or payload.get("contact_key") or "").strip()
+                cjid = str(payload.get("jid") or "").strip()
+                cphone = str(payload.get("phone") or "").strip()
+                mode = str(payload.get("mode") or "auto").strip().lower()
+                no_pidgin = bool(payload.get("no_pidgin", False))
+                relationship = str(payload.get("relationship") or "").strip()
+                custom_rule = str(payload.get("custom_rule") or "").strip()
+                if not cname and not ckey:
+                    return self._send_json(400, {"ok": False, "error": "Provide a contact name."})
+                if mode not in ("auto", "vip_hold", "muted"):
+                    return self._send_json(400, {"ok": False, "error": "Invalid mode. Use auto, vip_hold, or muted."})
+                saved = db.upsert_contact_rule(
+                    display_name=cname or ckey,
+                    contact_key=ckey,
+                    jid=cjid,
+                    phone=cphone,
+                    mode=mode,
+                    no_pidgin=no_pidgin,
+                    relationship=relationship,
+                    custom_rule=custom_rule,
+                )
+                if not saved:
+                    return self._send_json(400, {"ok": False, "error": "Could not save contact rule."})
+                record_activity("sys", saved["display_name"], f"@{user['username']} updated contact rule (mode={mode}, no_pidgin={no_pidgin})")
+                return self._send_json(200, {
+                    "ok": True,
+                    "rule": saved,
+                    "message": f"Saved rule for '{saved['display_name']}'.",
+                })
+            if path_only == "/api/contacts/fact/add":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                cname = str(payload.get("name") or payload.get("key") or "").strip()
+                fact = str(payload.get("fact") or "").strip()[:300]
+                if not cname or not fact:
+                    return self._send_json(400, {"ok": False, "error": "Provide both contact name and fact."})
+                added = db.add_fact(cname, fact)
+                facts_now = db.get_facts_list(cname)
+                record_activity("sys", cname, f"@{user['username']} saved memory: {fact[:80]}")
+                return self._send_json(200, {
+                    "ok": True,
+                    "added": bool(added),
+                    "facts": facts_now,
+                    "message": f"Memory saved for '{cname}'." if added else "That memory already exists.",
+                })
+            if path_only == "/api/contacts/fact/delete":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                cname = str(payload.get("name") or payload.get("key") or "").strip()
+                fact = str(payload.get("fact") or "").strip()
+                if not cname or not fact:
+                    return self._send_json(400, {"ok": False, "error": "Provide both contact name and fact."})
+                deleted = db.delete_fact(cname, fact)
+                facts_now = db.get_facts_list(cname)
+                return self._send_json(200, {
+                    "ok": True,
+                    "deleted": bool(deleted),
+                    "facts": facts_now,
+                    "message": "Memory removed." if deleted else "Memory not found.",
+                })
             if path_only == "/api/keys":
                 user = self._require_auth()
                 if not user:
@@ -3064,6 +3537,24 @@ def _start_callback_and_monitor_server(
                 threading.Thread(
                     target=processor.handle_history_sync,
                     args=(data.get("items") or [],),
+                    daemon=True,
+                ).start()
+            elif path_only == "/message-revoked":
+                threading.Thread(
+                    target=processor.handle_message_revoked,
+                    args=(data,),
+                    daemon=True,
+                ).start()
+            elif path_only == "/message-edited":
+                threading.Thread(
+                    target=processor.handle_message_edited,
+                    args=(data,),
+                    daemon=True,
+                ).start()
+            elif path_only == "/call-event":
+                threading.Thread(
+                    target=processor.handle_call_event,
+                    args=(data,),
                     daemon=True,
                 ).start()
             elif path_only == "/event":

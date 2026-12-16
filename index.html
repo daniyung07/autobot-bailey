@@ -817,6 +817,10 @@
       <button type="button" id="tab-btn-settings" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-settings" onclick="switchTab('settings')">
         <span>Prompt &amp; Groups</span>
       </button>
+      <button type="button" id="tab-btn-contacts" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-contacts" onclick="switchTab('contacts')">
+        <span>Contacts &amp; Memory</span>
+        <span id="contacts-tab-pill" class="tab-pill">0</span>
+      </button>
       <button type="button" id="tab-btn-keys" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-keys" onclick="switchTab('keys')">
         <span>API Keys</span>
         <span id="keys-tab-pill" class="tab-pill">0</span>
@@ -1122,6 +1126,38 @@
             <input type="checkbox" id="set-group-image" checked />
           </label>
 
+          <label class="toggle-row" for="set-anti-delete">
+            <div>
+              <div class="field-label">🗑️ Anti-Delete catcher &rarr; Admin</div>
+              <div class="sub">Catches &ldquo;Delete for Everyone&rdquo; messages in DMs &amp; active groups and forwards the original text (and recovered photo/video/VN!) straight to Admin.</div>
+            </div>
+            <input type="checkbox" id="set-anti-delete" checked />
+          </label>
+
+          <label class="toggle-row" for="set-anti-edit">
+            <div>
+              <div class="field-label">✏️ Message edit catcher &rarr; Admin</div>
+              <div class="sub">Alerts Admin with <em>Before &rarr; After</em> whenever someone edits a message in a DM or active group.</div>
+            </div>
+            <input type="checkbox" id="set-anti-edit" checked />
+          </label>
+
+          <label class="toggle-row" for="set-call-guard">
+            <div>
+              <div class="field-label">📞 Missed WhatsApp call guard &rarr; Admin</div>
+              <div class="sub">Logs incoming/missed voice &amp; video calls immediately and sends a replyable alert to Admin.</div>
+            </div>
+            <input type="checkbox" id="set-call-guard" checked />
+          </label>
+
+          <label class="toggle-row" for="set-call-auto-reply">
+            <div>
+              <div class="field-label">💬 Missed call smart follow-up (known contacts only)</div>
+              <div class="sub">Waits ~30s after a missed 1-on-1 call; if you haven&rsquo;t texted back and they didn&rsquo;t text, sends a casual human check-in (never texts strangers or VIP holds).</div>
+            </div>
+            <input type="checkbox" id="set-call-auto-reply" checked />
+          </label>
+
           <div class="input-row">
             <button type="button" id="btn-save-settings" class="btn btn-primary" onclick="saveBotSettings()">Save Prompt &amp; Settings</button>
             <button type="button" id="btn-reset-settings" class="btn" onclick="resetBotSettings()">Reset Defaults</button>
@@ -1182,6 +1218,86 @@
         <div id="groups-error" class="notice err" style="margin-top:0.55rem;"></div>
         <div id="groups-list" class="group-list">
           <div class="empty-box">Loading learned group engagement...</div>
+        </div>
+      </section>
+    </div>
+
+    <div id="tab-contacts" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-contacts">
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Quick Add Contact Rule or Memory</h2>
+            <p class="sub">Set per-contact rules (<strong>No-Pidgin</strong>, <strong>VIP Hold</strong>, <strong>Muted</strong>, relationship, custom instructions) or teach Udo a fact &mdash; applies immediately with zero restart.</p>
+          </div>
+          <span class="badge ok">LIVE SYNC</span>
+        </div>
+        <div class="key-form" style="margin-top:0.75rem;">
+          <div class="settings-grid">
+            <div class="field-group">
+              <label class="field-label" for="ct-add-name">Contact Name <span>(WhatsApp display name)</span></label>
+              <input type="text" id="ct-add-name" placeholder="e.g. Bebe, Philip, Lovely Mum" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="ct-add-rel">Relationship <span>(optional)</span></label>
+              <input type="text" id="ct-add-rel" placeholder="e.g. My younger brother, Mum, Coursemate" />
+            </div>
+          </div>
+          <div class="settings-grid">
+            <div class="field-group">
+              <label class="field-label" for="ct-add-mode">DM Handling Mode</label>
+              <select id="ct-add-mode">
+                <option value="auto">Auto Reply (Default)</option>
+                <option value="vip_hold">VIP Hold (Alert Admin Only &middot; No Auto-Reply)</option>
+                <option value="muted">Muted (Silent Log &middot; 0 Replies)</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="ct-add-fact">Teach Memory Fact <span>(optional)</span></label>
+              <input type="text" id="ct-add-fact" placeholder="e.g. Studies Computer Science at UNN" />
+            </div>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="ct-add-rule">Custom Instruction for This Contact <span>(optional)</span></label>
+            <input type="text" id="ct-add-rule" placeholder="e.g. Always reply respectfully; never joke about money" />
+          </div>
+          <label class="toggle-row" for="ct-add-nopidgin">
+            <div>
+              <div class="field-label">Strict English Only (No-Pidgin Lock)</div>
+              <div class="sub">Forbids Pidgin completely in this person&rsquo;s chat regardless of slang.</div>
+            </div>
+            <input type="checkbox" id="ct-add-nopidgin" />
+          </label>
+          <div class="input-row">
+            <button type="button" id="btn-ct-add" class="btn btn-primary" onclick="addQuickContactRule()">Save Rule / Memory</button>
+          </div>
+          <div id="contacts-feedback" class="notice ok"></div>
+          <div id="contacts-error" class="notice err"></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Contacts &amp; Learned Memory</h2>
+            <p id="contacts-summary" class="sub">Loading WhatsApp contacts, rules &amp; learned memories...</p>
+          </div>
+          <button type="button" class="btn btn-sm" onclick="loadContacts()">Refresh</button>
+        </div>
+
+        <div class="input-row" style="margin-top:0.75rem;">
+          <input type="text" id="contacts-search" placeholder="Search by contact name, phone, relationship, or memory..." aria-label="Search contacts" oninput="renderContacts()" />
+        </div>
+        <div id="contacts-filter-bar" style="display:flex;gap:0.4rem;flex-wrap:wrap;margin-top:0.65rem;">
+          <button type="button" id="ct-flt-all" class="btn btn-sm btn-primary" onclick="setContactsFilter('all')">All</button>
+          <button type="button" id="ct-flt-rules" class="btn btn-sm" onclick="setContactsFilter('rules')">Custom Rules</button>
+          <button type="button" id="ct-flt-facts" class="btn btn-sm" onclick="setContactsFilter('facts')">Has Memory</button>
+          <button type="button" id="ct-flt-nopidgin" class="btn btn-sm" onclick="setContactsFilter('nopidgin')">No-Pidgin</button>
+          <button type="button" id="ct-flt-vip" class="btn btn-sm" onclick="setContactsFilter('vip')">VIP Hold</button>
+          <button type="button" id="ct-flt-muted" class="btn btn-sm" onclick="setContactsFilter('muted')">Muted</button>
+        </div>
+
+        <div id="contacts-list" class="group-list" style="margin-top:0.85rem;">
+          <div class="empty-box">Loading contacts &amp; memory...</div>
         </div>
       </section>
     </div>
@@ -1470,6 +1586,8 @@
 
       if (location.hash === '#keys') switchTab('keys');
       else if (location.hash === '#settings') switchTab('settings');
+      else if (location.hash === '#contacts') switchTab('contacts');
+      loadContacts(true);
       if (location.protocol !== 'file:' && localStorage.getItem('bailey_auto_gps') === '1' && navigator.geolocation && gpsWatchId === null) {
         toggleAutoGps();
       }
@@ -1620,8 +1738,8 @@
     }
 
     function switchTab(tab) {
-      activeTab = (tab === 'keys' || tab === 'settings') ? tab : 'monitor';
-      const tabs = ['monitor', 'settings', 'keys'];
+      activeTab = (tab === 'keys' || tab === 'settings' || tab === 'contacts') ? tab : 'monitor';
+      const tabs = ['monitor', 'settings', 'contacts', 'keys'];
       for (const t of tabs) {
         const btn = document.getElementById('tab-btn-' + t);
         const panel = document.getElementById('tab-' + t);
@@ -1644,6 +1762,8 @@
         loadBotSettings();
         loadAutomationConfig();
         loadGroups();
+      } else if (activeTab === 'contacts') {
+        loadContacts();
       }
     }
 
@@ -2555,6 +2675,10 @@
       setChk('set-always-mentions', s.always_reply_mentions !== false);
       setChk('set-group-audio', s.group_audio_analysis !== false);
       setChk('set-group-image', s.group_image_analysis !== false);
+      setChk('set-anti-delete', s.anti_delete_enabled !== false);
+      setChk('set-anti-edit', s.anti_edit_enabled !== false);
+      setChk('set-call-guard', s.call_guard_enabled !== false);
+      setChk('set-call-auto-reply', s.call_auto_reply_enabled !== false);
       updateCooldownGuardText(s);
     }
 
@@ -2572,6 +2696,10 @@
           always_reply_mentions: true,
           group_audio_analysis: true,
           group_image_analysis: true,
+          anti_delete_enabled: true,
+          anti_edit_enabled: true,
+          call_guard_enabled: true,
+          call_auto_reply_enabled: true,
         });
         return;
       }
@@ -2604,6 +2732,10 @@
         always_reply_mentions: Boolean(document.getElementById('set-always-mentions').checked),
         group_audio_analysis: Boolean(document.getElementById('set-group-audio')?.checked),
         group_image_analysis: Boolean(document.getElementById('set-group-image')?.checked),
+        anti_delete_enabled: Boolean(document.getElementById('set-anti-delete')?.checked),
+        anti_edit_enabled: Boolean(document.getElementById('set-anti-edit')?.checked),
+        call_guard_enabled: Boolean(document.getElementById('set-call-guard')?.checked),
+        call_auto_reply_enabled: Boolean(document.getElementById('set-call-auto-reply')?.checked),
       };
 
       settingsBusy = true;
@@ -2634,6 +2766,311 @@
         settingsBusy = false;
         btn.disabled = false;
         btn.textContent = 'Save Prompt & Settings';
+      }
+    }
+
+    // --- CONTACTS & MEMORY TAB ---
+    let cachedContacts = [];
+    let contactsFilter = 'all';
+    let expandedContactKey = '';
+
+    function showContactsFeedback(okMsg, errMsg) {
+      const okEl = document.getElementById('contacts-feedback');
+      const errEl = document.getElementById('contacts-error');
+      if (okEl) {
+        okEl.textContent = okMsg || '';
+        okEl.style.display = okMsg ? 'block' : 'none';
+      }
+      if (errEl) {
+        errEl.textContent = errMsg || '';
+        errEl.style.display = errMsg ? 'block' : 'none';
+      }
+    }
+
+    function setContactsFilter(mode) {
+      contactsFilter = mode || 'all';
+      const ids = {
+        all: 'ct-flt-all',
+        rules: 'ct-flt-rules',
+        facts: 'ct-flt-facts',
+        nopidgin: 'ct-flt-nopidgin',
+        vip: 'ct-flt-vip',
+        muted: 'ct-flt-muted',
+      };
+      for (const [k, id] of Object.entries(ids)) {
+        const el = document.getElementById(id);
+        if (el) el.className = (k === contactsFilter) ? 'btn btn-sm btn-primary' : 'btn btn-sm';
+      }
+      renderContacts();
+    }
+
+    function toggleContactExpand(idx) {
+      const c = cachedContacts[idx];
+      if (!c) return;
+      expandedContactKey = (expandedContactKey === c.key) ? '' : c.key;
+      renderContacts();
+    }
+
+    async function loadContacts(silent = false) {
+      if (location.protocol === 'file:') {
+        cachedContacts = [];
+        renderContacts();
+        return;
+      }
+      try {
+        const r = await apiFetch('/api/contacts', { cache: 'no-store' });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          if (!silent) showContactsFeedback('', d.error || 'Could not load contacts.');
+          return;
+        }
+        cachedContacts = Array.isArray(d.contacts) ? d.contacts : [];
+        const st = d.stats || {};
+        const pill = document.getElementById('contacts-tab-pill');
+        if (pill) pill.textContent = String((st.with_rules || 0) + (st.with_facts || 0));
+        const sumEl = document.getElementById('contacts-summary');
+        if (sumEl) {
+          sumEl.textContent = `${st.total || cachedContacts.length} contacts · ${st.with_rules || 0} custom rules · ${st.with_facts || 0} with memory · ${st.no_pidgin || 0} No-Pidgin · ${st.vip_hold || 0} VIP Hold · ${st.muted || 0} Muted`;
+        }
+        renderContacts();
+      } catch (e) {
+        if (!silent) showContactsFeedback('', 'Could not reach backend.');
+      }
+    }
+
+    function renderContacts() {
+      const listEl = document.getElementById('contacts-list');
+      if (!listEl) return;
+      const q = (document.getElementById('contacts-search')?.value || '').trim().toLowerCase();
+      const filtered = [];
+      for (let i = 0; i < cachedContacts.length; i++) {
+        const c = cachedContacts[i];
+        if (contactsFilter === 'rules' && !c.has_rule) continue;
+        if (contactsFilter === 'facts' && !(c.facts && c.facts.length)) continue;
+        if (contactsFilter === 'nopidgin' && !c.no_pidgin) continue;
+        if (contactsFilter === 'vip' && c.mode !== 'vip_hold') continue;
+        if (contactsFilter === 'muted' && c.mode !== 'muted') continue;
+        if (q) {
+          const hay = [
+            c.name || '',
+            c.phone || '',
+            c.relationship || '',
+            c.custom_rule || '',
+            ...(c.facts || []),
+          ].join(' ').toLowerCase();
+          if (!hay.includes(q)) continue;
+        }
+        filtered.push({ c, idx: i });
+      }
+
+      if (!filtered.length) {
+        listEl.innerHTML = '<div class="empty-box">No matching contacts found. Use the form above to add a rule or memory for any contact.</div>';
+        return;
+      }
+
+      listEl.innerHTML = filtered.slice(0, 120).map(({ c, idx }) => {
+        const isOpen = expandedContactKey === c.key;
+        const badges = [];
+        if (c.mode === 'vip_hold') badges.push('<span class="badge ok">VIP Hold</span>');
+        else if (c.mode === 'muted') badges.push('<span class="badge err">Muted</span>');
+        if (c.no_pidgin) badges.push('<span class="badge">No-Pidgin</span>');
+        if (c.relationship) badges.push(`<span class="badge">${esc(c.relationship)}</span>`);
+        if (c.facts && c.facts.length) badges.push(`<span class="badge">${c.facts.length} mem</span>`);
+        const subMeta = [
+          c.phone ? `+${c.phone}` : '',
+          c.custom_rule ? `Rule: ${c.custom_rule.slice(0, 60)}` : '',
+        ].filter(Boolean).join(' · ') || 'Default Auto Reply';
+
+        let editorHtml = '';
+        if (isOpen) {
+          const factsHtml = (c.facts && c.facts.length)
+            ? c.facts.map((f, fi) => (
+                `<div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;padding:0.35rem 0.55rem;border:1px solid rgba(255,255,255,0.08);border-radius:8px;margin-top:0.35rem;">` +
+                `<span style="font-size:0.82rem;">• ${esc(f)}</span>` +
+                `<button type="button" class="btn btn-danger btn-sm" style="padding:0.15rem 0.45rem;" onclick="deleteContactFact(${idx}, ${fi})">&times;</button>` +
+                `</div>`
+              )).join('')
+            : '<div class="sub" style="margin-top:0.3rem;">No saved memories yet for this contact.</div>';
+
+          editorHtml = `
+            <div style="margin-top:0.75rem;padding-top:0.75rem;border-top:1px solid rgba(255,255,255,0.08);">
+              <div class="settings-grid">
+                <div class="field-group">
+                  <label class="field-label">DM Mode</label>
+                  <select id="ct-mode-${idx}">
+                    <option value="auto" ${c.mode === 'auto' ? 'selected' : ''}>Auto Reply</option>
+                    <option value="vip_hold" ${c.mode === 'vip_hold' ? 'selected' : ''}>VIP Hold (Alert Admin Only)</option>
+                    <option value="muted" ${c.mode === 'muted' ? 'selected' : ''}>Muted (Silent)</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <label class="field-label">Relationship</label>
+                  <input type="text" id="ct-rel-${idx}" value="${esc(c.relationship || '')}" placeholder="e.g. Brother, Mum, Coursemate" />
+                </div>
+              </div>
+              <div class="field-group" style="margin-top:0.5rem;">
+                <label class="field-label">Custom Instruction</label>
+                <input type="text" id="ct-rule-${idx}" value="${esc(c.custom_rule || '')}" placeholder="Custom persona/boundary rule for this contact" />
+              </div>
+              <label class="toggle-row" style="margin-top:0.5rem;">
+                <div>
+                  <div class="field-label">No-Pidgin (Strict Clean English)</div>
+                </div>
+                <input type="checkbox" id="ct-np-${idx}" ${c.no_pidgin ? 'checked' : ''} />
+              </label>
+              <div style="display:flex;gap:0.45rem;margin-top:0.55rem;flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary btn-sm" onclick="saveContactRuleCard(${idx})">Save Rule</button>
+              </div>
+              <div style="margin-top:0.85rem;">
+                <div class="field-label">Learned Memories</div>
+                ${factsHtml}
+                <div class="input-row" style="margin-top:0.5rem;">
+                  <input type="text" id="ct-newfact-${idx}" placeholder="Teach Udo a fact about ${esc(c.name)}..." />
+                  <button type="button" class="btn btn-blue btn-sm" onclick="addContactFact(${idx})">Add Memory</button>
+                </div>
+              </div>
+            </div>
+          `;
+        }
+
+        return (
+          `<div class="group-item" style="flex-direction:column;align-items:stretch;">` +
+          `<div style="display:flex;align-items:center;justify-content:space-between;gap:0.65rem;flex-wrap:wrap;cursor:pointer;" onclick="toggleContactExpand(${idx})">` +
+          `<div style="min-width:0;flex:1;">` +
+          `<div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;"><strong>${esc(c.name)}</strong>${badges.join('')}</div>` +
+          `<div class="sub" style="margin-top:0.2rem;">${esc(subMeta)}</div>` +
+          `</div>` +
+          `<button type="button" class="btn btn-sm">${isOpen ? 'Close' : 'Edit'}</button>` +
+          `</div>` +
+          editorHtml +
+          `</div>`
+        );
+      }).join('');
+    }
+
+    async function addQuickContactRule() {
+      const name = (document.getElementById('ct-add-name')?.value || '').trim();
+      const relationship = (document.getElementById('ct-add-rel')?.value || '').trim();
+      const mode = document.getElementById('ct-add-mode')?.value || 'auto';
+      const custom_rule = (document.getElementById('ct-add-rule')?.value || '').trim();
+      const no_pidgin = Boolean(document.getElementById('ct-add-nopidgin')?.checked);
+      const fact = (document.getElementById('ct-add-fact')?.value || '').trim();
+      if (!name) {
+        showContactsFeedback('', 'Enter a contact name first.');
+        return;
+      }
+      showContactsFeedback('', '');
+      try {
+        const r = await apiFetch('/api/contacts/rule', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, mode, no_pidgin, relationship, custom_rule }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showContactsFeedback('', d.error || 'Could not save contact rule.');
+          return;
+        }
+        if (fact) {
+          await apiFetch('/api/contacts/fact/add', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, fact }),
+          });
+        }
+        document.getElementById('ct-add-name').value = '';
+        document.getElementById('ct-add-rel').value = '';
+        document.getElementById('ct-add-rule').value = '';
+        document.getElementById('ct-add-fact').value = '';
+        document.getElementById('ct-add-nopidgin').checked = false;
+        document.getElementById('ct-add-mode').value = 'auto';
+        showContactsFeedback(fact ? `Saved rule & memory for '${name}'.` : `Saved rule for '${name}'.`, '');
+        showToast('Contact updated');
+        await loadContacts(true);
+      } catch (e) {
+        showContactsFeedback('', 'Backend offline.');
+      }
+    }
+
+    async function saveContactRuleCard(idx) {
+      const c = cachedContacts[idx];
+      if (!c) return;
+      const mode = document.getElementById(`ct-mode-${idx}`)?.value || 'auto';
+      const relationship = (document.getElementById(`ct-rel-${idx}`)?.value || '').trim();
+      const custom_rule = (document.getElementById(`ct-rule-${idx}`)?.value || '').trim();
+      const no_pidgin = Boolean(document.getElementById(`ct-np-${idx}`)?.checked);
+      try {
+        const r = await apiFetch('/api/contacts/rule', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            key: c.key,
+            name: c.name,
+            jid: c.jid || '',
+            phone: c.phone || '',
+            mode,
+            no_pidgin,
+            relationship,
+            custom_rule,
+          }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showContactsFeedback('', d.error || 'Could not save contact rule.');
+          return;
+        }
+        showContactsFeedback(d.message || `Saved rule for '${c.name}'.`, '');
+        showToast(`Saved ${c.name}`);
+        await loadContacts(true);
+      } catch (e) {
+        showContactsFeedback('', 'Backend offline.');
+      }
+    }
+
+    async function addContactFact(idx) {
+      const c = cachedContacts[idx];
+      if (!c) return;
+      const inp = document.getElementById(`ct-newfact-${idx}`);
+      const fact = (inp?.value || '').trim();
+      if (!fact) return;
+      try {
+        const r = await apiFetch('/api/contacts/fact/add', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: c.name, key: c.key, fact }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showContactsFeedback('', d.error || 'Could not add memory.');
+          return;
+        }
+        if (inp) inp.value = '';
+        showToast('Memory added');
+        await loadContacts(true);
+      } catch (e) {
+        showContactsFeedback('', 'Backend offline.');
+      }
+    }
+
+    async function deleteContactFact(idx, factIdx) {
+      const c = cachedContacts[idx];
+      if (!c || !c.facts || !c.facts[factIdx]) return;
+      const fact = c.facts[factIdx];
+      try {
+        const r = await apiFetch('/api/contacts/fact/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: c.name, key: c.key, fact }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showContactsFeedback('', d.error || 'Could not delete memory.');
+          return;
+        }
+        showToast('Memory deleted');
+        await loadContacts(true);
+      } catch (e) {
+        showContactsFeedback('', 'Backend offline.');
       }
     }
 

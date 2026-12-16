@@ -268,14 +268,28 @@ class UdoDB:
                             source_msg_id TEXT DEFAULT '',
                             source_text TEXT DEFAULT '',
                             alert_text TEXT DEFAULT '',
-                            replied INTEGER DEFAULT 0
+                            replied INTEGER DEFAULT 0,
+                            media_file TEXT DEFAULT '',
+                            media_type TEXT DEFAULT '',
+                            media_msg_id TEXT DEFAULT ''
                         )''')
+            for _col_ddl in (
+                "ALTER TABLE admin_alerts ADD COLUMN media_file TEXT DEFAULT ''",
+                "ALTER TABLE admin_alerts ADD COLUMN media_type TEXT DEFAULT ''",
+                "ALTER TABLE admin_alerts ADD COLUMN media_msg_id TEXT DEFAULT ''",
+            ):
+                try:
+                    c.execute(_col_ddl)
+                except Exception:
+                    pass
             c.execute('''CREATE INDEX IF NOT EXISTS idx_admin_alerts_created
                          ON admin_alerts(created_at DESC)''')
             c.execute('''CREATE INDEX IF NOT EXISTS idx_admin_alerts_admin_msg
                          ON admin_alerts(admin_msg_id)''')
+            c.execute('''CREATE INDEX IF NOT EXISTS idx_admin_alerts_media_msg
+                         ON admin_alerts(media_msg_id)''')
 
-            # 17. Chat Message ID Index (maps historical messages across all chats -> WhatsApp msg_id for far-previous quotes)
+            # 17. Chat Message ID Index (maps historical messages across all chats -> WhatsApp msg_id for far-previous quotes & anti-delete)
             c.execute('''CREATE TABLE IF NOT EXISTS chat_msg_index (
                             id INTEGER PRIMARY KEY AUTOINCREMENT,
                             created_at REAL NOT NULL,
@@ -292,6 +306,21 @@ class UdoDB:
                          ON chat_msg_index(chat_name, created_at DESC)''')
             c.execute('''CREATE INDEX IF NOT EXISTS idx_chat_msg_jid_time
                          ON chat_msg_index(chat_jid, created_at DESC)''')
+
+            # 18. Per-Contact Rules & Overrides (Dashboard Contacts & Memory tab)
+            c.execute('''CREATE TABLE IF NOT EXISTS contact_rules (
+                            contact_key TEXT PRIMARY KEY,
+                            display_name TEXT NOT NULL,
+                            jid TEXT DEFAULT '',
+                            phone TEXT DEFAULT '',
+                            mode TEXT DEFAULT 'auto',
+                            no_pidgin INTEGER DEFAULT 0,
+                            relationship TEXT DEFAULT '',
+                            custom_rule TEXT DEFAULT '',
+                            updated_at REAL NOT NULL
+                        )''')
+            c.execute('''CREATE INDEX IF NOT EXISTS idx_contact_rules_jid
+                         ON contact_rules(jid)''')
 
             conn.commit()
         finally:
@@ -528,6 +557,67 @@ class UdoDB:
             return self._execute_with_retry(op)
         except Exception:
             return ""
+
+    def get_facts_list(self, user: str):
+        clean_user = ''.join(e for e in str(user or '') if e.isalnum()).lower()
+        if not clean_user:
+            return []
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("SELECT fact FROM user_facts WHERE user_id = ? ORDER BY rowid DESC", (clean_user,))
+                return [r[0] for r in c.fetchall() if r and r[0]]
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return []
+
+    def delete_fact(self, user: str, fact: str) -> bool:
+        clean_user = ''.join(e for e in str(user or '') if e.isalnum()).lower()
+        clean_fact = str(fact or '').strip()
+        if not clean_user or not clean_fact:
+            return False
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("DELETE FROM user_facts WHERE user_id = ? AND fact = ?", (clean_user, clean_fact))
+                deleted = c.rowcount > 0
+                conn.commit()
+                return deleted
+            finally:
+                conn.close()
+
+        try:
+            return bool(self._execute_with_retry(op))
+        except Exception:
+            return False
+
+    def list_all_facts_grouped(self) -> dict:
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("SELECT user_id, fact FROM user_facts ORDER BY rowid DESC")
+                grouped = {}
+                for uid, fact in c.fetchall():
+                    if not uid or not fact:
+                        continue
+                    grouped.setdefault(str(uid), []).append(str(fact))
+                return grouped
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return {}
 
     # --- SCHEDULE LOGIC ---
     # --- ORIGINAL (COMMENTED OUT) ---
@@ -1647,6 +1737,10 @@ class UdoDB:
         "always_reply_mentions": True,
         "group_audio_analysis": True,
         "group_image_analysis": True,
+        "anti_delete_enabled": True,
+        "anti_edit_enabled": True,
+        "call_guard_enabled": True,
+        "call_auto_reply_enabled": True,
     }
 
     @classmethod
@@ -1692,6 +1786,14 @@ class UdoDB:
             out["group_audio_analysis"] = bool(raw.get("group_audio_analysis"))
         if "group_image_analysis" in raw:
             out["group_image_analysis"] = bool(raw.get("group_image_analysis"))
+        if "anti_delete_enabled" in raw:
+            out["anti_delete_enabled"] = bool(raw.get("anti_delete_enabled"))
+        if "anti_edit_enabled" in raw:
+            out["anti_edit_enabled"] = bool(raw.get("anti_edit_enabled"))
+        if "call_guard_enabled" in raw:
+            out["call_guard_enabled"] = bool(raw.get("call_guard_enabled"))
+        if "call_auto_reply_enabled" in raw:
+            out["call_auto_reply_enabled"] = bool(raw.get("call_auto_reply_enabled"))
         for key, lo, hi in (("group_cooldown_sec", 0, 180), ("dm_cooldown_sec", 0, 180)):
             if key in raw and raw.get(key) is not None and str(raw.get(key)).strip() != "":
                 try:
@@ -2306,7 +2408,7 @@ class UdoDB:
 
         return "\n".join(lines)
 
-    # --- ADMIN ALERTS (EXACT GROUP / DM QUOTE-REPLY TARGETING FROM ADMIN CHAT) ---
+    # --- ADMIN ALERTS (EXACT GROUP / DM QUOTE-REPLY TARGETING & ON-DEMAND MEDIA ANALYSIS FROM ADMIN CHAT) ---
     def add_admin_alert(
         self,
         source_chat: str,
@@ -2318,6 +2420,9 @@ class UdoDB:
         alert_text: str = "",
         admin_msg_id: str = "",
         created_at: float = None,
+        media_file: str = "",
+        media_type: str = "",
+        media_msg_id: str = "",
     ):
         ts = time.time() if created_at is None else float(created_at)
 
@@ -2329,8 +2434,9 @@ class UdoDB:
                     """
                     INSERT INTO admin_alerts (
                         created_at, admin_msg_id, source_chat, source_jid, is_group,
-                        sender, source_msg_id, source_text, alert_text, replied
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                        sender, source_msg_id, source_text, alert_text, replied,
+                        media_file, media_type, media_msg_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
                     """,
                     (
                         ts,
@@ -2342,6 +2448,9 @@ class UdoDB:
                         str(source_msg_id or "")[:140],
                         " ".join(str(source_text or "").split())[:400],
                         " ".join(str(alert_text or "").split())[:400],
+                        str(media_file or "")[:500],
+                        str(media_type or "")[:32],
+                        str(media_msg_id or "")[:120],
                     ),
                 )
                 conn.commit()
@@ -2370,6 +2479,9 @@ class UdoDB:
             "source_text": r[8] or "",
             "alert_text": r[9] or "",
             "replied": bool(r[10]),
+            "media_file": (r[11] or "") if len(r) > 11 else "",
+            "media_type": (r[12] or "") if len(r) > 12 else "",
+            "media_msg_id": (r[13] or "") if len(r) > 13 else "",
         }
 
     def get_admin_alert_by_id(self, alert_id: int):
@@ -2385,7 +2497,8 @@ class UdoDB:
                 c.execute(
                     """
                     SELECT id, created_at, admin_msg_id, source_chat, source_jid, is_group,
-                           sender, source_msg_id, source_text, alert_text, replied
+                           sender, source_msg_id, source_text, alert_text, replied,
+                           media_file, media_type, media_msg_id
                     FROM admin_alerts
                     WHERE id = ?
                     """,
@@ -2412,13 +2525,42 @@ class UdoDB:
                 c.execute(
                     """
                     SELECT id, created_at, admin_msg_id, source_chat, source_jid, is_group,
-                           sender, source_msg_id, source_text, alert_text, replied
+                           sender, source_msg_id, source_text, alert_text, replied,
+                           media_file, media_type, media_msg_id
                     FROM admin_alerts
-                    WHERE admin_msg_id = ?
+                    WHERE admin_msg_id = ? OR media_msg_id = ?
                     ORDER BY created_at DESC, id DESC
                     LIMIT 1
                     """,
-                    (mid,),
+                    (mid, mid),
+                )
+                return self._admin_alert_row_to_dict(c.fetchone())
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return None
+
+    def get_latest_media_admin_alert(self, max_age_sec: int = 1800):
+        cutoff = time.time() - max(60, int(max_age_sec or 1800))
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    SELECT id, created_at, admin_msg_id, source_chat, source_jid, is_group,
+                           sender, source_msg_id, source_text, alert_text, replied,
+                           media_file, media_type, media_msg_id
+                    FROM admin_alerts
+                    WHERE created_at >= ? AND media_file != ''
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT 1
+                    """,
+                    (cutoff,),
                 )
                 return self._admin_alert_row_to_dict(c.fetchone())
             finally:
@@ -2439,7 +2581,8 @@ class UdoDB:
                 c.execute(
                     """
                     SELECT id, created_at, admin_msg_id, source_chat, source_jid, is_group,
-                           sender, source_msg_id, source_text, alert_text, replied
+                           sender, source_msg_id, source_text, alert_text, replied,
+                           media_file, media_type, media_msg_id
                     FROM admin_alerts
                     WHERE created_at >= ?
                     ORDER BY created_at DESC, id DESC
@@ -2723,6 +2866,275 @@ class UdoDB:
                     "created_at": float(r_ts or 0.0),
                 }
         return best_row
+
+    def get_chat_message_by_id(self, msg_id: str):
+        mid = str(msg_id or "").strip()
+        if not mid:
+            return None
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    SELECT msg_id, chat_name, chat_jid, is_group, sender, text, created_at
+                    FROM chat_msg_index
+                    WHERE msg_id = ?
+                    LIMIT 1
+                    """,
+                    (mid,),
+                )
+                r = c.fetchone()
+                if not r:
+                    return None
+                return {
+                    "msg_id": r[0] or "",
+                    "chat_name": r[1] or "",
+                    "chat_jid": r[2] or "",
+                    "is_group": bool(r[3]),
+                    "sender": r[4] or "",
+                    "text": r[5] or "",
+                    "created_at": float(r[6] or 0.0),
+                }
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return None
+
+    def update_chat_message_text(self, msg_id: str, new_text: str) -> bool:
+        mid = str(msg_id or "").strip()
+        txt = " ".join(str(new_text or "").split())[:500]
+        if not mid or not txt:
+            return False
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("UPDATE chat_msg_index SET text = ? WHERE msg_id = ?", (txt, mid))
+                conn.commit()
+                return c.rowcount > 0
+            finally:
+                conn.close()
+
+        try:
+            return bool(self._execute_with_retry(op))
+        except Exception:
+            return False
+
+    # --- PER-CONTACT RULES & OVERRIDES (CONTACTS & MEMORY TAB) ---
+    @staticmethod
+    def normalize_contact_key(name_or_jid: str) -> str:
+        raw = str(name_or_jid or "").strip().lower()
+        if "@" in raw:
+            raw = raw.split("@", 1)[0].split(":", 1)[0]
+        clean = "".join(c for c in raw if c.isalnum())
+        return clean[:80]
+
+    @staticmethod
+    def _contact_rule_row_to_dict(r):
+        if not r:
+            return None
+        return {
+            "key": r[0] or "",
+            "display_name": r[1] or "",
+            "jid": r[2] or "",
+            "phone": r[3] or "",
+            "mode": (r[4] or "auto").lower(),
+            "no_pidgin": bool(r[5]),
+            "relationship": r[6] or "",
+            "custom_rule": r[7] or "",
+            "updated_at": float(r[8] or 0.0),
+        }
+
+    def upsert_contact_rule(
+        self,
+        display_name: str,
+        contact_key: str = "",
+        jid: str = "",
+        phone: str = "",
+        mode: str = "auto",
+        no_pidgin: bool = False,
+        relationship: str = "",
+        custom_rule: str = "",
+    ):
+        clean_name = str(display_name or "").strip()[:120]
+        clean_key = self.normalize_contact_key(contact_key or clean_name or phone or jid)
+        if not clean_key:
+            return None
+        clean_mode = str(mode or "auto").strip().lower()
+        if clean_mode not in ("auto", "vip_hold", "muted"):
+            clean_mode = "auto"
+        clean_jid = str(jid or "").strip()[:140]
+        clean_phone = "".join(ch for ch in str(phone or "") if ch.isdigit())[:24]
+        clean_rel = str(relationship or "").strip()[:80]
+        clean_rule = str(custom_rule or "").strip()[:500]
+        now_ts = time.time()
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    INSERT INTO contact_rules (
+                        contact_key, display_name, jid, phone, mode,
+                        no_pidgin, relationship, custom_rule, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(contact_key) DO UPDATE SET
+                        display_name = CASE WHEN excluded.display_name != '' THEN excluded.display_name ELSE contact_rules.display_name END,
+                        jid = CASE WHEN excluded.jid != '' THEN excluded.jid ELSE contact_rules.jid END,
+                        phone = CASE WHEN excluded.phone != '' THEN excluded.phone ELSE contact_rules.phone END,
+                        mode = excluded.mode,
+                        no_pidgin = excluded.no_pidgin,
+                        relationship = excluded.relationship,
+                        custom_rule = excluded.custom_rule,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        clean_key,
+                        clean_name or clean_key,
+                        clean_jid,
+                        clean_phone,
+                        clean_mode,
+                        1 if no_pidgin else 0,
+                        clean_rel,
+                        clean_rule,
+                        now_ts,
+                    ),
+                )
+                conn.commit()
+                c.execute(
+                    """
+                    SELECT contact_key, display_name, jid, phone, mode,
+                           no_pidgin, relationship, custom_rule, updated_at
+                    FROM contact_rules
+                    WHERE contact_key = ?
+                    """,
+                    (clean_key,),
+                )
+                return self._contact_rule_row_to_dict(c.fetchone())
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return None
+
+    def delete_contact_rule(self, contact_key: str) -> bool:
+        clean_key = self.normalize_contact_key(contact_key)
+        if not clean_key:
+            return False
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("DELETE FROM contact_rules WHERE contact_key = ?", (clean_key,))
+                deleted = c.rowcount > 0
+                conn.commit()
+                return deleted
+            finally:
+                conn.close()
+
+        try:
+            return bool(self._execute_with_retry(op))
+        except Exception:
+            return False
+
+    def list_contact_rules(self):
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    SELECT contact_key, display_name, jid, phone, mode,
+                           no_pidgin, relationship, custom_rule, updated_at
+                    FROM contact_rules
+                    ORDER BY updated_at DESC, LOWER(display_name) ASC
+                    """
+                )
+                return [self._contact_rule_row_to_dict(r) for r in c.fetchall()]
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return []
+
+    def get_contact_rule(self, name: str = "", jid: str = "", phone: str = ""):
+        clean_key = self.normalize_contact_key(name)
+        clean_jid = str(jid or "").strip()
+        clean_phone = "".join(ch for ch in str(phone or "") if ch.isdigit())
+        if not clean_phone and clean_jid and "@" in clean_jid:
+            jid_digits = clean_jid.split("@", 1)[0].split(":", 1)[0]
+            if jid_digits.isdigit():
+                clean_phone = jid_digits
+        if not clean_key and not clean_jid and not clean_phone:
+            return None
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                if clean_jid:
+                    c.execute(
+                        """
+                        SELECT contact_key, display_name, jid, phone, mode,
+                               no_pidgin, relationship, custom_rule, updated_at
+                        FROM contact_rules
+                        WHERE jid = ?
+                        LIMIT 1
+                        """,
+                        (clean_jid,),
+                    )
+                    r = c.fetchone()
+                    if r:
+                        return self._contact_rule_row_to_dict(r)
+                if clean_key:
+                    c.execute(
+                        """
+                        SELECT contact_key, display_name, jid, phone, mode,
+                               no_pidgin, relationship, custom_rule, updated_at
+                        FROM contact_rules
+                        WHERE contact_key = ?
+                        LIMIT 1
+                        """,
+                        (clean_key,),
+                    )
+                    r = c.fetchone()
+                    if r:
+                        return self._contact_rule_row_to_dict(r)
+                if clean_phone and len(clean_phone) >= 7:
+                    tail = clean_phone[-10:]
+                    c.execute(
+                        """
+                        SELECT contact_key, display_name, jid, phone, mode,
+                               no_pidgin, relationship, custom_rule, updated_at
+                        FROM contact_rules
+                        WHERE phone != '' AND (phone = ? OR phone LIKE ?)
+                        LIMIT 1
+                        """,
+                        (clean_phone, f"%{tail}"),
+                    )
+                    r = c.fetchone()
+                    if r:
+                        return self._contact_rule_row_to_dict(r)
+                return None
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return None
 
 
 

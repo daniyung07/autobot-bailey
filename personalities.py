@@ -343,6 +343,14 @@ def is_no_pidgin_chat(chat_name: str, Config, live_settings: dict = None) -> boo
     for token in elders + vips + static_forbid + dynamic_forbid:
         if token and token in chat_lower:
             return True
+
+    try:
+        from database import UdoDB
+        rule = UdoDB().get_contact_rule(name=chat_name)
+        if rule and rule.get("no_pidgin"):
+            return True
+    except Exception:
+        pass
     return False
 
 
@@ -1088,6 +1096,25 @@ def get_personality_prompt(
             f"{custom_prompt}\n"
         )
 
+    contact_rule_block = ""
+    try:
+        from database import UdoDB
+        c_rule = UdoDB().get_contact_rule(name=chat_name)
+        if c_rule:
+            cr_parts = []
+            if c_rule.get("relationship"):
+                cr_parts.append(f"Relationship: {c_rule['relationship']}")
+            if c_rule.get("custom_rule"):
+                cr_parts.append(f"Rule: {c_rule['custom_rule']}")
+            if cr_parts:
+                contact_rule_block = (
+                    f"\n\n*** CONTACT RULE FOR {chat_name} (HIGH PRIORITY) ***\n"
+                    + " | ".join(cr_parts)
+                    + "\n"
+                )
+    except Exception:
+        contact_rule_block = ""
+
     facts_section = f"*** FACTS ***\n{game_facts_str}\n\n" if game_facts_str else ""
     forbid_section = f"*** {forbidden_phrase} ***\n" if forbidden_phrase else ""
 
@@ -1117,6 +1144,7 @@ def get_personality_prompt(
         "12. **NIGERIAN SLANG CLARITY:** 'i dan/don try' = 'I really tried/made effort' (positive); 'i don loss' = 'I am confused'; 'no be small' = 'huge/intense'. If someone says 'i dont understand'/'what do you mean', drop slang and explain plainly in simple English.\n"
         "13. **FINANCIAL & ACCOUNT SAFETY (ZERO EXCEPTIONS):** NEVER ask for bank account numbers/aza/bank name/OPay/PalmPay/BVN/OTP, NEVER quote fake prices/fees (like 5k), and NEVER promise transfers/loans. Any non-admin DM (text or VN) about real money/transfers/accounts -> output ONLY `[SILENT_ALARM]`."
         f"{owner_custom_block}"
+        f"{contact_rule_block}"
         f"\n\n*** ACTIVE LANGUAGE LOCK (HIGHEST PRIORITY) ***\n{turn_lang_directive}"
     )
     return prompt
