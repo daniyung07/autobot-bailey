@@ -870,6 +870,226 @@
       line-height: 1.45;
       white-space: pre-wrap;
     }
+
+    .inbox-layout {
+      display: grid;
+      grid-template-columns: minmax(250px, 330px) 1fr;
+      gap: 0.9rem;
+      margin-top: 0.85rem;
+      align-items: start;
+    }
+
+    @media (max-width: 820px) {
+      .inbox-layout {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .inbox-sidebar {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 0.7rem;
+      max-height: 580px;
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+    }
+
+    .inbox-chat-list {
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+      max-height: 490px;
+    }
+
+    .inbox-chat-item {
+      text-align: left;
+      width: 100%;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      border-radius: 11px;
+      padding: 0.6rem 0.7rem;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 0.2rem;
+    }
+
+    .inbox-chat-item:hover,
+    .inbox-chat-item.active {
+      border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+    }
+
+    .inbox-chat-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.45rem;
+    }
+
+    .inbox-chat-name {
+      font-weight: 700;
+      font-size: 0.86rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .inbox-chat-time {
+      font-size: 0.68rem;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .inbox-chat-prev {
+      font-size: 0.76rem;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .inbox-thread-panel {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      display: flex;
+      flex-direction: column;
+      min-height: 480px;
+      max-height: 580px;
+      overflow: hidden;
+    }
+
+    .inbox-thread-head {
+      padding: 0.75rem 0.9rem;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem;
+      flex-wrap: wrap;
+    }
+
+    .inbox-messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 0.85rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+    }
+
+    .msg-bubble {
+      max-width: 84%;
+      padding: 0.55rem 0.75rem;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      align-self: flex-start;
+      font-size: 0.84rem;
+      line-height: 1.42;
+      word-break: break-word;
+    }
+
+    .msg-bubble.me {
+      align-self: flex-end;
+      background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+      border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+    }
+
+    .msg-meta {
+      display: flex;
+      justify-content: space-between;
+      gap: 0.6rem;
+      font-size: 0.7rem;
+      color: var(--muted);
+      margin-bottom: 0.2rem;
+    }
+
+    .msg-quote {
+      border-left: 3px solid var(--accent);
+      padding: 0.2rem 0.5rem;
+      margin-bottom: 0.3rem;
+      font-size: 0.75rem;
+      color: var(--muted);
+      background: rgba(127, 127, 127, 0.08);
+      border-radius: 4px;
+    }
+
+    .inbox-composer {
+      border-top: 1px solid var(--border);
+      padding: 0.7rem 0.85rem;
+      display: flex;
+      gap: 0.5rem;
+      align-items: center;
+      background: var(--surface);
+    }
+
+    .search-hit-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      margin-top: 0.75rem;
+    }
+
+    .search-hit {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 0.65rem 0.8rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 0.75rem;
+    }
+
+    .alert-vault-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+      margin-top: 0.85rem;
+    }
+
+    .alert-vault-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 13px;
+      padding: 0.85rem 0.95rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+    }
+
+    .alert-vault-media {
+      max-width: 340px;
+      border-radius: 10px;
+      overflow: hidden;
+      background: #0b1016;
+      border: 1px solid var(--border);
+    }
+
+    .alert-vault-media img,
+    .alert-vault-media video {
+      width: 100%;
+      max-height: 260px;
+      object-fit: cover;
+      display: block;
+    }
+
+    .alert-analysis-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: 8px;
+      padding: 0.65rem 0.75rem;
+      font-size: 0.82rem;
+      line-height: 1.45;
+      white-space: pre-wrap;
+    }
   </style>
 </head>
 <body>
@@ -963,6 +1183,13 @@
       <button type="button" id="tab-btn-statuses" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-statuses" onclick="switchTab('statuses')">
         <span>Statuses</span>
         <span id="statuses-tab-pill" class="tab-pill">OFF</span>
+      </button>
+      <button type="button" id="tab-btn-inbox" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-inbox" onclick="switchTab('inbox')">
+        <span>Inbox &amp; Search</span>
+      </button>
+      <button type="button" id="tab-btn-alerts" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-alerts" onclick="switchTab('alerts')">
+        <span>Alerts Vault</span>
+        <span id="alerts-tab-pill" class="tab-pill">0</span>
       </button>
       <button type="button" id="tab-btn-keys" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-keys" onclick="switchTab('keys')">
         <span>API Keys</span>
@@ -1325,6 +1552,14 @@
             <input type="checkbox" id="set-status-forward" />
           </label>
 
+          <label class="toggle-row" for="set-media-token-cards">
+            <div>
+              <div class="field-label">📊 Media token usage cards &rarr; Admin WhatsApp</div>
+              <div class="sub">Sends per-image/VN/video token usage cards to <code>Nexus-prime</code>. Turn OFF anytime to silence WhatsApp cards while still logging everything to Dashboard &amp; PDF.</div>
+            </div>
+            <input type="checkbox" id="set-media-token-cards" checked />
+          </label>
+
           <div class="input-row">
             <button type="button" id="btn-save-settings" class="btn btn-primary" onclick="saveBotSettings()">Save Prompt &amp; Settings</button>
             <button type="button" id="btn-reset-settings" class="btn" onclick="resetBotSettings()">Reset Defaults</button>
@@ -1554,6 +1789,117 @@
         <a id="status-lightbox-dl" class="btn btn-primary btn-sm" href="#" download>Download</a>
         <button type="button" class="btn btn-sm" onclick="closeStatusLightbox()">Close</button>
       </div>
+    </div>
+
+    <div id="tab-inbox" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-inbox">
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Search Across All WhatsApp Chats</h2>
+            <p class="sub">Instantly search every saved DM &amp; group log for any keyword, link, price, bank detail, or assignment.</p>
+          </div>
+        </div>
+        <div class="input-row" style="margin-top:0.75rem;">
+          <input type="text" id="global-search-input" placeholder="Search all chats (e.g. assignment, 14000, https, exam)..." onkeydown="if (event.key === 'Enter') runGlobalChatSearch()" />
+          <button type="button" class="btn btn-primary btn-sm" onclick="runGlobalChatSearch()">Search</button>
+          <button type="button" class="btn btn-sm" onclick="clearGlobalChatSearch()">Clear</button>
+        </div>
+        <div id="global-search-meta" class="sub" style="margin-top:0.45rem;display:none;"></div>
+        <div id="global-search-results" class="search-hit-list" style="display:none;"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Live Inbox &amp; Send-as-Me</h2>
+            <p class="sub">Read saved chat transcripts and send WhatsApp messages directly from your account (automatically pauses Udo&rsquo;s cooldown for that chat).</p>
+          </div>
+          <button type="button" class="btn btn-sm" onclick="loadInboxChats(false)">Refresh Chats</button>
+        </div>
+
+        <div class="inbox-layout">
+          <aside class="inbox-sidebar">
+            <input type="text" id="inbox-chat-filter" placeholder="Filter chats or search directory..." oninput="onInboxFilterInput()" />
+            <div class="input-row" style="gap:0.35rem;">
+              <input type="text" id="inbox-new-target" placeholder="New chat name or phone..." onkeydown="if (event.key === 'Enter') startNewInboxChat()" />
+              <button type="button" class="btn btn-sm" onclick="startNewInboxChat()">Open</button>
+            </div>
+            <div id="inbox-chat-list" class="inbox-chat-list">
+              <div class="empty-box">Loading chats...</div>
+            </div>
+          </aside>
+
+          <div class="inbox-thread-panel">
+            <div class="inbox-thread-head">
+              <div>
+                <div id="inbox-active-title" style="font-weight:700;font-size:0.95rem;">Select a chat</div>
+                <div id="inbox-active-sub" class="sub" style="font-size:0.74rem;">Pick a conversation on the left or type a contact/phone to message.</div>
+              </div>
+              <button type="button" id="inbox-refresh-thread-btn" class="btn btn-sm" style="display:none;" onclick="openInboxChat(activeInboxChat, activeInboxJid, activeInboxIsGroup)">Refresh</button>
+            </div>
+            <div id="inbox-messages" class="inbox-messages">
+              <div class="empty-box">Choose a chat to view recent messages and send replies.</div>
+            </div>
+            <div class="inbox-composer">
+              <input type="text" id="inbox-send-input" placeholder="Type a WhatsApp message as yourself..." disabled onkeydown="if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); sendInboxMessage(); }" />
+              <button type="button" id="inbox-send-btn" class="btn btn-primary btn-sm" disabled onclick="sendInboxMessage()">Send</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div id="tab-alerts" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-alerts">
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Alert Noise &amp; Token Card Controls</h2>
+            <p class="sub">Silence or re-enable per-media token telemetry WhatsApp messages to <code>Nexus-prime</code> in 1 click (exact usage still logs silently to SQLite, Dashboard &amp; PDF).</p>
+          </div>
+          <span id="token-cards-badge" class="badge ok">CARDS ON</span>
+        </div>
+        <div class="settings-form">
+          <label class="toggle-row" for="al-toggle-token-cards">
+            <div>
+              <div class="field-label">📊 Send Media Token Usage Cards to Admin WhatsApp</div>
+              <div class="sub"><strong>ON</strong> = sends image/VN/video token breakdown cards to <code>Nexus-prime</code>. <strong>OFF</strong> = quiet mode (Dashboard &amp; <code>udo tokens</code> PDF keep recording everything).</div>
+            </div>
+            <input type="checkbox" id="al-toggle-token-cards" checked onchange="toggleMediaTokenCards()" />
+          </label>
+          <div id="alerts-ok" class="notice ok"></div>
+          <div id="alerts-err" class="notice err"></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Alerts Vault</h2>
+            <p class="sub" id="alerts-vault-summary">Searchable timeline of caught Deleted messages, Edits, View Once media, Missed Calls, VIP holds &amp; Mentions.</p>
+          </div>
+          <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" onclick="loadAlerts(false)">Refresh</button>
+            <button type="button" class="btn btn-sm" onclick="clearAllVaultAlerts()">Clear All</button>
+          </div>
+        </div>
+
+        <div class="input-row" style="margin-top:0.75rem;">
+          <input type="text" id="alerts-search" placeholder="Search alerts by sender, group, deleted text, or message..." oninput="renderAlertsVault()" />
+        </div>
+
+        <div style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-top:0.65rem;">
+          <button type="button" id="al-flt-all" class="btn btn-sm btn-primary" onclick="setAlertFilter('all')">All</button>
+          <button type="button" id="al-flt-deleted" class="btn btn-sm" onclick="setAlertFilter('deleted')">Deleted</button>
+          <button type="button" id="al-flt-edited" class="btn btn-sm" onclick="setAlertFilter('edited')">Edited</button>
+          <button type="button" id="al-flt-view_once" class="btn btn-sm" onclick="setAlertFilter('view_once')">View Once</button>
+          <button type="button" id="al-flt-missed_call" class="btn btn-sm" onclick="setAlertFilter('missed_call')">Missed Calls</button>
+          <button type="button" id="al-flt-media" class="btn btn-sm" onclick="setAlertFilter('media')">With Media</button>
+        </div>
+
+        <div id="alerts-vault-list" class="alert-vault-list">
+          <div class="empty-box">Loading alerts vault...</div>
+        </div>
+      </section>
     </div>
 
     <div id="tab-keys" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-keys">
@@ -1842,8 +2188,11 @@
       else if (location.hash === '#settings') switchTab('settings');
       else if (location.hash === '#contacts') switchTab('contacts');
       else if (location.hash === '#statuses') switchTab('statuses');
+      else if (location.hash === '#inbox') switchTab('inbox');
+      else if (location.hash === '#alerts') switchTab('alerts');
       loadContacts(true);
       loadStatuses(true);
+      loadAlerts(true);
       if (location.protocol !== 'file:' && localStorage.getItem('bailey_auto_gps') === '1' && navigator.geolocation && gpsWatchId === null) {
         toggleAutoGps();
       }
@@ -1994,8 +2343,8 @@
     }
 
     function switchTab(tab) {
-      activeTab = (tab === 'keys' || tab === 'settings' || tab === 'contacts' || tab === 'statuses') ? tab : 'monitor';
-      const tabs = ['monitor', 'settings', 'contacts', 'statuses', 'keys'];
+      activeTab = (tab === 'keys' || tab === 'settings' || tab === 'contacts' || tab === 'statuses' || tab === 'inbox' || tab === 'alerts') ? tab : 'monitor';
+      const tabs = ['monitor', 'settings', 'contacts', 'statuses', 'inbox', 'alerts', 'keys'];
       for (const t of tabs) {
         const btn = document.getElementById('tab-btn-' + t);
         const panel = document.getElementById('tab-' + t);
@@ -2022,6 +2371,10 @@
         loadContacts();
       } else if (activeTab === 'statuses') {
         loadStatuses(false);
+      } else if (activeTab === 'inbox') {
+        loadInboxChats(false);
+      } else if (activeTab === 'alerts') {
+        loadAlerts(false);
       }
     }
 
@@ -2940,8 +3293,12 @@
       setChk('set-status-saver', Boolean(s.status_saver_enabled));
       setChk('set-status-stealth', s.status_stealth_mode !== false);
       setChk('set-status-forward', Boolean(s.status_forward_admin));
+      setChk('set-media-token-cards', s.media_token_cards_enabled !== false);
       if (typeof syncStatusSettingsUI === 'function') {
         syncStatusSettingsUI(s);
+      }
+      if (typeof syncTokenCardsUI === 'function') {
+        syncTokenCardsUI(s.media_token_cards_enabled !== false);
       }
       updateCooldownGuardText(s);
     }
@@ -2968,6 +3325,7 @@
           status_stealth_mode: true,
           status_forward_admin: false,
           status_watch_contacts: [],
+          media_token_cards_enabled: true,
         });
         return;
       }
@@ -3007,6 +3365,7 @@
         status_saver_enabled: Boolean(document.getElementById('set-status-saver')?.checked),
         status_stealth_mode: Boolean(document.getElementById('set-status-stealth')?.checked),
         status_forward_admin: Boolean(document.getElementById('set-status-forward')?.checked),
+        media_token_cards_enabled: Boolean(document.getElementById('set-media-token-cards')?.checked),
       };
 
       settingsBusy = true;
@@ -4288,6 +4647,555 @@
         showToast(d.message || 'Cleared all saved statuses');
       } catch (e) {
         showToast('Network error clearing statuses');
+      }
+    }
+
+    // --- LIVE INBOX, GLOBAL SEARCH & SEND-AS-ME ---
+    let inboxChatsCache = [];
+    let activeInboxChat = '';
+    let activeInboxJid = '';
+    let activeInboxIsGroup = false;
+    let inboxFilterDebounce = null;
+    let inboxSending = false;
+
+    function onInboxFilterInput() {
+      clearTimeout(inboxFilterDebounce);
+      inboxFilterDebounce = setTimeout(() => loadInboxChats(true), 220);
+    }
+
+    async function loadInboxChats(silent = false) {
+      if (location.protocol === 'file:') return;
+      const q = (document.getElementById('inbox-chat-filter')?.value || '').trim();
+      try {
+        const url = '/api/inbox/chats' + (q ? ('?q=' + encodeURIComponent(q)) : '');
+        const r = await apiFetch(url, { cache: 'no-store' });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          if (!silent) showToast(d.error || 'Could not load chats');
+          return;
+        }
+        inboxChatsCache = Array.isArray(d.chats) ? d.chats : [];
+        renderInboxChatList();
+      } catch (e) {
+        if (!silent) showToast('Could not reach backend');
+      }
+    }
+
+    function renderInboxChatList() {
+      const list = document.getElementById('inbox-chat-list');
+      if (!list) return;
+      if (!inboxChatsCache.length) {
+        list.innerHTML = '<div class="empty-box">No matching chats found.</div>';
+        return;
+      }
+      list.innerHTML = inboxChatsCache.map((c, idx) => {
+        const isAct = activeInboxChat && activeInboxChat.toLowerCase() === String(c.name || '').toLowerCase();
+        const grpTag = c.is_group ? ' · Group' : '';
+        return `
+          <button type="button" class="inbox-chat-item ${isAct ? 'active' : ''}" onclick="openInboxChatByIndex(${idx})">
+            <div class="inbox-chat-top">
+              <span class="inbox-chat-name">${esc(c.name)}${grpTag}</span>
+              <span class="inbox-chat-time">${esc(c.last_active_wat || '')}</span>
+            </div>
+            <div class="inbox-chat-prev">${esc(c.preview || '')}</div>
+          </button>
+        `;
+      }).join('');
+    }
+
+    function openInboxChatByIndex(idx) {
+      const c = inboxChatsCache[idx];
+      if (!c) return;
+      openInboxChat(c.name, c.jid || '', Boolean(c.is_group));
+    }
+
+    function startNewInboxChat() {
+      const inp = document.getElementById('inbox-new-target');
+      const target = (inp?.value || '').trim();
+      if (!target) return;
+      if (inp) inp.value = '';
+      openInboxChat(target, '', false);
+    }
+
+    async function openInboxChat(chatName, jid = '', isGroup = false) {
+      const cleanName = String(chatName || '').trim();
+      if (!cleanName) return;
+      activeInboxChat = cleanName;
+      activeInboxJid = String(jid || '');
+      activeInboxIsGroup = Boolean(isGroup);
+      renderInboxChatList();
+
+      const titleEl = document.getElementById('inbox-active-title');
+      const subEl = document.getElementById('inbox-active-sub');
+      const msgBox = document.getElementById('inbox-messages');
+      const sendInp = document.getElementById('inbox-send-input');
+      const sendBtn = document.getElementById('inbox-send-btn');
+      const refBtn = document.getElementById('inbox-refresh-thread-btn');
+
+      if (titleEl) titleEl.textContent = cleanName;
+      if (subEl) subEl.textContent = 'Loading messages...';
+      if (msgBox) msgBox.innerHTML = '<div class="empty-box">Loading chat transcript...</div>';
+      if (sendInp) { sendInp.disabled = false; sendInp.placeholder = `Message ${cleanName} as yourself...`; }
+      if (sendBtn) sendBtn.disabled = false;
+      if (refBtn) refBtn.style.display = 'inline-flex';
+
+      try {
+        const r = await apiFetch('/api/inbox/messages?chat=' + encodeURIComponent(cleanName) + '&limit=180', { cache: 'no-store' });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          if (subEl) subEl.textContent = d.error || 'Could not load messages.';
+          return;
+        }
+        if (d.jid) activeInboxJid = d.jid;
+        activeInboxIsGroup = Boolean(d.is_group);
+        const scopeStr = activeInboxIsGroup ? 'Group' : 'DM';
+        const modeBit = d.rule?.mode ? ` · Rule: ${d.rule.mode}` : '';
+        const factsBit = d.facts_count ? ` · ${d.facts_count} memory fact${d.facts_count === 1 ? '' : 's'}` : '';
+        if (subEl) {
+          subEl.textContent = `${scopeStr} · ${d.total_lines || 0} saved msg${(d.total_lines || 0) === 1 ? '' : 's'}${modeBit}${factsBit}`;
+        }
+        renderInboxMessages(d.messages || []);
+      } catch (e) {
+        if (subEl) subEl.textContent = 'Network error loading messages.';
+      }
+    }
+
+    function renderInboxMessages(msgs) {
+      const box = document.getElementById('inbox-messages');
+      if (!box) return;
+      if (!msgs.length) {
+        box.innerHTML = '<div class="empty-box">No saved messages in this chat yet. Send a message below to start!</div>';
+        return;
+      }
+      box.innerHTML = msgs.map(m => {
+        const who = m.is_me ? 'You' : (m.sender || 'Contact');
+        const qHtml = m.quote ? `<div class="msg-quote">↩ ${esc(m.quote)}</div>` : '';
+        return `
+          <div class="msg-bubble ${m.is_me ? 'me' : ''}">
+            <div class="msg-meta">
+              <strong>${esc(who)}</strong>
+              <span>${esc(m.ts || '')}</span>
+            </div>
+            ${qHtml}
+            <div>${esc(m.text || '')}</div>
+          </div>
+        `;
+      }).join('');
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function sendInboxMessage() {
+      if (inboxSending || !activeInboxChat) return;
+      const inp = document.getElementById('inbox-send-input');
+      const btn = document.getElementById('inbox-send-btn');
+      const text = (inp?.value || '').trim();
+      if (!text) return;
+
+      inboxSending = true;
+      if (btn) { btn.disabled = true; btn.textContent = 'Sending...'; }
+      try {
+        const r = await apiFetch('/api/inbox/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            target: activeInboxChat,
+            jid: activeInboxJid,
+            is_group: activeInboxIsGroup,
+            text,
+          }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showToast(d.error || 'Send failed');
+          return;
+        }
+        if (inp) inp.value = '';
+        if (d.jid) activeInboxJid = d.jid;
+        showToast(d.message || 'Sent!');
+        await openInboxChat(d.chat || activeInboxChat, activeInboxJid, activeInboxIsGroup);
+        loadInboxChats(true);
+      } catch (e) {
+        showToast('Network error sending message');
+      } finally {
+        inboxSending = false;
+        if (btn) { btn.disabled = false; btn.textContent = 'Send'; }
+      }
+    }
+
+    async function runGlobalChatSearch() {
+      const inp = document.getElementById('global-search-input');
+      const meta = document.getElementById('global-search-meta');
+      const resBox = document.getElementById('global-search-results');
+      const q = (inp?.value || '').trim();
+      if (q.length < 2) {
+        showToast('Enter at least 2 characters to search');
+        return;
+      }
+      if (meta) { meta.style.display = 'block'; meta.textContent = `Searching all saved chats for "${q}"...`; }
+      if (resBox) { resBox.style.display = 'flex'; resBox.innerHTML = '<div class="empty-box">Searching...</div>'; }
+      try {
+        const r = await apiFetch('/api/inbox/search?q=' + encodeURIComponent(q) + '&limit=60', { cache: 'no-store' });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          if (meta) meta.textContent = d.error || 'Search failed.';
+          return;
+        }
+        const hits = Array.isArray(d.results) ? d.results : [];
+        if (meta) {
+          meta.textContent = `Found ${hits.length} match${hits.length === 1 ? '' : 'es'} across ${d.searched_chats || 0} saved chats.`;
+        }
+        if (!hits.length) {
+          if (resBox) resBox.innerHTML = '<div class="empty-box">No matching messages found across saved chat logs.</div>';
+          return;
+        }
+        window._globalSearchHits = hits;
+        resBox.innerHTML = hits.map((h, i) => `
+          <div class="search-hit">
+            <div style="min-width:0;">
+              <div style="font-size:0.8rem;font-weight:700;">${esc(h.chat_name)} <span class="sub" style="font-weight:400;">· ${esc(h.is_me ? 'You' : h.sender)} · ${esc(h.ts || '')}</span></div>
+              <div style="font-size:0.83rem;margin-top:0.2rem;word-break:break-word;">${esc(h.text || '')}</div>
+            </div>
+            <button type="button" class="btn btn-sm btn-blue" onclick="openInboxFromSearch(${i})">Open</button>
+          </div>
+        `).join('');
+      } catch (e) {
+        if (meta) meta.textContent = 'Network error searching chats.';
+      }
+    }
+
+    function openInboxFromSearch(idx) {
+      const hit = (window._globalSearchHits || [])[idx];
+      if (!hit) return;
+      openInboxChat(hit.chat_name, '', false);
+      const panel = document.querySelector('.inbox-thread-panel');
+      if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    function clearGlobalChatSearch() {
+      const inp = document.getElementById('global-search-input');
+      const meta = document.getElementById('global-search-meta');
+      const resBox = document.getElementById('global-search-results');
+      if (inp) inp.value = '';
+      if (meta) meta.style.display = 'none';
+      if (resBox) { resBox.style.display = 'none'; resBox.innerHTML = ''; }
+    }
+
+    function jumpToInboxChat(chatName, jid = '', isGroup = false) {
+      switchTab('inbox');
+      openInboxChat(chatName, jid, isGroup);
+    }
+
+    // --- ALERTS VAULT & MEDIA TOKEN CARD TOGGLE ---
+    let alertsVaultCache = [];
+    let alertsCountsCache = { total: 0, deleted: 0, edited: 0, view_once: 0, missed_call: 0, with_media: 0 };
+    let alertFilterCat = 'all';
+    let alertAnalysisCache = {};
+
+    function alertMediaUrl(id, asDownload = false) {
+      const tok = typeof getAuthToken === 'function' ? getAuthToken() : '';
+      const params = [];
+      if (asDownload) params.push('download=1');
+      if (tok) params.push('token=' + encodeURIComponent(tok));
+      return '/api/alerts/media/' + encodeURIComponent(id) + (params.length ? ('?' + params.join('&')) : '');
+    }
+
+    function syncTokenCardsUI(enabled) {
+      const on = Boolean(enabled);
+      const c1 = document.getElementById('al-toggle-token-cards');
+      const c2 = document.getElementById('set-media-token-cards');
+      const b = document.getElementById('token-cards-badge');
+      if (c1) c1.checked = on;
+      if (c2) c2.checked = on;
+      if (b) {
+        b.textContent = on ? 'CARDS ON' : 'SILENCED';
+        b.className = 'badge ' + (on ? 'ok' : '');
+      }
+    }
+
+    function showAlertsFeedback(okMsg, errMsg) {
+      const okEl = document.getElementById('alerts-ok');
+      const errEl = document.getElementById('alerts-err');
+      if (okEl) { okEl.textContent = okMsg || ''; okEl.style.display = okMsg ? 'block' : 'none'; }
+      if (errEl) { errEl.textContent = errMsg || ''; errEl.style.display = errMsg ? 'block' : 'none'; }
+    }
+
+    async function toggleMediaTokenCards() {
+      const enabled = Boolean(document.getElementById('al-toggle-token-cards')?.checked);
+      showAlertsFeedback('', '');
+      try {
+        const r = await apiFetch('/api/alerts/token-cards', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showAlertsFeedback('', d.error || 'Could not update token card toggle.');
+          return;
+        }
+        syncTokenCardsUI(d.media_token_cards_enabled);
+        showAlertsFeedback(d.message || 'Updated.', '');
+        showToast(d.media_token_cards_enabled ? 'Media token cards ON' : 'Media token cards silenced');
+      } catch (e) {
+        showAlertsFeedback('', 'Network error saving toggle.');
+      }
+    }
+
+    async function loadAlerts(silent = false) {
+      if (location.protocol === 'file:') return;
+      try {
+        const r = await apiFetch('/api/alerts?limit=150', { cache: 'no-store' });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          if (!silent) showAlertsFeedback('', d.error || 'Could not load alerts vault.');
+          return;
+        }
+        alertsVaultCache = Array.isArray(d.alerts) ? d.alerts : [];
+        alertsCountsCache = d.counts || { total: alertsVaultCache.length };
+        syncTokenCardsUI(d.media_token_cards_enabled !== false);
+        const pill = document.getElementById('alerts-tab-pill');
+        if (pill) pill.textContent = String(alertsCountsCache.total || 0);
+        renderAlertsVault();
+      } catch (e) {
+        if (!silent) showAlertsFeedback('', 'Could not reach backend.');
+      }
+    }
+
+    function setAlertFilter(cat) {
+      alertFilterCat = cat || 'all';
+      for (const k of ['all', 'deleted', 'edited', 'view_once', 'missed_call', 'media']) {
+        const btn = document.getElementById('al-flt-' + k);
+        if (btn) btn.classList.toggle('btn-primary', k === alertFilterCat);
+      }
+      renderAlertsVault();
+    }
+
+    function renderAlertsVault() {
+      const box = document.getElementById('alerts-vault-list');
+      const sum = document.getElementById('alerts-vault-summary');
+      if (!box) return;
+
+      const c = alertsCountsCache || {};
+      const lbls = {
+        all: `All (${c.total || 0})`,
+        deleted: `Deleted (${c.deleted || 0})`,
+        edited: `Edited (${c.edited || 0})`,
+        view_once: `View Once (${c.view_once || 0})`,
+        missed_call: `Missed Calls (${c.missed_call || 0})`,
+        media: `With Media (${c.with_media || 0})`,
+      };
+      for (const [k, txt] of Object.entries(lbls)) {
+        const btn = document.getElementById('al-flt-' + k);
+        if (btn) btn.textContent = txt;
+      }
+      if (sum) {
+        sum.textContent = `${c.total || 0} recorded alert${(c.total || 0) === 1 ? '' : 's'} · ${c.deleted || 0} deleted · ${c.edited || 0} edited · ${c.view_once || 0} View Once · ${c.missed_call || 0} calls`;
+      }
+
+      const q = (document.getElementById('alerts-search')?.value || '').trim().toLowerCase();
+      const filtered = alertsVaultCache.filter(a => {
+        if (alertFilterCat !== 'all') {
+          if (alertFilterCat === 'media') {
+            if (!a.has_file) return false;
+          } else if (a.category !== alertFilterCat) {
+            return false;
+          }
+        }
+        if (q) {
+          const hay = `${a.source_chat || ''} ${a.sender || ''} ${a.source_text || ''} ${a.alert_text || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      if (!filtered.length) {
+        box.innerHTML = '<div class="empty-box">No matching alerts in vault.</div>';
+        return;
+      }
+
+      const catBadgeMap = {
+        deleted: ['🗑️ Deleted', 'err'],
+        edited: ['✏️ Edited', 'warn'],
+        view_once: ['🔓 View Once', 'ok'],
+        missed_call: ['📞 Missed Call', 'warn'],
+        status: ['📸 Status', 'ok'],
+        vip: ['👑 VIP Hold', 'warn'],
+        mention: ['🔔 Mention', 'ok'],
+        other: ['🚨 Alert', ''],
+      };
+
+      box.innerHTML = filtered.map(a => {
+        const id = Number(a.id);
+        const [catLbl, catCls] = catBadgeMap[a.category] || catBadgeMap.other;
+        const scope = a.is_group ? 'Group' : 'DM';
+        const headerWho = a.is_group && a.sender && a.sender !== a.source_chat
+          ? `${a.sender} in ${a.source_chat}`
+          : (a.source_chat || a.sender || 'Unknown');
+        const when = [a.wat_date, a.wat_time].filter(Boolean).join(' · ');
+        const repliedBadge = a.replied ? '<span class="badge ok" style="font-size:0.68rem;">Replied</span>' : '';
+
+        let mediaHtml = '';
+        if (a.has_file) {
+          const mUrl = alertMediaUrl(id, false);
+          const dUrl = alertMediaUrl(id, true);
+          const mt = String(a.media_type || '').toLowerCase();
+          if (mt === 'video') {
+            mediaHtml = `<div class="alert-vault-media"><video controls playsinline preload="metadata" src="${mUrl}"></video></div>`;
+          } else if (mt === 'audio' || mt === 'ptt') {
+            mediaHtml = `<div style="max-width:340px;"><audio controls preload="metadata" style="width:100%;" src="${mUrl}"></audio></div>`;
+          } else {
+            mediaHtml = `<div class="alert-vault-media"><img src="${mUrl}" loading="lazy" alt="Alert media" onclick="openAlertLightbox(${id})" style="cursor:zoom-in;" /></div>`;
+          }
+          mediaHtml += `<div style="display:flex;gap:0.4rem;flex-wrap:wrap;margin-top:0.2rem;">
+            <a class="btn btn-sm btn-primary" href="${dUrl}" download>Download Media</a>
+            <button type="button" id="al-ana-btn-${id}" class="btn btn-sm btn-blue" onclick="analyzeVaultAlert(${id})">Analyze (On-Demand)</button>
+          </div>`;
+        }
+
+        const existingAna = alertAnalysisCache[id];
+        const anaHtml = existingAna
+          ? `<div id="al-ana-box-${id}" class="alert-analysis-box"><strong>🔍 ${esc(existingAna.kind)}:</strong>\n${esc(existingAna.analysis)}</div>`
+          : `<div id="al-ana-box-${id}" class="alert-analysis-box" style="display:none;"></div>`;
+
+        return `
+          <article class="alert-vault-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+                <span class="badge ${catCls}" style="font-size:0.7rem;">${catLbl}</span>
+                <strong>${esc(headerWho)}</strong>
+                <span class="sub" style="font-size:0.74rem;">(${scope} · ${esc(when)})</span>
+                ${repliedBadge}
+              </div>
+              <div style="display:flex;gap:0.35rem;">
+                <button type="button" class="btn btn-sm" onclick="openVaultChatInInbox(${id})">Open Chat</button>
+                <button type="button" class="btn btn-sm" onclick="deleteVaultAlert(${id})">Delete</button>
+              </div>
+            </div>
+            <div style="font-size:0.84rem;line-height:1.45;white-space:pre-wrap;word-break:break-word;">${esc(a.alert_text || a.source_text || '')}</div>
+            ${mediaHtml}
+            ${anaHtml}
+            <div class="input-row" style="margin-top:0.15rem;">
+              <input type="text" id="al-reply-inp-${id}" placeholder="Quick reply back to ${esc(a.source_chat || 'chat')}..." onkeydown="if (event.key === 'Enter') sendVaultQuickReply(${id})" />
+              <button type="button" id="al-reply-btn-${id}" class="btn btn-primary btn-sm" onclick="sendVaultQuickReply(${id})">Reply</button>
+            </div>
+          </article>
+        `;
+      }).join('');
+    }
+
+    function openAlertLightbox(id) {
+      const item = alertsVaultCache.find(x => Number(x.id) === Number(id));
+      if (!item || !item.has_file) return;
+      const box = document.getElementById('status-lightbox');
+      const img = document.getElementById('status-lightbox-img');
+      const cap = document.getElementById('status-lightbox-cap');
+      const dl = document.getElementById('status-lightbox-dl');
+      if (!box || !img) return;
+      img.src = alertMediaUrl(id, false);
+      if (cap) cap.textContent = [item.sender || item.source_chat, item.wat_time, item.source_text].filter(Boolean).join(' — ');
+      if (dl) dl.href = alertMediaUrl(id, true);
+      box.classList.add('open');
+    }
+
+    function openVaultChatInInbox(id) {
+      const a = alertsVaultCache.find(x => Number(x.id) === Number(id));
+      if (!a) return;
+      jumpToInboxChat(a.source_chat || a.sender || '', a.source_jid || '', Boolean(a.is_group));
+    }
+
+    async function sendVaultQuickReply(id) {
+      const inp = document.getElementById('al-reply-inp-' + id);
+      const btn = document.getElementById('al-reply-btn-' + id);
+      const text = (inp?.value || '').trim();
+      if (!text) return;
+      if (btn) { btn.disabled = true; btn.textContent = 'Sending...'; }
+      try {
+        const r = await apiFetch('/api/alerts/reply', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, text }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showToast(d.error || 'Reply failed');
+          return;
+        }
+        if (inp) inp.value = '';
+        const hit = alertsVaultCache.find(x => Number(x.id) === Number(id));
+        if (hit) hit.replied = true;
+        renderAlertsVault();
+        showToast(d.message || 'Replied!');
+      } catch (e) {
+        showToast('Network error replying');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Reply'; }
+      }
+    }
+
+    async function analyzeVaultAlert(id) {
+      const btn = document.getElementById('al-ana-btn-' + id);
+      const box = document.getElementById('al-ana-box-' + id);
+      if (btn) { btn.disabled = true; btn.textContent = 'Analyzing...'; }
+      try {
+        const r = await apiFetch('/api/alerts/analyze', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showToast(d.error || 'Analysis failed');
+          return;
+        }
+        alertAnalysisCache[id] = { kind: d.kind || 'Analysis', analysis: d.analysis || '' };
+        if (box) {
+          box.style.display = 'block';
+          box.innerHTML = `<strong>🔍 ${esc(d.kind || 'Analysis')}:</strong>\n${esc(d.analysis || '')}`;
+        }
+        showToast('Analysis ready!');
+      } catch (e) {
+        showToast('Network error analyzing media');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Analyze (On-Demand)'; }
+      }
+    }
+
+    async function deleteVaultAlert(id) {
+      try {
+        const r = await apiFetch('/api/alerts/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showToast(d.error || 'Delete failed');
+          return;
+        }
+        await loadAlerts(true);
+        showToast('Alert removed');
+      } catch (e) {
+        showToast('Network error deleting alert');
+      }
+    }
+
+    async function clearAllVaultAlerts() {
+      if (!confirm('Clear all alerts from the Alerts Vault?')) return;
+      try {
+        const r = await apiFetch('/api/alerts/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ all: true }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showToast(d.error || 'Could not clear alerts');
+          return;
+        }
+        await loadAlerts(true);
+        showToast(d.message || 'Alerts cleared');
+      } catch (e) {
+        showToast('Network error clearing alerts');
       }
     }
 

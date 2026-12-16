@@ -612,7 +612,15 @@ class AIBrain:
                     "video_analysis", "owner_video_analysis",
                 ) or u["image_tokens"] > 0 or u["audio_tokens"] > 0 or is_vid_call
             )
+            media_cards_enabled = True
             if is_media_report:
+                try:
+                    media_cards_enabled = bool(
+                        Config.get_bot_settings(db=db_ref).get("media_token_cards_enabled", True)
+                    )
+                except Exception:
+                    media_cards_enabled = True
+            if is_media_report and media_cards_enabled:
                 try:
                     from admin_notifier import AdminNotifier
                     wat_str = (

@@ -901,6 +901,95 @@ class UdoBaileysProcessor:
         except Exception as err:
             print(f"   ⚠️ [Status Saver] Handler note: {err}")
 
+    def record_dashboard_manual_send(self, target_jid: str, is_group: bool = False):
+        """Marks a dashboard Send-as-Me reply as an owner manual reply so Udo respects takeover cooldowns."""
+        jid = str(target_jid or "").strip()
+        if not jid:
+            return
+        try:
+            now_ts = time.time()
+            live_settings = Config.get_bot_settings(db=db)
+            cd = int(live_settings.get("group_cooldown_sec", 15) if is_group else live_settings.get("dm_cooldown_sec", 35))
+            with self._lock:
+                for k in self._chat_keys(jid, jid):
+                    self._last_owner_reply_at[k] = now_ts
+                    if cd > 0:
+                        self._manual_takeover_until[k] = max(self._manual_takeover_until.get(k, 0.0), now_ts + cd)
+        except Exception:
+            pass
+
+    def analyze_alert_media_on_demand(self, alert_row: dict):
+        """Runs on-demand unsummarized image/audio/video analysis for an Alerts Vault item (0 tokens until clicked)."""
+        if not alert_row:
+            return False, "", "", "Alert not found."
+        media_fp = str(alert_row.get("media_file") or "").strip()
+        if not media_fp or not os.path.exists(media_fp):
+            return False, "", "", "No local media file cached for this alert."
+        m_type = str(alert_row.get("media_type") or "").strip().lower()
+        ext_l = os.path.splitext(media_fp)[1].lower()
+        src_chat = str(alert_row.get("source_chat") or "").strip()
+        src_sender = str(alert_row.get("sender") or src_chat or "Unknown").strip()
+        src_is_grp = bool(alert_row.get("is_group", False))
+        src_cap = str(alert_row.get("source_text") or "").strip()
+
+        analysis_text = ""
+        analysis_kind = "Visual Analysis"
+        self.brain.set_usage_context(
+            chat_name=src_chat,
+            sender=src_sender,
+            is_group=src_is_grp,
+            media_info=f"Vault on-demand {m_type or ext_l}",
+            is_owner_media=False,
+        )
+        try:
+            if m_type in ("audio", "ptt") or ext_l in (".ogg", ".opus", ".mp3", ".m4a", ".wav"):
+                analysis_kind = "Voice Note Transcript"
+                res_aud = self.brain.transcribe_and_audit_audio(
+                    media_fp, recent_history="", chat_name=src_chat, sender=src_sender
+                )
+                if isinstance(res_aud, dict):
+                    analysis_text = str(res_aud.get("transcript") or res_aud.get("text") or "").strip()
+                elif isinstance(res_aud, str):
+                    analysis_text = res_aud.strip()
+            elif m_type == "video" or ext_l == ".mp4":
+                analysis_kind = "Video Analysis"
+                res_vid = self.brain.analyze_whatsapp_video(
+                    media_fp,
+                    chat_name=src_chat,
+                    sender=src_sender,
+                    caption=src_cap,
+                    is_group=src_is_grp,
+                )
+                if isinstance(res_vid, dict):
+                    v_body = str(res_vid.get("analysis") or "").strip()
+                    v_tr = str(res_vid.get("transcript") or "").strip()
+                    if v_body and v_tr and v_tr.lower() not in v_body.lower():
+                        analysis_text = f"{v_body}\n\nAudio Transcript:\n{v_tr}"
+                    elif v_body:
+                        analysis_text = v_body
+                    elif v_tr:
+                        analysis_text = f"Audio Transcript:\n{v_tr}"
+                    elif res_vid.get("error"):
+                        return False, analysis_kind, "", str(res_vid.get("error"))
+                elif isinstance(res_vid, str):
+                    analysis_text = res_vid.strip()
+            else:
+                analysis_kind = "Visual Analysis"
+                from PIL import Image as _PILImage
+                with _PILImage.open(media_fp) as _im:
+                    _pil_copy = _im.copy()
+                analysis_text = str(
+                    self.brain.describe_owner_image(_pil_copy, caption=src_cap, chat_name=src_chat) or ""
+                ).strip()
+        except Exception as ana_err:
+            return False, analysis_kind, "", str(ana_err)
+        finally:
+            self.brain.clear_usage_context()
+
+        if not analysis_text:
+            return False, analysis_kind, "", "Could not extract details from that media right now."
+        return True, analysis_kind, analysis_text, ""
+
     def get_newer_group_msg_count(self, group_jid: str, msg_seq: int) -> int:
         gid = str(group_jid or "").strip()
         if not gid or int(msg_seq or 0) <= 0:
@@ -2277,6 +2366,45 @@ def _start_callback_and_monitor_server(
     status_dir = os.path.abspath(
         os.path.join(data_dir_env, "statuses") if data_dir_env else os.path.join(bot.project_dir, "statuses")
     )
+    allowed_media_dirs = [
+        status_dir,
+        os.path.abspath(os.path.join(bot.project_dir, "downloads")),
+    ]
+    if data_dir_env:
+        allowed_media_dirs.append(os.path.abspath(os.path.join(data_dir_env, "downloads")))
+
+    _CHAT_LOG_LINE_RE = re.compile(r"^\[([^\]]+)\]\s+([^:]{1,80}):\s*(.*)$")
+    _CHAT_QUOTE_RE = re.compile(r"^\[Quoting:\s*([^\]]+)\]\s*(.*)$")
+
+    def _parse_chat_log_line(raw_line: str) -> dict:
+        line = str(raw_line or "").strip()
+        if not line:
+            return None
+        m = _CHAT_LOG_LINE_RE.match(line)
+        if not m:
+            return {"ts": "", "sender": "System", "is_me": False, "quote": "", "text": line}
+        ts_str, sender_str, body = m.group(1).strip(), m.group(2).strip(), m.group(3).strip()
+        quote_str = ""
+        qm = _CHAT_QUOTE_RE.match(body)
+        if qm:
+            quote_str = qm.group(1).strip()
+            body = qm.group(2).strip()
+        is_me = sender_str.lower() in ("me", "you", "udo", "bot")
+        return {
+            "ts": ts_str,
+            "sender": sender_str,
+            "is_me": is_me,
+            "quote": quote_str,
+            "text": body,
+        }
+
+    def _is_path_in_allowed_dirs(fp: str, dirs_list: list) -> bool:
+        ap = os.path.abspath(str(fp or ""))
+        for d in dirs_list:
+            ad = os.path.abspath(d)
+            if ap == ad or ap.startswith(ad + os.sep):
+                return True
+        return False
 
     def _sync_status_config_to_worker(settings_dict=None):
         try:
@@ -2518,6 +2646,7 @@ def _start_callback_and_monitor_server(
         def do_GET(self):
             parsed = urllib.parse.urlparse(self.path or "/")
             path_only = parsed.path
+            query_params = urllib.parse.parse_qs(parsed.query)
             if path_only in ("/", "/index.html", "/monitor") or _is_dynamic_project_path(path_only):
                 if os.path.exists(index_path):
                     raw_html = open(index_path, "r", encoding="utf-8").read()
@@ -2901,6 +3030,305 @@ def _start_callback_and_monitor_server(
                             self.wfile.write(chunk)
                             remaining -= len(chunk)
                 return
+
+            if path_only == "/api/alerts":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                cat_q = str((query_params.get("category") or [""])[0] or "").strip().lower()
+                search_q = str((query_params.get("q") or [""])[0] or "").strip()
+                try:
+                    lim = int((query_params.get("limit") or ["120"])[0] or 120)
+                except Exception:
+                    lim = 120
+                live_settings = Config.get_bot_settings(db=db, user_id=user["id"])
+                alerts, counts = db.list_admin_alerts_vault(limit=lim, category=cat_q, search=search_q)
+                for a in alerts:
+                    try:
+                        ts_v = float(a.get("created_at") or time.time())
+                        a["wat_time"] = datetime.fromtimestamp(ts_v, WAT_TZ).strftime("%I:%M %p WAT")
+                        a["wat_date"] = datetime.fromtimestamp(ts_v, WAT_TZ).strftime("%d %b")
+                    except Exception:
+                        a["wat_time"] = ""
+                        a["wat_date"] = ""
+                return self._send_json(200, {
+                    "ok": True,
+                    "media_token_cards_enabled": bool(live_settings.get("media_token_cards_enabled", True)),
+                    "counts": counts,
+                    "alerts": alerts,
+                })
+
+            if path_only.startswith("/api/alerts/media/"):
+                user = self._get_current_user()
+                if not user:
+                    q_tok = str((query_params.get("token") or [""])[0] or "").strip()
+                    if q_tok:
+                        user = db.get_session_user(q_tok)
+                if not user:
+                    return self._send_json(401, {"ok": False, "error": "Please sign in to continue.", "login_required": True})
+                if user.get("role") != "owner":
+                    return self._send_json(403, {"ok": False, "error": "Owner access required."})
+                aid_str = path_only[len("/api/alerts/media/"):].strip("/")
+                if not aid_str.isdigit():
+                    return self._send_json(400, {"ok": False, "error": "Invalid alert ID."})
+                row = db.get_admin_alert_by_id(int(aid_str))
+                if not row:
+                    return self._send_json(404, {"ok": False, "error": "Alert not found."})
+                fp = os.path.abspath(str(row.get("media_file") or ""))
+                if not fp or not os.path.exists(fp) or not os.path.isfile(fp):
+                    return self._send_json(404, {"ok": False, "error": "Alert media file unavailable."})
+                if not _is_path_in_allowed_dirs(fp, allowed_media_dirs):
+                    return self._send_json(403, {"ok": False, "error": "Access denied."})
+
+                ext = os.path.splitext(fp)[1].lower()
+                mime = {
+                    ".jpg": "image/jpeg",
+                    ".jpeg": "image/jpeg",
+                    ".png": "image/png",
+                    ".webp": "image/webp",
+                    ".gif": "image/gif",
+                    ".mp4": "video/mp4",
+                    ".ogg": "audio/ogg",
+                    ".opus": "audio/ogg",
+                    ".mp3": "audio/mpeg",
+                    ".m4a": "audio/mp4",
+                }.get(ext, "application/octet-stream")
+                total_size = os.path.getsize(fp)
+                force_dl = str((query_params.get("download") or [""])[0] or "").strip().lower() in ("1", "true", "yes")
+                safe_sender = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(row.get("sender") or row.get("source_chat") or "alert"))[:36].strip("_") or "alert"
+                dl_name = f"alert_{safe_sender}_{row['id']}{ext or '.bin'}"
+                range_hdr = str(self.headers.get("Range") or "").strip()
+
+                start = 0
+                end = total_size - 1
+                is_partial = False
+                if range_hdr.startswith("bytes=") and total_size > 0 and not force_dl:
+                    try:
+                        r_spec = range_hdr[6:].split(",")[0].strip()
+                        r_start, r_end = r_spec.split("-", 1)
+                        if r_start:
+                            start = max(0, min(total_size - 1, int(r_start)))
+                        if r_end:
+                            end = max(start, min(total_size - 1, int(r_end)))
+                        is_partial = True
+                    except Exception:
+                        start, end, is_partial = 0, total_size - 1, False
+
+                length = max(0, end - start + 1) if total_size > 0 else 0
+                self.send_response(206 if is_partial else 200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Cache-Control", "private, max-age=3600")
+                self.send_header("Content-Length", str(length))
+                if is_partial:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total_size}")
+                if force_dl:
+                    self.send_header("Content-Disposition", f'attachment; filename="{dl_name}"')
+                self.end_headers()
+                if self.command != "HEAD" and length > 0:
+                    with open(fp, "rb") as fh:
+                        fh.seek(start)
+                        remaining = length
+                        while remaining > 0:
+                            chunk = fh.read(min(65536, remaining))
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            remaining -= len(chunk)
+                return
+
+            if path_only == "/api/inbox/chats":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                q_text = str((query_params.get("q") or [""])[0] or "").strip().lower()
+                # Build directory lookup (name -> {jid, is_group, phone})
+                dir_by_name = {}
+                dir_items = []
+                try:
+                    chats_res = bot._get("/chats", timeout=2.5) or {}
+                    for g in (chats_res.get("groups") or []):
+                        gname = str(g.get("name") or "").strip()
+                        gjid = str(g.get("jid") or "").strip()
+                        if gname:
+                            dir_by_name[gname.lower()] = {"jid": gjid, "is_group": True, "phone": ""}
+                            dir_items.append({"name": gname, "jid": gjid, "is_group": True, "phone": ""})
+                    for c_it in (chats_res.get("contacts") or []):
+                        cname = str(c_it.get("name") or "").strip()
+                        cjid = str(c_it.get("jid") or "").strip()
+                        cphone = str(c_it.get("phone") or "").strip()
+                        if cname and cname.lower() not in dir_by_name:
+                            dir_by_name[cname.lower()] = {"jid": cjid, "is_group": False, "phone": cphone}
+                            dir_items.append({"name": cname, "jid": cjid, "is_group": False, "phone": cphone})
+                except Exception:
+                    pass
+
+                chats_out = []
+                seen_names = set()
+                logs_dir = Config.LOGS_DIR
+                if os.path.exists(logs_dir):
+                    txt_files = [f for f in os.listdir(logs_dir) if f.endswith(".txt")]
+                    txt_files.sort(key=lambda fn: os.path.getmtime(os.path.join(logs_dir, fn)), reverse=True)
+                    for fn in txt_files[:250]:
+                        cname = fn[:-4]
+                        if q_text and q_text not in cname.lower():
+                            continue
+                        fp = os.path.join(logs_dir, fn)
+                        mtime = 0.0
+                        preview = ""
+                        line_cnt = 0
+                        try:
+                            mtime = os.path.getmtime(fp)
+                            with open(fp, "r", encoding="utf-8", errors="ignore") as fh:
+                                lines = [ln.strip() for ln in fh.readlines() if ln.strip()]
+                                line_cnt = len(lines)
+                                if lines:
+                                    parsed = _parse_chat_log_line(lines[-1])
+                                    if parsed:
+                                        who = "You" if parsed["is_me"] else parsed["sender"]
+                                        preview = f"{who}: {parsed['text']}"[:110]
+                        except Exception:
+                            pass
+                        meta = dir_by_name.get(cname.lower()) or {}
+                        wat_str = datetime.fromtimestamp(mtime, WAT_TZ).strftime("%d %b, %I:%M %p") if mtime else ""
+                        chats_out.append({
+                            "name": cname,
+                            "jid": meta.get("jid", ""),
+                            "is_group": bool(meta.get("is_group", False)),
+                            "phone": meta.get("phone", ""),
+                            "last_active_ts": mtime,
+                            "last_active_wat": wat_str,
+                            "preview": preview,
+                            "line_count": line_cnt,
+                            "has_history": True,
+                        })
+                        seen_names.add(cname.lower())
+
+                # When user searches, also suggest matching Baileys directory contacts/groups without local logs yet
+                if q_text:
+                    for d_it in dir_items:
+                        if d_it["name"].lower() in seen_names:
+                            continue
+                        if q_text in d_it["name"].lower() or (d_it["phone"] and q_text in d_it["phone"]):
+                            chats_out.append({
+                                "name": d_it["name"],
+                                "jid": d_it["jid"],
+                                "is_group": d_it["is_group"],
+                                "phone": d_it["phone"],
+                                "last_active_ts": 0.0,
+                                "last_active_wat": "Directory",
+                                "preview": "No local messages yet — send to start",
+                                "line_count": 0,
+                                "has_history": False,
+                            })
+                            seen_names.add(d_it["name"].lower())
+                            if len(chats_out) >= 200:
+                                break
+
+                return self._send_json(200, {"ok": True, "chats": chats_out[:200], "total": len(chats_out)})
+
+            if path_only == "/api/inbox/messages":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                chat_q = str((query_params.get("chat") or [""])[0] or "").strip()
+                if not chat_q:
+                    return self._send_json(400, {"ok": False, "error": "Missing chat parameter."})
+                try:
+                    lim = max(10, min(400, int((query_params.get("limit") or ["150"])[0] or 150)))
+                except Exception:
+                    lim = 150
+
+                safe_base = processor.brain.history._sanitize_filename(chat_q)
+                fp = os.path.abspath(os.path.join(Config.LOGS_DIR, f"{safe_base}.txt"))
+                logs_abs = os.path.abspath(Config.LOGS_DIR)
+                messages_out = []
+                total_lines = 0
+                if (fp.startswith(logs_abs + os.sep)) and os.path.exists(fp):
+                    try:
+                        with open(fp, "r", encoding="utf-8", errors="ignore") as fh:
+                            raw_lines = [ln.strip() for ln in fh.readlines() if ln.strip()]
+                        total_lines = len(raw_lines)
+                        for raw_ln in raw_lines[-lim:]:
+                            p = _parse_chat_log_line(raw_ln)
+                            if p:
+                                messages_out.append(p)
+                    except Exception:
+                        pass
+
+                resolved_jid = ""
+                is_grp = False
+                try:
+                    resolved_jid, _ = bot.resolve_target_info(chat_q)
+                    is_grp = bool(resolved_jid and resolved_jid.endswith("@g.us"))
+                except Exception:
+                    pass
+                facts = db.get_facts_list(chat_q) if hasattr(db, "get_facts_list") else []
+                rule = db.get_contact_rule(name=chat_q, jid=resolved_jid) if hasattr(db, "get_contact_rule") else None
+                return self._send_json(200, {
+                    "ok": True,
+                    "chat": chat_q,
+                    "jid": resolved_jid,
+                    "is_group": is_grp,
+                    "total_lines": total_lines,
+                    "messages": messages_out,
+                    "facts_count": len(facts),
+                    "rule": rule,
+                })
+
+            if path_only == "/api/inbox/search":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                q_raw = str((query_params.get("q") or [""])[0] or "").strip()
+                if len(q_raw) < 2:
+                    return self._send_json(200, {"ok": True, "query": q_raw, "results": [], "searched_chats": 0})
+                try:
+                    lim = max(1, min(150, int((query_params.get("limit") or ["60"])[0] or 60)))
+                except Exception:
+                    lim = 60
+
+                q_low = q_raw.lower()
+                results = []
+                searched_chats = 0
+                logs_dir = Config.LOGS_DIR
+                if os.path.exists(logs_dir):
+                    txt_files = [f for f in os.listdir(logs_dir) if f.endswith(".txt")]
+                    txt_files.sort(key=lambda fn: os.path.getmtime(os.path.join(logs_dir, fn)), reverse=True)
+                    for fn in txt_files[:200]:
+                        searched_chats += 1
+                        cname = fn[:-4]
+                        fp = os.path.join(logs_dir, fn)
+                        try:
+                            with open(fp, "r", encoding="utf-8", errors="ignore") as fh:
+                                lines = fh.readlines()
+                            # Scan newest matches first per chat (up to 6 hits per chat for balanced results)
+                            chat_hits = 0
+                            for raw_ln in reversed(lines[-800:]):
+                                if q_low in raw_ln.lower():
+                                    p = _parse_chat_log_line(raw_ln)
+                                    if p:
+                                        results.append({
+                                            "chat_name": cname,
+                                            "ts": p["ts"],
+                                            "sender": p["sender"],
+                                            "is_me": p["is_me"],
+                                            "quote": p["quote"],
+                                            "text": p["text"][:320],
+                                        })
+                                        chat_hits += 1
+                                        if chat_hits >= 6 or len(results) >= lim:
+                                            break
+                        except Exception:
+                            continue
+                        if len(results) >= lim:
+                            break
+                return self._send_json(200, {
+                    "ok": True,
+                    "query": q_raw,
+                    "results": results,
+                    "searched_chats": searched_chats,
+                })
 
             if path_only == "/api/monitor":
                 user = self._require_auth()
@@ -3584,6 +4012,136 @@ def _start_callback_and_monitor_server(
                     except Exception:
                         pass
                 return self._send_json(200, {"ok": bool(ok_del), "message": "Status deleted." if ok_del else "Status not found."})
+            if path_only == "/api/alerts/token-cards":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                enabled = bool(payload.get("enabled", True))
+                saved = Config.save_bot_settings({"media_token_cards_enabled": enabled}, db=db, user_id=int(user["id"]))
+                record_activity(
+                    "sys",
+                    "Alerts",
+                    f"Media token WhatsApp cards -> Admin set to {'ON' if saved.get('media_token_cards_enabled') else 'OFF'}",
+                )
+                return self._send_json(200, {
+                    "ok": True,
+                    "media_token_cards_enabled": bool(saved.get("media_token_cards_enabled", True)),
+                    "message": "Media token cards to Admin turned ON." if enabled else "Media token cards silenced (still logging silently to Dashboard & PDF).",
+                })
+            if path_only == "/api/alerts/reply":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                row = db.get_admin_alert_by_id(payload.get("id"))
+                out_text = str(payload.get("text") or "").strip()
+                if not row:
+                    return self._send_json(404, {"ok": False, "error": "Alert not found."})
+                if not out_text:
+                    return self._send_json(400, {"ok": False, "error": "Type a reply message first."})
+                src_chat = str(row.get("source_chat") or "").strip()
+                src_jid = str(row.get("source_jid") or "").strip()
+                src_is_grp = bool(row.get("is_group", False)) or src_jid.endswith("@g.us")
+                src_msg_id = str(row.get("source_msg_id") or "").strip()
+                src_text = str(row.get("source_text") or "").strip()
+                src_sender = str(row.get("sender") or src_chat).strip()
+                ok_s, target_jid, canonical_name, send_err = bot.send_text_to_target(
+                    src_chat,
+                    out_text,
+                    target_jid_override=src_jid,
+                    reply_to_id=src_msg_id,
+                    expected_quote_text=src_text,
+                    is_group=src_is_grp,
+                    require_quote=bool(src_is_grp and src_msg_id),
+                    allow_same_chat=True,
+                )
+                if not ok_s:
+                    return self._send_json(502, {"ok": False, "error": f"Send failed ({send_err or 'unknown'})."})
+                final_chat = canonical_name or src_chat
+                try:
+                    q_line = f"{src_sender}|{src_text[:120]}" if src_text else None
+                    processor.brain.history.save_chat(final_chat, "Me", out_text, quote=q_line)
+                except Exception:
+                    pass
+                processor.record_dashboard_manual_send(target_jid or src_jid, is_group=src_is_grp)
+                db.mark_admin_alert_replied(int(row["id"]))
+                record_activity("out", f"Vault -> {final_chat}", out_text)
+                return self._send_json(200, {
+                    "ok": True,
+                    "chat": final_chat,
+                    "message": f"Replied to {final_chat}.",
+                })
+            if path_only == "/api/alerts/analyze":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                row = db.get_admin_alert_by_id(payload.get("id"))
+                if not row:
+                    return self._send_json(404, {"ok": False, "error": "Alert not found."})
+                ok_a, kind, text_out, ana_err = processor.analyze_alert_media_on_demand(row)
+                if not ok_a:
+                    return self._send_json(400, {"ok": False, "error": ana_err or "Analysis failed."})
+                return self._send_json(200, {
+                    "ok": True,
+                    "kind": kind,
+                    "analysis": text_out,
+                })
+            if path_only == "/api/alerts/delete":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                if bool(payload.get("all")):
+                    n = db.clear_admin_alerts()
+                    return self._send_json(200, {"ok": True, "cleared": n, "message": f"Cleared {n} alert(s)."})
+                ok_del = db.delete_admin_alert(payload.get("id"))
+                return self._send_json(200, {"ok": bool(ok_del), "message": "Alert deleted." if ok_del else "Alert not found."})
+            if path_only == "/api/inbox/send":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                target = str(payload.get("target") or payload.get("chat") or "").strip()
+                jid_ov = str(payload.get("jid") or "").strip()
+                out_text = str(payload.get("text") or "").strip()
+                if (not target and not jid_ov) or not out_text:
+                    return self._send_json(400, {"ok": False, "error": "Choose a chat and enter a message."})
+                is_grp = bool(payload.get("is_group", False)) or jid_ov.endswith("@g.us")
+                ok_s, target_jid, canonical_name, send_err = bot.send_text_to_target(
+                    target,
+                    out_text,
+                    target_jid_override=jid_ov,
+                    is_group=is_grp,
+                    allow_same_chat=True,
+                )
+                if not ok_s:
+                    return self._send_json(502, {"ok": False, "error": f"Could not send message ({send_err or 'failed'})."})
+                final_chat = canonical_name or target or target_jid
+                try:
+                    processor.brain.history.save_chat(final_chat, "Me", out_text)
+                except Exception:
+                    pass
+                processor.record_dashboard_manual_send(target_jid or jid_ov, is_group=(is_grp or str(target_jid).endswith("@g.us")))
+                record_activity("out", f"Inbox -> {final_chat}", out_text)
+                return self._send_json(200, {
+                    "ok": True,
+                    "chat": final_chat,
+                    "jid": target_jid,
+                    "ts": datetime.now(WAT_TZ).strftime("%Y-%m-%d %H:%M"),
+                    "message": f"Sent to {final_chat}.",
+                })
             if path_only == "/api/keys":
                 user = self._require_auth()
                 if not user:

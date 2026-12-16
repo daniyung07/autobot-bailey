@@ -1770,6 +1770,7 @@ class UdoDB:
         "status_stealth_mode": True,
         "status_forward_admin": False,
         "status_watch_contacts": [],
+        "media_token_cards_enabled": True,
     }
 
     @classmethod
@@ -1830,6 +1831,8 @@ class UdoDB:
             out["status_stealth_mode"] = bool(raw.get("status_stealth_mode"))
         if "status_forward_admin" in raw:
             out["status_forward_admin"] = bool(raw.get("status_forward_admin"))
+        if "media_token_cards_enabled" in raw:
+            out["media_token_cards_enabled"] = bool(raw.get("media_token_cards_enabled"))
         if "status_watch_contacts" in raw:
             raw_sw = raw.get("status_watch_contacts")
             if isinstance(raw_sw, str):
@@ -2676,6 +2679,133 @@ class UdoDB:
             return self._execute_with_retry(op)
         except Exception:
             return False
+
+    @staticmethod
+    def classify_admin_alert(alert: dict) -> str:
+        """Classifies an admin_alerts row into deleted | edited | view_once | missed_call | status | vip | mention | other."""
+        txt = f"{alert.get('alert_text') or ''} {alert.get('source_text') or ''}".lower()
+        if "deleted message caught" in txt or "delete for everyone" in txt:
+            return "deleted"
+        if "edited message caught" in txt:
+            return "edited"
+        if "view once" in txt or "viewonce" in str(alert.get("media_file") or "").lower():
+            return "view_once"
+        if "missed voice call" in txt or "missed video call" in txt or "missed call" in txt:
+            return "missed_call"
+        if "whatsapp status saved" in txt:
+            return "status"
+        if "vip" in txt or "royalty" in txt or "manual hold" in txt:
+            return "vip"
+        if "mentioned" in txt or "tagged" in txt or "mention" in txt:
+            return "mention"
+        return "other"
+
+    def list_admin_alerts_vault(self, limit: int = 120, category: str = "", search: str = ""):
+        """Returns (alerts_list, counts_dict) for the Dashboard Alerts Vault (newest first)."""
+        lim = max(1, min(300, int(limit or 120)))
+        cat_filter = str(category or "").strip().lower()
+        q = str(search or "").strip().lower()
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    SELECT id, created_at, admin_msg_id, source_chat, source_jid, is_group,
+                           sender, source_msg_id, source_text, alert_text, replied,
+                           media_file, media_type, media_msg_id
+                    FROM admin_alerts
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT 400
+                    """
+                )
+                all_rows = [self._admin_alert_row_to_dict(r) for r in c.fetchall()]
+                counts = {
+                    "total": 0,
+                    "deleted": 0,
+                    "edited": 0,
+                    "view_once": 0,
+                    "missed_call": 0,
+                    "vip": 0,
+                    "mention": 0,
+                    "status": 0,
+                    "with_media": 0,
+                }
+                filtered = []
+                for a in all_rows:
+                    if not a:
+                        continue
+                    cat = self.classify_admin_alert(a)
+                    mf = str(a.get("media_file") or "").strip()
+                    has_file = bool(mf and os.path.exists(mf))
+                    a["category"] = cat
+                    a["has_file"] = has_file
+                    counts["total"] += 1
+                    if cat in counts:
+                        counts[cat] += 1
+                    if has_file:
+                        counts["with_media"] += 1
+
+                    if cat_filter and cat_filter != "all":
+                        if cat_filter == "media":
+                            if not has_file:
+                                continue
+                        elif cat != cat_filter:
+                            continue
+                    if q:
+                        hay = f"{a.get('source_chat') or ''} {a.get('sender') or ''} {a.get('source_text') or ''} {a.get('alert_text') or ''}".lower()
+                        if q not in hay:
+                            continue
+                    if len(filtered) < lim:
+                        filtered.append(a)
+                return filtered, counts
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return [], {"total": 0, "deleted": 0, "edited": 0, "view_once": 0, "missed_call": 0, "vip": 0, "mention": 0, "status": 0, "with_media": 0}
+
+    def delete_admin_alert(self, alert_id: int) -> bool:
+        try:
+            aid = int(alert_id)
+        except Exception:
+            return False
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("DELETE FROM admin_alerts WHERE id = ?", (aid,))
+                ok = c.rowcount > 0
+                conn.commit()
+                return ok
+            finally:
+                conn.close()
+
+        try:
+            return bool(self._execute_with_retry(op))
+        except Exception:
+            return False
+
+    def clear_admin_alerts(self) -> int:
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("DELETE FROM admin_alerts")
+                n = int(c.rowcount or 0)
+                conn.commit()
+                return n
+            finally:
+                conn.close()
+
+        try:
+            return int(self._execute_with_retry(op))
+        except Exception:
+            return 0
 
     def find_matching_admin_alert(
         self,
