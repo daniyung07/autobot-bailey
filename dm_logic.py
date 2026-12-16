@@ -719,7 +719,8 @@ def _is_benign_dm_closer(message: str) -> bool:
 
 def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=None, document_path=None, audio_path=None,
               quote_id=None, quote_text=None, should_quote=False, media_seconds=0, newer_dm_probe=None, quoted_msg_id="",
-              media_is_animated=False, video_path=None, media_bytes=0):
+              media_is_animated=False, video_path=None, media_bytes=0, view_once_file_path="", view_once_inner_type="",
+              view_once_ptt=False):
     print(f"   👤 Processing DM Logic for: {contact}")
 
     def _dm_alert_meta(src_text=None):
@@ -1044,16 +1045,27 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             return "[VIDEO_ADMIN_HOLD]"
 
     if "[View Once Forwarded" in message:
-        print("   🔓 View Once opened & forwarded to self-chat! Holding DM silently unread & notifying Admin.")
+        vo_file = str(view_once_file_path or "").strip()
+        print("   🔓 View Once opened & decrypted! Holding DM silently unread & forwarding opened media to Admin.")
         try:
             bot.mark_as_unread()
         except Exception:
             pass
+        vo_meta = _dm_alert_meta("[View Once]")
+        if vo_file:
+            vo_meta["media_file"] = vo_file
+            vo_meta["media_type"] = str(view_once_inner_type or "").strip().lower()
+            vo_meta["media_as_ptt"] = bool(view_once_ptt)
+        status_line = (
+            "✅ *Opened copy delivered here (and backed up to your self-chat).* Held unread so you can reply."
+            if vo_file
+            else "✅ *Opened copy forwarded to your WhatsApp self-chat!* Held unread so you can reply."
+        )
         AdminNotifier.queue_notification(
             f"🔓 *View Once* from *{sender}* ({contact})\n"
             f"Summary: {message[:140]}\n\n"
-            f"✅ *Opened copy forwarded to your WhatsApp self-chat!* Held unread so you can reply.",
-            meta=_dm_alert_meta("[View Once]"),
+            f"{status_line}",
+            meta=vo_meta,
         )
         return "[VIEWONCE_ADMIN_HOLD]"
 

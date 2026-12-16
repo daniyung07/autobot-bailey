@@ -80,7 +80,35 @@ class AdminNotifier:
                     final_msg = f"🚨 *UDO SYSTEM ALERT* 🚨\n\n{raw_msg}"
                 if hasattr(bot, "last_sent_msg_id"):
                     bot.last_sent_msg_id = ""
-                bot.send_msg(final_msg, typing_time=0.0)
+                media_file = str((meta or {}).get("media_file") or "").strip()
+                media_type = str((meta or {}).get("media_type") or "").strip().lower()
+                media_as_ptt = bool((meta or {}).get("media_as_ptt", False))
+                has_media_file = bool(media_file and os.path.exists(media_file) and hasattr(bot, "media_handler"))
+                sent_via_media = False
+                if has_media_file:
+                    ext_low = os.path.splitext(media_file)[1].lower()
+                    is_visual_media = (
+                        media_type in ("image", "video")
+                        or ext_low in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".mp4")
+                    )
+                    if is_visual_media:
+                        sent_via_media = bool(
+                            bot.media_handler.send_attachment(
+                                media_file,
+                                caption=final_msg,
+                                as_document=False,
+                            )
+                        )
+                    else:
+                        bot.send_msg(final_msg, typing_time=0.0)
+                        bot.media_handler.send_attachment(
+                            media_file,
+                            as_ptt=media_as_ptt or ext_low in (".ogg", ".opus"),
+                            as_document=False,
+                        )
+                        sent_via_media = True
+                if not sent_via_media:
+                    bot.send_msg(final_msg, typing_time=0.0)
                 admin_sent_id = str(getattr(bot, "last_sent_msg_id", "") or "").strip()
 
                 alert_id = None

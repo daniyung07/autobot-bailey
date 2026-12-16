@@ -131,6 +131,7 @@ class BaileysMediaHandler:
             print(f"   🛑 [Quote Guard] Aborted attachment ({res.get('aborted')}) to prevent wrong message tag!")
             return False
         if res and res.get("ok"):
+            self.bot.last_sent_msg_id = str(res.get("id") or "")
             self.bot.pending_read_ids = []
             print(f"   📎 [Baileys] Sent attachment: {os.path.basename(file_path)}")
             self.bot._emit_activity("out", self.bot.current_contact, f"[Attachment: {os.path.basename(file_path)}]")

@@ -1141,6 +1141,9 @@ class UdoBaileysProcessor:
                 "media_bytes": int(ev.get("media_bytes") or 0),
                 "media_filename": str(ev.get("media_filename") or "").strip(),
                 "media_is_animated": bool(ev.get("media_is_animated")),
+                "view_once_file_path": str(ev.get("view_once_file_path") or "").strip(),
+                "view_once_inner_type": str(ev.get("view_once_inner_type") or "").strip().lower(),
+                "view_once_ptt": bool(ev.get("view_once_ptt")),
                 "ts_epoch": float(ts_epoch or time.time()),
                 "received_at": float(ev.get("_received_at") or ts_epoch or time.time()),
                 "group_seq": int(ev.get("_group_seq") or 0),
@@ -1259,6 +1262,10 @@ class UdoBaileysProcessor:
                     first_msg["media_type"] = m["media_type"]
                 if m.get("media_is_animated"):
                     first_msg["media_is_animated"] = True
+                if m.get("view_once_file_path"):
+                    first_msg["view_once_file_path"] = m["view_once_file_path"]
+                    first_msg["view_once_inner_type"] = m.get("view_once_inner_type") or ""
+                    first_msg["view_once_ptt"] = bool(m.get("view_once_ptt"))
                 if int(m.get("dm_seq") or 0) > int(first_msg.get("dm_seq") or 0):
                     first_msg["dm_seq"] = int(m["dm_seq"])
                 if m.get("id"):
@@ -1516,6 +1523,9 @@ class UdoBaileysProcessor:
                     "quoted_msg_id": m.get("quoted_msg_id") or "",
                     "quoted_media_type": m.get("quoted_media_type") or "",
                     "mentioned_bot": bool(m.get("mentioned_bot")),
+                    "view_once_file_path": m.get("view_once_file_path") or "",
+                    "view_once_inner_type": m.get("view_once_inner_type") or "",
+                    "view_once_ptt": bool(m.get("view_once_ptt")),
                 }
 
                 rec_at = float(m.get("received_at") or time.time())
@@ -1620,6 +1630,9 @@ class UdoBaileysProcessor:
                         media_is_animated=bool(m.get("media_is_animated")),
                         video_path=m.get("video_path"),
                         media_bytes=int(m.get("media_bytes") or 0),
+                        view_once_file_path=m.get("view_once_file_path") or "",
+                        view_once_inner_type=m.get("view_once_inner_type") or "",
+                        view_once_ptt=bool(m.get("view_once_ptt")),
                     )
                 finally:
                     self.brain.clear_usage_context()

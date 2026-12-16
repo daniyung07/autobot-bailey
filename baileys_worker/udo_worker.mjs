@@ -1881,6 +1881,8 @@ function startControlServer() {
           payload = { audio: buf, mimetype, ptt: asPtt || filePath.toLowerCase().endsWith(".ogg") };
         } else if (mimetype.startsWith("image/") && !body.as_document) {
           payload = { image: buf, mimetype, caption: caption || undefined };
+        } else if (mimetype.startsWith("video/") && !body.as_document) {
+          payload = { video: buf, mimetype, caption: caption || undefined };
         } else {
           payload = { document: buf, mimetype, fileName, caption: caption || undefined };
         }
@@ -3109,11 +3111,13 @@ async function startSocket() {
         let isReplyToMe = false;
         let mentionedBot = false;
 
-        // View Once detection (forwards opened media to owner self-chat when decrypted; holds/alerts Admin when withheld)
+        // View Once detection (forwards opened media to owner self-chat & passes file path to Python for Admin delivery)
         let viewOnceForwarded = false;
         let viewOnceWithheld = false;
         let viewOnceInnerType = "";
         let viewOnceCaption = "";
+        let viewOnceFilePath = "";
+        let viewOncePtt = false;
         const isDecryptedViewOnce = Boolean(msg?.message && isViewOnceWrapper(msg.message));
         if (isDecryptedViewOnce || isStubViewOnce) {
           if (rawMsgId) markViewOnceHandled(rawMsgId);
@@ -3143,37 +3147,45 @@ async function startSocket() {
               if (viewOnceResult) {
                 viewOnceInnerType = viewOnceResult.mediaType || "";
                 viewOnceCaption = viewOnceResult.caption || "";
+                viewOnceFilePath = viewOnceResult.filePath || "";
+                viewOncePtt = Boolean(viewOnceResult.ptt);
                 mediaMime = viewOnceResult.mimetype || mediaMime;
                 mediaBytes = viewOnceResult.buffer?.length || mediaBytes;
+                const srcLabel = isGroup ? `${senderName} in ${contactName}` : senderName;
                 const selfTargetRaw = ownJid || sock.user?.id || "";
                 const selfJid = selfTargetRaw ? (jidNormalizedUser(selfTargetRaw) || selfTargetRaw) : "";
                 if (selfJid) {
-                  const srcLabel = isGroup ? `${senderName} in ${contactName}` : senderName;
-                  const payload = { [viewOnceResult.mediaType]: viewOnceResult.buffer };
-                  if (viewOnceResult.mediaType === "audio") {
-                    payload.mimetype = viewOnceResult.mimetype || "audio/ogg; codecs=opus";
-                    payload.ptt = Boolean(viewOnceResult.ptt);
-                  } else {
-                    payload.caption = viewOnceResult.caption
-                      ? `view once (${srcLabel}): ${viewOnceResult.caption}`
-                      : `opened view once (${srcLabel})`;
+                  try {
+                    const payload = { [viewOnceResult.mediaType]: viewOnceResult.buffer };
+                    if (viewOnceResult.mediaType === "audio") {
+                      payload.mimetype = viewOnceResult.mimetype || "audio/ogg; codecs=opus";
+                      payload.ptt = Boolean(viewOnceResult.ptt);
+                    } else {
+                      payload.caption = viewOnceResult.caption
+                        ? `view once (${srcLabel}): ${viewOnceResult.caption}`
+                        : `opened view once (${srcLabel})`;
+                    }
+                    trackPendingBotSend([selfJid], payload.caption || "");
+                    const sentVo = await sock.sendMessage(selfJid, payload);
+                    if (sentVo?.key?.id) {
+                      trackSentId(sentVo.key.id);
+                      cacheRawMessage(sentVo);
+                    }
+                    log(
+                      "Forwarded opened view-once (%s) from %s to self (%s)",
+                      viewOnceResult.mediaType,
+                      srcLabel,
+                      path.basename(viewOnceResult.filePath)
+                    );
+                  } catch (selfErr) {
+                    logWarn("View-once self-chat backup send failed (Admin delivery still proceeding): %s", selfErr?.message || selfErr);
                   }
-                  trackPendingBotSend([selfJid], payload.caption || "");
-                  const sentVo = await sock.sendMessage(selfJid, payload);
-                  if (sentVo?.key?.id) {
-                    trackSentId(sentVo.key.id);
-                    cacheRawMessage(sentVo);
-                  }
+                }
+                if (viewOnceFilePath || selfJid) {
                   viewOnceForwarded = true;
                   text = viewOnceCaption
                     ? `[View Once Forwarded: ${viewOnceInnerType || "media"}] ${viewOnceCaption}`
                     : `[View Once Forwarded: ${viewOnceInnerType || "media"}]`;
-                  log(
-                    "Forwarded opened view-once (%s) from %s to self (%s)",
-                    viewOnceResult.mediaType,
-                    srcLabel,
-                    path.basename(viewOnceResult.filePath)
-                  );
                 }
               }
             } catch (voErr) {
@@ -3404,6 +3416,8 @@ async function startSocket() {
           view_once_withheld: viewOnceWithheld,
           view_once_inner_type: viewOnceInnerType,
           view_once_caption: viewOnceCaption,
+          view_once_file_path: viewOnceFilePath,
+          view_once_ptt: viewOncePtt,
         });
       } catch (err) {
         logWarn("Inbound error: %s", err?.message || err);

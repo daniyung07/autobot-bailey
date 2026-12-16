@@ -983,28 +983,50 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
 
     if is_view_once_msg or is_quoting_view_once:
         is_forwarded_vo = "[view once forwarded" in msg_lower
-        if is_explicit_mention:
+        vo_file = str(meta.get("view_once_file_path") or "").strip()
+        vo_inner = str(meta.get("view_once_inner_type") or "").strip().lower()
+        vo_ptt = bool(meta.get("view_once_ptt", False))
+        is_active_vo_group = bool(
+            is_target_group
+            or manual_mode == "always"
+            or (manual_mode != "quiet" and (warm_recent or learned_score >= 0.45))
+        )
+        should_deliver_vo = bool(
+            is_explicit_mention
+            or (is_forwarded_vo and vo_file and is_active_vo_group)
+        )
+        if should_deliver_vo:
             from admin_notifier import AdminNotifier
-            print(f"   🙈 [Group View Once] Explicitly tagged in '{group_name}' by {sender} — holding silently (no excuse) & notifying Admin.")
+            tag_lbl = "View Once Mention" if is_explicit_mention else "View Once"
+            print(f"   {'🔓' if is_forwarded_vo else '🙈'} [Group View Once] In '{group_name}' by {sender} — holding silently (no excuse) & forwarding to Admin.")
             status_note = (
-                "✅ *Opened copy forwarded to your WhatsApp self-chat.*"
-                if is_forwarded_vo
-                else "⚠️ WhatsApp withheld View Once media on this Web session — open WhatsApp on your phone to view."
+                "✅ *Opened copy delivered here (and backed up to your self-chat).*"
+                if (is_forwarded_vo and vo_file)
+                else (
+                    "✅ *Opened copy forwarded to your WhatsApp self-chat.*"
+                    if is_forwarded_vo
+                    else "⚠️ WhatsApp withheld View Once media on this Web session — open WhatsApp on your phone to view."
+                )
             )
+            vo_meta = {
+                "source_chat": group_name,
+                "source_jid": str(getattr(bot, "current_jid", "") or ""),
+                "is_group": True,
+                "sender": sender,
+                "source_msg_id": str(quote_id or meta.get("msg_id") or ""),
+                "source_text": str(raw_quote_text or message or "")[:240],
+            }
+            if is_forwarded_vo and vo_file:
+                vo_meta["media_file"] = vo_file
+                vo_meta["media_type"] = vo_inner
+                vo_meta["media_as_ptt"] = vo_ptt
             AdminNotifier.queue_notification(
-                f"{'🔓' if is_forwarded_vo else '🙈'} *View Once Mention in '{group_name}'*\n"
+                f"{'🔓' if is_forwarded_vo else '🙈'} *{tag_lbl} in '{group_name}'*\n"
                 f"From: *{sender}*\n"
                 f"Msg: \"{message[:140]}\"\n"
                 f"{status_note}\n\n"
                 f"👆 *Udo held silently (no excuse sent).* Reply here to quote-reply in '{group_name}'.",
-                meta={
-                    "source_chat": group_name,
-                    "source_jid": str(getattr(bot, "current_jid", "") or ""),
-                    "is_group": True,
-                    "sender": sender,
-                    "source_msg_id": str(quote_id or meta.get("msg_id") or ""),
-                    "source_text": str(raw_quote_text or message or "")[:240],
-                },
+                meta=vo_meta,
             )
             return "[VIEWONCE_ADMIN_HOLD]"
         print(f"   ⏭️ [Unseen Media Skip] '{group_name}': skipping unseen viewonce message/reaction (0 API calls)")
