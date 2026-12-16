@@ -1336,6 +1336,9 @@ function clearUnpairedAuthResidue(authDir) {
 function formatWaPairingError(phoneDigits, code, text) {
   const c = String(code || "").trim();
   const t = String(text || "").trim();
+  if (t === "android-pairing-code-unsupported" || (c === "400" && activeBrowserLabel === "android")) {
+    return "WhatsApp does not support 8-digit pairing codes in Android Companion mode (error 400: bad-request). Scan the QR code for Android Companion, or switch Companion Mode to Standard Web for an 8-digit code.";
+  }
   if (c === "429") {
     return `WhatsApp temporarily rate-limited 8-digit codes for +${phoneDigits} (error 429). Wait a few minutes or scan the QR code instead.`;
   }
@@ -1349,6 +1352,12 @@ function formatWaPairingError(phoneDigits, code, text) {
 }
 
 async function requestPairingCodeVerified(sock, phoneDigits) {
+  if (activeBrowserLabel === "android") {
+    return {
+      code: "",
+      ack: { ok: false, code: "400", text: "android-pairing-code-unsupported" },
+    };
+  }
   if (!sock?.ws?.isOpen) {
     throw new Error("WhatsApp WebSocket is not open yet.");
   }

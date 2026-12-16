@@ -2870,6 +2870,21 @@ def _start_callback_and_monitor_server(
                     return self._send_json(400, {"ok": False, "error": "Enter a valid WhatsApp phone number with country code (e.g. 2348012345678)."})
                 comp_mode = str(payload.get("companion_mode") or "").strip().lower()
                 comp_mode = comp_mode if comp_mode in ("web", "android") else ""
+                effective_mode = comp_mode
+                if not effective_mode:
+                    try:
+                        mode_file = os.path.join(os.path.dirname(auth_dir), "companion_mode.json")
+                        if os.path.exists(mode_file):
+                            with open(mode_file, "r", encoding="utf-8") as mf:
+                                effective_mode = str(json.load(mf).get("mode") or "web").strip().lower()
+                    except Exception:
+                        effective_mode = "web"
+                if effective_mode == "android":
+                    return self._send_json(400, {
+                        "ok": False,
+                        "phone": digits,
+                        "error": "WhatsApp does not support 8-digit phone-number pairing codes in Android Companion mode (returns error 400: bad-request). Scan the QR code to pair in Android Companion mode, or switch Companion Mode to Standard Web to use the 8-digit code.",
+                    })
                 record_activity("sys", "Pairing", f"Requesting verified 8-digit code for +{digits}" + (f" ({comp_mode})" if comp_mode else ""))
                 _restart_worker(pair_phone=digits, clear_auth=True, companion_mode=comp_mode)
 

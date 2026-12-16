@@ -853,7 +853,7 @@
             <option value="android">Android Companion (Experimental &middot; Try View-Once Capture)</option>
           </select>
           <button type="button" class="btn btn-sm" onclick="applyCompanionModeReset()">Apply &amp; Refresh QR</button>
-          <span class="sub" style="font-size:0.76rem;flex-basis:100%;margin:0;">WhatsApp blocks View Once media on Standard Web sessions (Udo still detects &amp; alerts Admin). Android Companion tries View Once extraction on personal accounts (experimental; switch back to Standard Web if linking hits 401/516).</span>
+          <span class="sub" style="font-size:0.76rem;flex-basis:100%;margin:0;">WhatsApp blocks View Once media on Standard Web sessions (Udo still detects &amp; alerts Admin). Android Companion tries View Once extraction on personal accounts (<strong>QR Code scan only</strong> &mdash; WhatsApp rejects 8-digit pairing codes in Android mode with <code>400 bad-request</code>; switch back to Standard Web if linking hits 401/516).</span>
         </div>
         <div class="pair-grid">
           <div class="pair-box qr-wrap">
@@ -864,8 +864,8 @@
           </div>
 
           <div class="pair-box">
-            <div class="kpi-label">Option 2 &middot; 8-Digit Phone Code</div>
-            <p class="sub">No second screen needed. Enter your number with country code (e.g. <code>2348012345678</code>).</p>
+            <div class="kpi-label">Option 2 &middot; 8-Digit Phone Code (Standard Web Only)</div>
+            <p id="pair-code-hint" class="sub">No second screen needed. Enter your number with country code (e.g. <code>2348012345678</code>).</p>
             <div class="input-row">
               <input type="text" id="pair-phone-input" placeholder="2348012345678" aria-label="WhatsApp phone number" />
               <button type="button" id="btn-pair" class="btn btn-blue" onclick="requestPairingCode()">Get 8-Digit Code</button>
@@ -2004,19 +2004,45 @@
       const sel = document.getElementById('companion-mode-select');
       return sel && sel.value === 'android' ? 'android' : 'web';
     }
+    function updateCompanionPairUi() {
+      const isAndroid = getSelectedCompanionMode() === 'android';
+      const btn = document.getElementById('btn-pair');
+      const hint = document.getElementById('pair-code-hint');
+      if (btn && !pairInFlight) {
+        btn.disabled = isAndroid;
+        btn.title = isAndroid ? '8-digit code pairing is only supported in Standard Web mode' : '';
+      }
+      if (hint) {
+        hint.innerHTML = isAndroid
+          ? 'Unavailable in <strong>Android Companion</strong> mode (WhatsApp rejects Android code requests with <code>400 bad-request</code>). Scan the <strong>QR Code</strong> on the left or switch back to <strong>Standard Web</strong>.'
+          : 'No second screen needed. Enter your number with country code (e.g. <code>2348012345678</code>).';
+      }
+    }
     const compSelEl = document.getElementById('companion-mode-select');
     if (compSelEl) {
-      compSelEl.addEventListener('change', () => { companionModeTouched = true; });
+      compSelEl.addEventListener('change', () => {
+        companionModeTouched = true;
+        updateCompanionPairUi();
+      });
     }
 
     async function requestPairingCode() {
       if (pairInFlight) return;
+      const companion_mode = getSelectedCompanionMode();
+      if (companion_mode === 'android') {
+        const errEl = document.getElementById('pair-error');
+        if (errEl) {
+          errEl.textContent = '8-digit phone codes do not work in Android Companion mode (WhatsApp returns 400 bad-request). Scan the QR code instead, or switch Companion Mode back to Standard Web.';
+          errEl.style.display = 'block';
+        }
+        showToast('Use QR Code in Android mode');
+        return;
+      }
       const phone = (document.getElementById('pair-phone-input').value || '').trim();
       if (!phone) {
         showToast('Enter your WhatsApp phone number first');
         return;
       }
-      const companion_mode = getSelectedCompanionMode();
       const btn = document.getElementById('btn-pair');
       const stEl = document.getElementById('pair-status');
       const errEl = document.getElementById('pair-error');
@@ -2066,6 +2092,7 @@
         pairInFlight = false;
         btn.disabled = false;
         btn.textContent = 'Get 8-Digit Code';
+        updateCompanionPairUi();
       }
     }
 
@@ -3002,6 +3029,7 @@
         if (compSel && !companionModeTouched && (w.configured_companion_mode || w.companion_mode)) {
           compSel.value = activeMode === 'android' ? 'android' : 'web';
         }
+        updateCompanionPairUi();
         const pacer = d.pacer || {};
         const isUnlim = Boolean(pacer.unlimited) || Number(pacer.max_replies_10m ?? 0) <= 0;
         document.getElementById('rate').textContent = isUnlim
