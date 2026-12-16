@@ -798,6 +798,7 @@
           <a class="btn btn-blue" style="text-decoration:none;" href="https://github.com/daniyung07/autobot-bailey/releases/latest/download/ProjectUdo.apk">Android APK</a>
           <button type="button" class="btn" onclick="promptRenameUser()">Rename App</button>
           <button type="button" class="btn" onclick="refreshMonitor()">Refresh</button>
+          <button type="button" id="btn-relink-android" class="btn btn-primary" onclick="relinkAndroidCompanion()">Relink Android (View-Once)</button>
           <button type="button" id="btn-reset-session" class="btn" onclick="resetSession()">New QR / Reset</button>
         </div>
       </div>
@@ -858,6 +859,7 @@
         <div class="pair-grid">
           <div class="pair-box qr-wrap">
             <div class="kpi-label">Option 1 &middot; Scan QR Code</div>
+            <div id="qr-mode-badge" class="badge" style="margin:0.45rem auto 0.55rem;display:inline-block;font-size:0.76rem;">Active QR: Standard Web</div>
             <img id="qr-img" src="" alt="WhatsApp QR Code" style="display:none;margin:0 auto;" />
             <p id="qr-empty" class="sub">Waiting for QR image from Baileys worker...</p>
             <p class="sub">WhatsApp &rarr; Linked Devices &rarr; Link a Device</p>
@@ -2000,9 +2002,32 @@
     }
 
     let companionModeTouched = false;
+    let lastWorkerConnected = false;
+    let lastWorkerMode = 'web';
+    let pendingCompanionMode = null;
+    let pendingCompanionModeUntil = 0;
+
     function getSelectedCompanionMode() {
       const sel = document.getElementById('companion-mode-select');
       return sel && sel.value === 'android' ? 'android' : 'web';
+    }
+    function setQrModeBadge(mode, switching) {
+      const qrBadge = document.getElementById('qr-mode-badge');
+      if (!qrBadge) return;
+      if (switching) {
+        qrBadge.className = 'badge';
+        qrBadge.textContent = mode === 'android'
+          ? '⏳ Generating Android Companion QR (View-Once)...'
+          : '⏳ Generating Standard Web QR...';
+        return;
+      }
+      if (mode === 'android') {
+        qrBadge.className = 'badge ok';
+        qrBadge.textContent = '📱 Active QR: Android Companion (View-Once Capture)';
+      } else {
+        qrBadge.className = 'badge';
+        qrBadge.textContent = '🌐 Active QR: Standard Web (View-Once Blocked)';
+      }
     }
     function updateCompanionPairUi() {
       const isAndroid = getSelectedCompanionMode() === 'android';
@@ -2023,6 +2048,10 @@
       compSelEl.addEventListener('change', () => {
         companionModeTouched = true;
         updateCompanionPairUi();
+        const chosen = getSelectedCompanionMode();
+        if (!lastWorkerConnected && chosen !== lastWorkerMode) {
+          applyCompanionModeReset();
+        }
       });
     }
 
@@ -2098,19 +2127,58 @@
 
     async function resetSession(explicitMode) {
       try {
-        const companion_mode = explicitMode || getSelectedCompanionMode();
+        const companion_mode = (explicitMode === 'android' || explicitMode === 'web')
+          ? explicitMode
+          : getSelectedCompanionMode();
+        const compSel = document.getElementById('companion-mode-select');
+        if (compSel) compSel.value = companion_mode;
+        companionModeTouched = true;
+        pendingCompanionMode = companion_mode;
+        pendingCompanionModeUntil = Date.now() + 20000;
+        updateCompanionPairUi();
+        setQrModeBadge(companion_mode, true);
+
+        const pairSec = document.getElementById('pair-section');
+        const qrImg = document.getElementById('qr-img');
+        const qrEmpty = document.getElementById('qr-empty');
+        if (pairSec) pairSec.style.display = 'block';
+        if (qrImg) {
+          qrImg.style.display = 'none';
+          qrImg.removeAttribute('src');
+        }
+        if (qrEmpty) {
+          qrEmpty.style.display = 'block';
+          qrEmpty.textContent = companion_mode === 'android'
+            ? 'Switching to Android Companion & generating fresh View-Once QR...'
+            : 'Switching to Standard Web & generating fresh QR...';
+        }
+
         const r = await apiFetch('/api/reset-session', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ companion_mode }),
         });
         const d = await r.json();
-        showToast(d.message || 'Resetting session...');
+        showToast(d.message || `Resetting session (${companion_mode})...`);
         lastQrRefresh = 0;
-        setTimeout(refreshMonitor, 2500);
+        setTimeout(refreshMonitor, 2200);
       } catch (e) {
+        pendingCompanionMode = null;
         showToast('Backend offline');
       }
+    }
+
+    async function relinkAndroidCompanion() {
+      if (lastWorkerConnected) {
+        const msg = lastWorkerMode === 'android'
+          ? 'Already linked in Android Companion mode. Disconnect and generate a fresh Android QR anyway?'
+          : 'Disconnect the current Standard Web session and generate an Android Companion QR for View-Once capture? (Scan the new QR using WhatsApp → Linked Devices.)';
+        if (!window.confirm(msg)) return;
+      }
+      if (typeof switchTab === 'function') switchTab('monitor');
+      await resetSession('android');
+      const pairSec = document.getElementById('pair-section');
+      if (pairSec) pairSec.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
 
     async function applyCompanionModeReset() {
@@ -2860,11 +2928,16 @@
       const a = tu.all_time || {};
 
       const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
-      setTxt('tok-img-today', fmtTok(t.image_tokens));
-      setTxt('tok-img-sub', `${fmtTok(t.image_calls)} calls · All: ${fmtTok(a.image_tokens)} (${fmtTok(a.image_calls)}x)`);
+      const imgTodayTok = Number(t.image_tokens || 0) || Number(t.image_analysis_total_tokens || 0);
+      const imgAllTok = Number(a.image_tokens || 0) || Number(a.image_analysis_total_tokens || 0);
+      const audTodayTok = Number(t.audio_tokens || 0) || Number(t.audio_analysis_total_tokens || 0);
+      const audAllTok = Number(a.audio_tokens || 0) || Number(a.audio_analysis_total_tokens || 0);
 
-      setTxt('tok-aud-today', fmtTok(t.audio_tokens));
-      setTxt('tok-aud-sub', `${fmtTok(t.audio_calls)} calls · All: ${fmtTok(a.audio_tokens)} (${fmtTok(a.audio_calls)}x)`);
+      setTxt('tok-img-today', fmtTok(imgTodayTok));
+      setTxt('tok-img-sub', `${fmtTok(t.image_calls)} calls · All: ${fmtTok(imgAllTok)} (${fmtTok(a.image_calls)}x)`);
+
+      setTxt('tok-aud-today', fmtTok(audTodayTok));
+      setTxt('tok-aud-sub', `${fmtTok(t.audio_calls)} calls · All: ${fmtTok(audAllTok)} (${fmtTok(a.audio_calls)}x)`);
 
       const otherToday = Number(t.text_tokens || 0) + Number(t.thoughts_tokens || 0) + Number(t.output_tokens || 0);
       setTxt('tok-other-today', fmtTok(otherToday));
@@ -2890,7 +2963,11 @@
         if (c === 'owner_audio_analysis') return { label: 'YOUR VN', cls: 'out' };
         if (c === 'audio_analysis') return { label: 'AUDIO', cls: 'in' };
         if (c === 'owner_image_analysis') return { label: 'YOUR PHOTO', cls: 'out' };
+        if (c === 'owner_sticker_analysis') return { label: 'YOUR STICKER', cls: 'out' };
+        if (c === 'sticker_analysis') return { label: 'STICKER', cls: 'in' };
+        if (c === 'cached_image_followup') return { label: 'RESCAN', cls: 'sys' };
         if (c === 'image_analysis') return { label: 'IMAGE', cls: 'in' };
+        if (c === 'owner_video_analysis') return { label: 'YOUR VIDEO', cls: 'out' };
         if (c === 'video_analysis') return { label: 'VIDEO', cls: 'in' };
         if (c === 'message_analysis') return { label: 'FILTER', cls: 'sys' };
         if (c === 'antigravity') return { label: 'AGENT', cls: 'sys' };
@@ -3021,13 +3098,34 @@
 
         document.getElementById('phone').textContent = w.phone || 'Not linked';
         const modeEl = document.getElementById('device-mode-sub');
-        const activeMode = String(w.companion_mode || w.configured_companion_mode || 'web').toLowerCase();
+        const activeMode = String(w.companion_mode || w.configured_companion_mode || 'web').toLowerCase() === 'android' ? 'android' : 'web';
+        if (activeMode !== lastWorkerMode) {
+          lastQrRefresh = 0;
+        }
+        if (pendingCompanionMode) {
+          if ((activeMode === pendingCompanionMode && !w.connected) || Date.now() > pendingCompanionModeUntil) {
+            pendingCompanionMode = null;
+            companionModeTouched = false;
+          }
+        }
+        lastWorkerConnected = Boolean(w.connected);
+        lastWorkerMode = activeMode;
         if (modeEl) {
-          modeEl.textContent = activeMode === 'android' ? 'Mode: Android (View-Once Try)' : 'Mode: Standard Web';
+          modeEl.textContent = activeMode === 'android' ? 'Mode: Android Companion (View-Once)' : 'Mode: Standard Web';
+        }
+        const relinkBtn = document.getElementById('btn-relink-android');
+        if (relinkBtn) {
+          if (w.connected && activeMode === 'android') {
+            relinkBtn.textContent = 'Android Mode Active ✓';
+            relinkBtn.className = 'btn';
+          } else {
+            relinkBtn.textContent = 'Relink Android (View-Once)';
+            relinkBtn.className = 'btn btn-primary';
+          }
         }
         const compSel = document.getElementById('companion-mode-select');
         if (compSel && !companionModeTouched && (w.configured_companion_mode || w.companion_mode)) {
-          compSel.value = activeMode === 'android' ? 'android' : 'web';
+          compSel.value = activeMode;
         }
         updateCompanionPairUi();
         const pacer = d.pacer || {};
@@ -3076,10 +3174,12 @@
         const stEl = document.getElementById('pair-status');
         const errEl = document.getElementById('pair-error');
 
-        if (w.connected) {
+        const switchingMode = Boolean(pendingCompanionMode && activeMode !== pendingCompanionMode);
+        if (w.connected && !pendingCompanionMode) {
           pairSec.style.display = 'none';
         } else {
           pairSec.style.display = 'block';
+          setQrModeBadge(switchingMode ? pendingCompanionMode : activeMode, switchingMode);
           if (!pairInFlight) {
             if (w.pairing_pending) {
               stEl.textContent = `Connecting to WhatsApp and verifying code for +${w.pairing_phone || ''}...`;
@@ -3104,11 +3204,17 @@
               pcWrap.style.display = 'none';
             }
           }
-          if (w.qr_file) {
+          if (switchingMode) {
+            qrImg.style.display = 'none';
+            qrEmpty.style.display = 'block';
+            qrEmpty.textContent = pendingCompanionMode === 'android'
+              ? 'Switching to Android Companion & waiting for fresh View-Once QR...'
+              : 'Switching to Standard Web & waiting for fresh QR...';
+          } else if (w.qr_file) {
             qrImg.style.display = 'block';
             qrEmpty.style.display = 'none';
             const now = Date.now();
-            if (now - lastQrRefresh > 8000 || !qrImg.src) {
+            if (now - lastQrRefresh > 8000 || !qrImg.getAttribute('src')) {
               lastQrRefresh = now;
               apiFetch('/qr.png?t=' + now).then(async (qrRes) => {
                 if (!qrRes.ok) return;

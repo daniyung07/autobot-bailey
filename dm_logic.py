@@ -1223,6 +1223,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         audio_path=audio_path,
         is_group=False,
         quoted_msg_id=quoted_msg_id,
+        abort_check=getattr(bot, "should_abort_reply", None),
     )
 
     # --- 5. EXECUTE REPLY (With Silent Ignore, Closer Restraint & Newer-Message Supersede Guard) ---

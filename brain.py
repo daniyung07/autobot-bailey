@@ -155,13 +155,15 @@ class AIBrain:
     def set_image_analysis(self, chat_name, analysis):
         self.image_analysis_cache[chat_name] = analysis
 
-    def set_last_image(self, chat_name, image_data):
+    def set_last_image(self, chat_name, image_data, sender: str = "", is_owner: bool = False):
         """Caches the actual PIL image(s) per chat for 45m so follow-ups can re-inspect every pixel."""
         if not chat_name or not image_data:
             return
         try:
             self.last_image_cache[chat_name] = {
                 "image": image_data,
+                "sender": str(sender or "").strip(),
+                "is_owner": bool(is_owner),
                 "saved_at": time.time(),
             }
         except Exception:
@@ -600,12 +602,16 @@ class AIBrain:
                     pass
 
             # --- AUTOMATIC ADMIN REPORT FOR IMAGE, STICKER, AUDIO/VN & VIDEO ANALYSIS ---
-            is_media_report = final_cat in (
-                "image_analysis", "owner_image_analysis",
-                "sticker_analysis", "owner_sticker_analysis",
-                "audio_analysis", "owner_audio_analysis",
-                "video_analysis", "owner_video_analysis",
-            ) or u["image_tokens"] > 0 or u["audio_tokens"] > 0 or is_vid_call
+            # Never fire a duplicate IMAGE card on a cached_image_followup (re-referencing an already-logged photo).
+            is_cached_followup = final_cat == "cached_image_followup"
+            is_media_report = (not is_cached_followup) and (
+                final_cat in (
+                    "image_analysis", "owner_image_analysis",
+                    "sticker_analysis", "owner_sticker_analysis",
+                    "audio_analysis", "owner_audio_analysis",
+                    "video_analysis", "owner_video_analysis",
+                ) or u["image_tokens"] > 0 or u["audio_tokens"] > 0 or is_vid_call
+            )
             if is_media_report:
                 try:
                     from admin_notifier import AdminNotifier
@@ -676,10 +682,12 @@ class AIBrain:
 
                     if db_ref is not None and hasattr(db_ref, "get_token_usage_summary"):
                         today_t = db_ref.get_token_usage_summary(limit_recent=1).get("today") or {}
+                        img_today_disp = int(today_t.get("image_tokens", 0) or 0) or int(today_t.get("image_analysis_total_tokens", 0) or 0)
+                        aud_today_disp = int(today_t.get("audio_tokens", 0) or 0) or int(today_t.get("audio_analysis_total_tokens", 0) or 0)
                         vid_part = f" | Vid {today_t.get('video_calls', 0)}x" if today_t.get("video_calls", 0) > 0 else ""
                         card_lines.append(
-                            f"📈 *Today (WAT):* Img {today_t.get('image_tokens', 0):,} ({today_t.get('image_calls', 0)}x) | "
-                            f"Audio {today_t.get('audio_tokens', 0):,} ({today_t.get('audio_calls', 0)}x){vid_part} | "
+                            f"📈 *Today (WAT):* Img {img_today_disp:,} ({today_t.get('image_calls', 0)}x) | "
+                            f"Audio {aud_today_disp:,} ({today_t.get('audio_calls', 0)}x){vid_part} | "
                             f"All {today_t.get('total_tokens', 0):,}"
                         )
                     card_lines.append("📄 _Reply *udo tokens* anytime for full PDF report_")
@@ -697,9 +705,24 @@ class AIBrain:
         Exhaustively analyzes a photo/screenshot that Daniel manually sent so Udo can answer
         accurately when the recipient talks about it later (capturing every visible text, price,
         name, person, object, and scene detail without summarizing).
+        Uses fast, low-token vision lanes (Gemma 4 -> Flash-Lite lifeboat -> Main fallback)
+        so owner photos finish in ~2s (~1,300 tokens) instead of spawning an 8,500-token
+        Antigravity sandbox or stalling 150s.
         """
         if pil_img is None:
             return ""
+
+        img_for_vision = pil_img
+        try:
+            if hasattr(pil_img, "size") and hasattr(pil_img, "copy"):
+                w, h = pil_img.size
+                if max(w, h) > 1024:
+                    img_copy = pil_img.copy()
+                    img_copy.thumbnail((1024, 1024))
+                    img_for_vision = img_copy
+        except Exception:
+            img_for_vision = pil_img
+
         ocr_text = ""
         try:
             import media_extractor
@@ -710,42 +733,43 @@ class AIBrain:
         cap_line = f"Owner's caption: \"{caption}\"\n" if caption else ""
         ocr_line = f"Local OCR detected text:\n{ocr_text[:1200]}\n" if ocr_text else ""
         prompt = (
-            "Daniel (the WhatsApp owner) just manually sent this image to someone in a chat.\n"
+            "Daniel (the WhatsApp owner) just manually sent this image in a chat.\n"
             f"Chat: {chat_name or 'Unknown'}\n"
             f"{cap_line}{ocr_line}"
-            "Write a COMPLETE, EXHAUSTIVE, factual visual breakdown of EVERYTHING in this image so Daniel's "
-            "assistant knows every detail if the recipient replies about it.\n"
-            "- If it is a screenshot, receipt, document, chat, menu, eFootball squad, or UI: transcribe EVERY readable "
-            "heading, name, player/card, number, price, date, button, username, message, and line accurately.\n"
-            "- If it is a real-world photo or scene: describe the setting, every person (appearance, pose, clothing, expression), "
-            "every key object, colors, lighting, signs/labels, and overall context.\n"
-            "- Output plain concise factual prose (no intro filler like 'Sure!' and no markdown fences). Do NOT omit key details."
+            "Write a COMPLETE, factual visual breakdown of EVERYTHING in this image so Daniel's assistant knows every detail if the recipient replies about it.\n"
+            "- Screenshot/UI/receipt/chat/eFootball squad: capture EVERY readable heading, name, player/card, number, price, date, button, username, and message accurately.\n"
+            "- Real-world photo/scene: describe setting, people (appearance, pose, clothing, expression), key objects, colors, signs/labels, and context.\n"
+            "- Output plain concise factual prose (no intro filler or markdown fences). Do NOT omit key details."
         )
         desc = ""
         try:
-            # Offload token-heavy owner photo vision to Gemma 4 first -> Antigravity second (0 flagship Gemini burn!)
+            # 1. Gemma 4 (fast free vision offload, 0 flagship burn)
             res = self._generate_gemma_fallback(
                 prompt,
-                image_data=pil_img,
-                long_output=True,
+                image_data=img_for_vision,
+                long_output=False,
                 deep_work=False,
                 category="owner_image_analysis",
+                reason="owner_image",
             )
+            # 2. Flash-Lite Lifeboat (~1.5-2s, ~1,300 tok, 90 RPM free across 6 keys, 0 flagship burn, no 5.5k-tok sandbox bloat!)
             if not res:
-                res = self.run_antigravity_agent(
-                    prompt_text=prompt,
-                    image_data=pil_img,
-                    task_label="Antigravity:owner_image",
-                    timeout=90.0,
+                res = self._generate_emergency_lifeboat(
+                    prompt,
+                    image_data=img_for_vision,
+                    long_output=False,
+                    deep_work=False,
                     category="owner_image_analysis",
                 )
+            # 3. Last resort: main Gemini lane
             if not res:
                 res = self._safe_generate(
                     prompt,
-                    image_data=pil_img,
+                    image_data=img_for_vision,
                     use_search=False,
                     long_output=False,
                     deep_work=False,
+                    category="owner_image_analysis",
                 )
             if res and str(res).strip():
                 desc = re.sub(r"\s+", " ", str(res)).strip()
@@ -1430,7 +1454,7 @@ class AIBrain:
                 )
                 pil_img = self.prepare_visual_image(image_path)
                 if pil_img is not None:
-                    self.set_last_image(chat_name, pil_img)
+                    self.set_last_image(chat_name, pil_img, sender="You (Manual)", is_owner=True)
                     if is_owner_sticker:
                         stk_prompt = (
                             "Daniel (the WhatsApp owner) just manually sent this sticker in a chat.\n"
@@ -1442,7 +1466,16 @@ class AIBrain:
                             long_output=False,
                             deep_work=False,
                             category="owner_sticker_analysis",
+                            reason="owner_sticker",
                         )
+                        if not desc:
+                            desc = self._generate_emergency_lifeboat(
+                                stk_prompt,
+                                image_data=pil_img,
+                                long_output=False,
+                                deep_work=False,
+                                category="owner_sticker_analysis",
+                            )
                         desc = re.sub(r"\s+", " ", str(desc or "")).strip()[:500]
                         if desc:
                             self.set_image_analysis(chat_name, f"Sticker sent by You: {desc}")
@@ -3574,6 +3607,8 @@ class AIBrain:
                 else:
                     cd = max(retry_sec or 60, 45)
                 self._agent_key_cooldown_until[key_idx] = now + cd
+            elif "504" in low or "timed out" in low or "timeout" in low or "deadline_exceeded" in low or "readtimeout" in low:
+                self._agent_key_cooldown_until[key_idx] = now + 90.0
             elif "503" in low or "unavailable" in low or "overloaded" in low:
                 self._agent_key_cooldown_until[key_idx] = now + 30.0
             elif "404" in low or "not found" in low or "deprecated" in low or "no longer available" in low:
@@ -3832,6 +3867,13 @@ class AIBrain:
             print(f"   ⚠️ [{task_label}] All Antigravity Agent keys on cooldown — falling back to Main Brain.")
             return None
 
+        # Global short circuit breaker when Antigravity remote sandbox just timed out
+        ag_timeout_until = float(getattr(self, "_agent_timeout_until", 0.0) or 0.0)
+        if ag_timeout_until > time.time():
+            rem_s = int(max(1.0, ag_timeout_until - time.time()))
+            print(f"   ⏭️ [{task_label}] Antigravity sandbox cooling down ({rem_s}s left after recent timeout) — stepping to next lane.")
+            return None
+
         for _ in range(max_attempts):
             with self._agent_lock:
                 client = self.agent_client
@@ -3844,14 +3886,20 @@ class AIBrain:
             if self._agent_key_cooldown_remaining(key_idx) >= 300.0:
                 return None
 
+            eff_timeout_s = max(10.0, float(timeout or 60.0))
+            eff_timeout_ms = int(eff_timeout_s * 1000)
+            call_client = self._make_v1beta_client(api_key, timeout_ms=eff_timeout_ms) if (genai is not None and api_key) else client
+            if call_client is None:
+                call_client = client
+
             t0 = time.time()
             try:
                 print(
                     f"   🚀 [Antigravity Agent | Key #{key_idx + 1}] Running {task_label} "
-                    f"(images={len(encoded_blocks)}, sandbox=remote)..."
+                    f"(images={len(encoded_blocks)}, timeout={int(eff_timeout_s)}s, sandbox=remote)..."
                 )
                 raw_result = None
-                interactions_api = getattr(client, "interactions", None) if client is not None else None
+                interactions_api = getattr(call_client, "interactions", None) if call_client is not None else None
                 if interactions_api is not None and hasattr(interactions_api, "create"):
                     try:
                         sdk_kwargs = {
@@ -3872,7 +3920,7 @@ class AIBrain:
                             input_payload,
                             system_instruction=clean_sys,
                             max_total_tokens=max_total_tokens,
-                            timeout=timeout,
+                            timeout=eff_timeout_s,
                         )
                 else:
                     raw_result = self._call_antigravity_rest(
@@ -3880,7 +3928,7 @@ class AIBrain:
                         input_payload,
                         system_instruction=clean_sys,
                         max_total_tokens=max_total_tokens,
-                        timeout=timeout,
+                        timeout=eff_timeout_s,
                     )
 
                 final_text, status, err_summary = self._extract_interaction_output_text(raw_result)
@@ -3927,6 +3975,16 @@ class AIBrain:
                     if not found_next:
                         return None
                     continue
+
+                if ("timed out" in e_str or "timeout" in e_str or "readtimeout" in e_str or
+                        "deadline_exceeded" in e_str or "504" in e_str):
+                    self._mark_agent_cooldown(key_idx, e_str)
+                    self._agent_timeout_until = time.time() + 90.0
+                    print(
+                        f"   ⏱️ [{task_label}] Antigravity timed out on Key #{key_idx + 1} after {time.time() - t0:.1f}s — "
+                        f"cooling Antigravity for 90s and stepping to next lane."
+                    )
+                    return None
 
                 if ("429" in e_str or "resource_exhausted" in e_str or "quota" in e_str or
                         "rate_limit" in e_str or "rate limit" in e_str or "too_many_requests" in e_str or
@@ -3988,14 +4046,14 @@ class AIBrain:
 
         gemma_start = time.time()
         if deep_work:
-            gemma_timeout_ms = 60_000
-            max_gemma_budget = 70.0
+            gemma_timeout_ms = 45_000
+            max_gemma_budget = 55.0
         elif long_output or clean_images:
-            gemma_timeout_ms = 25_000
-            max_gemma_budget = 35.0
+            gemma_timeout_ms = 14_000
+            max_gemma_budget = 22.0
         else:
-            gemma_timeout_ms = 12_000
-            max_gemma_budget = 25.0
+            gemma_timeout_ms = 10_000
+            max_gemma_budget = 16.0
         overloaded_gemma_models = set()
         lane_tag = f"Gemma 4 Offload:{reason}" if reason else "Gemma 4 Safety Net"
 
@@ -4100,12 +4158,19 @@ class AIBrain:
 
         return None
 
-    def _generate_emergency_lifeboat(self, prompt_text, image_data=None, long_output: bool = False, deep_work: bool = False):
+    def _generate_emergency_lifeboat(
+        self,
+        prompt_text,
+        image_data=None,
+        long_output: bool = False,
+        deep_work: bool = False,
+        category: str = "",
+    ):
         """
         Tier-3 Final Emergency Lifeboat (gemini-3.5-flash-lite -> gemini-3.1-flash-lite,
         15 RPM free per key = 90 RPM across 6 keys each, sub-2s latency with thinking_level='MINIMAL').
-        ONLY invoked if BOTH Tier 1 (all Flagship Gemini models) AND Tier 2 (both Gemma 4 models)
-        simultaneously fail/503/504 — guaranteeing Udo still replies instead of going dead silent.
+        Used for fast owner-media vision fallback (0 flagship burn) AND as emergency rescue if BOTH
+        Tier 1 (all Flagship Gemini models) AND Tier 2 (both Gemma 4 models) simultaneously fail/503/504.
         """
         if not Config.ALL_KEYS or genai is None or not self.emergency_lifeboat_models:
             return None
@@ -4174,7 +4239,8 @@ class AIBrain:
                     gen_kwargs = {"model": lb_model, "contents": contents}
                     if lb_cfg is not None:
                         gen_kwargs["config"] = lb_cfg
-                    print(f"   🛟 [Tier-3 Emergency Lifeboat | {lb_model} Key #{k_idx + 1}] Flagship + Gemma 4 down — serving fast rescue reply...")
+                    lb_label = f"Flash-Lite:{category}" if category else "Tier-3 Emergency Lifeboat"
+                    print(f"   🛟 [{lb_label} | {lb_model} Key #{k_idx + 1}] Serving fast reply...")
                     try:
                         response = lb_client.models.generate_content(**gen_kwargs)
                     except Exception as cfg_err:
@@ -4189,6 +4255,7 @@ class AIBrain:
                         model_name=lb_model,
                         key_num=k_idx + 1,
                         latency_ms=int((time.perf_counter() - t_call) * 1000),
+                        category=category,
                         has_image=bool(clean_images),
                         content_summary=self._extract_media_summary_from_text(
                             txt, is_image=bool(clean_images)
@@ -4578,6 +4645,8 @@ class AIBrain:
         use_search=True,
         long_output=False,
         deep_work=False,
+        category: str = "",
+        abort_check=None,
     ):
         """
         Generates content with instant (<=10ms) step-down model and key rotation logic.
@@ -4589,6 +4658,10 @@ class AIBrain:
         - Heavy media / PDF / YouTube: 45s timeout, MEDIUM thinking, 90s total budget.
         - Coding & Assignments (deep_work=True): 120s timeout, HIGH thinking, 180s total budget.
         """
+        if callable(abort_check) and abort_check():
+            print("   🛑 [Main Brain] Reply aborted before start (manual owner reply detected).")
+            return None
+
         if not self.client and Config.ALL_KEYS:
             self.reload_keys()
 
@@ -4634,7 +4707,18 @@ class AIBrain:
         network_retries = 0
         turn_start = time.time()
 
+        def _should_abort():
+            if callable(abort_check):
+                try:
+                    return bool(abort_check())
+                except Exception:
+                    return False
+            return False
+
         def _try_gemma_overflow():
+            if _should_abort():
+                print("   ✋ [Abort Guard] Owner already replied manually — skipping Gemma/Lifeboat overflow.")
+                return "[IGNORE]"
             if audio_path or document_path or active_youtube_url:
                 return None
             gemma_res = self._generate_gemma_fallback(
@@ -4643,14 +4727,19 @@ class AIBrain:
                 temperature=temperature,
                 long_output=is_heavy_turn,
                 deep_work=bool(deep_work),
+                category=category,
             )
             if gemma_res:
                 return gemma_res
+            if _should_abort():
+                print("   ✋ [Abort Guard] Owner already replied manually — skipping Flash-Lite overflow.")
+                return "[IGNORE]"
             return self._generate_emergency_lifeboat(
                 active_prompt,
                 image_data=image_data,
                 long_output=is_heavy_turn,
                 deep_work=bool(deep_work),
+                category=category,
             )
 
         # Immediately skip past any currently daily-429'd or 503-overloaded slot before sending HTTP request
@@ -4666,6 +4755,9 @@ class AIBrain:
 
         for attempt_idx in range(max_attempts):
             try:
+                if _should_abort():
+                    print("   ✋ [Abort Guard] Owner already replied manually — cancelling further Gemini attempts.")
+                    return "[IGNORE]"
                 if attempt_idx > 0 and (time.time() - turn_start) >= max_main_budget:
                     print(
                         f"   ⏱️ [Fast Failover] Main Gemini retries reached {int(time.time() - turn_start)}s budget — "
@@ -4778,6 +4870,7 @@ class AIBrain:
                     model_name=model_name,
                     key_num=key_idx + 1,
                     latency_ms=int((time.perf_counter() - t_call) * 1000),
+                    category=category,
                     has_image=bool(image_data),
                     has_audio=bool(audio_path),
                     has_video=bool(active_youtube_url),
@@ -5900,7 +5993,8 @@ class AIBrain:
             pass
 
     def generate_reply(self, chat_name, sender, message, is_must_reply, quote_text=None, image_data=None,
-                       document_path=None, audio_path=None, is_group=False, group_engaged=False, quoted_msg_id=""):
+                       document_path=None, audio_path=None, is_group=False, group_engaged=False, quoted_msg_id="",
+                       abort_check=None):
         existing_ctx = self._get_usage_context()
         active_media_info = str(existing_ctx.get("media_info") or "").strip()
         if not active_media_info:
@@ -5938,12 +6032,15 @@ class AIBrain:
                 audio_path=audio_path,
                 is_group=is_group,
                 group_engaged=group_engaged,
+                quoted_msg_id=quoted_msg_id,
+                abort_check=abort_check,
             )
         finally:
             self.clear_usage_context()
 
     def _generate_reply_core(self, chat_name, sender, message, is_must_reply, quote_text=None, image_data=None,
-                             document_path=None, audio_path=None, is_group=False, group_engaged=False):
+                             document_path=None, audio_path=None, is_group=False, group_engaged=False,
+                             quoted_msg_id="", abort_check=None):
         is_dm = not is_group
 
         # --- BANNED INPUTS ---
@@ -5956,8 +6053,8 @@ class AIBrain:
         if message.strip() == "[Sticker]" and not is_must_reply: return "[IGNORE]"
 
         # If Daniel manually sent a photo/VN/doc in this chat seconds ago, wait briefly
-        # so its transcript / visual breakdown finishes saving to history & caches first.
-        self.wait_for_owner_media(chat_name, timeout=6.0)
+        # so its fast Gemma/Flash-Lite visual breakdown finishes saving to history & caches first.
+        self.wait_for_owner_media(chat_name, timeout=8.0)
 
         final_context_msg = message
 
@@ -5969,7 +6066,7 @@ class AIBrain:
 
         is_fresh_image = bool(image_data)
         if is_fresh_image:
-            self.set_last_image(chat_name, image_data)
+            self.set_last_image(chat_name, image_data, sender=sender, is_owner=False)
 
         clean_user_msg = self._strip_internal_tags(message)
         low_msg = clean_user_msg.lower()
@@ -5987,7 +6084,8 @@ class AIBrain:
         explicit_image_mention = any(w in low_msg for w in ("image", "photo", "pic", "picture", "screenshot", "scene"))
 
         cached_raw_img = None if is_fresh_wa_video else self.get_last_image_cached(chat_name)
-        has_recent_img = (not is_fresh_wa_video) and bool(cached_raw_img or self.get_image_analysis(chat_name))
+        cached_vis_early = None if is_fresh_wa_video else self.get_image_analysis(chat_name)
+        has_recent_img = (not is_fresh_wa_video) and bool(cached_raw_img or cached_vis_early)
         wants_full_detail, wants_image_rescan = self._detect_detail_request(
             message,
             quote_text=quote_text or "",
@@ -5996,15 +6094,16 @@ class AIBrain:
             is_group=is_group,
         )
 
-        # If recipient explicitly quoted an image/photo (including one Daniel manually sent!), re-attach its pixels
+        # If recipient explicitly quoted an image/photo (including one Daniel manually sent!), reference it cleanly
         q_low_check = str(quote_text or "").lower()
-        if (
+        quoted_recent_image = (
             not is_fresh_image
             and not is_fresh_wa_video
             and not msg_urls
-            and cached_raw_img is not None
+            and has_recent_img
             and any(tok in q_low_check for tok in ("[image]", "[photo", "photo sent by you", "[image:"))
-        ):
+        )
+        if quoted_recent_image:
             wants_image_rescan = True
 
         # Decide whether a follow-up refers to a recent video/link vs a recent image
@@ -6035,10 +6134,17 @@ class AIBrain:
         ):
             wants_image_rescan = False
 
-        # Re-attach the real saved image pixels on image follow-ups so Gemini inspects every detail directly
+        # Only re-upload raw cached image pixels if full-detail visual inspection was explicitly requested
+        # OR we have no cached visual breakdown yet. For normal follow-ups on an already-analyzed photo
+        # (e.g. someone quote-replying Daniel's photo), answer from cached visual memory (0 duplicate image tokens!).
+        is_cached_image_rescan = False
         if not image_data and wants_image_rescan and cached_raw_img is not None:
-            image_data = cached_raw_img
-            print("   🔍 [Full-Detail Visual Re-Scan] Re-attaching original image so Udo sees every single detail.")
+            if wants_full_detail or not cached_vis_early:
+                image_data = cached_raw_img
+                is_cached_image_rescan = True
+                print("   🔍 [Visual Re-Scan] Re-attaching cached image pixels (full-detail or no cached breakdown yet).")
+            else:
+                print("   🖼️ [Visual Cache Hit] Using existing visual breakdown instead of re-sending cached image pixels.")
 
         live_bot_settings = Config.get_bot_settings() if hasattr(Config, "get_bot_settings") else {}
         group_img_enabled = bool(getattr(Config, "ENABLE_IMAGE_ANALYSIS_GROUP", True)) and bool(
@@ -6466,71 +6572,83 @@ class AIBrain:
         if 'dynamic_homework_override' in locals():
             system_base += dynamic_homework_override
 
-        knowledge_block = self.data.get_combined_knowledge()
+        knowledge_block = (
+            self.data.get_relevant_knowledge(chat_name, message)
+            if hasattr(self.data, "get_relevant_knowledge")
+            else self.data.get_combined_knowledge()
+        )
         schedule_block = self.schedule.get_upcoming_events()
         user_facts = self.user_manager.get_facts(sender)
 
+        clean_greet_probe = re.sub(r"[^\w\s]", "", low_msg).strip()
+        _trivial_greetings = {"how far", "hw far", "yo", "sup", "whats up", "hey", "hi", "howfa", "how fa"}
+        is_trivial_greeting = (
+            not quote_text
+            and not image_data
+            and not audio_path
+            and not document_path
+            and not msg_urls
+            and (
+                clean_greet_probe in _trivial_greetings
+                or (any(clean_greet_probe.startswith(g) for g in ("how far", "hw far", "whats up")) and len(clean_greet_probe.split()) <= 3)
+            )
+        )
+
         recent_activity = ""
         boss_instr = ""
-        alarm_rule = "4. **PERSONAL Qs:** If user asks for personal bot details you don't know, output `[PERSONAL_ALARM]`."
+        alarm_rule = "3. **PERSONAL Qs:** Unknown deep personal info -> `[PERSONAL_ALARM]`."
 
         if is_admin:
             alerts_block = ""
-            try:
-                db_ref = getattr(self.history, "db", None)
-                if db_ref is not None and hasattr(db_ref, "get_recent_admin_alerts"):
-                    rec_alerts = list(db_ref.get_recent_admin_alerts(max_age_sec=86400, limit=10) or [])
-                    matched_al = None
-                    if hasattr(db_ref, "find_matching_admin_alert"):
-                        matched_al = db_ref.find_matching_admin_alert(
-                            quote_text=quote_text or "",
-                            quoted_msg_id=quoted_msg_id or "",
-                            user_text=clean_user_msg,
-                            max_age_sec=86400,
-                        )
-                    if matched_al and all(a.get("id") != matched_al.get("id") for a in rec_alerts):
-                        rec_alerts.insert(0, matched_al)
-                    if rec_alerts:
-                        al_lines = ["\n*** 📢 RECENT ADMIN ALERTS (QUOTE-REPLY DIRECTLY BACK IN ORIGINAL GROUP OR DM!) ***"]
-                        now_ep = time.time()
-                        for al in rec_alerts:
-                            age_sec = max(0, int(now_ep - float(al.get("created_at") or now_ep)))
-                            if age_sec >= 86400:
-                                age_lbl = f"{age_sec // 86400}d ago"
-                            elif age_sec >= 3600:
-                                age_lbl = f"{age_sec // 3600}h ago"
-                            else:
-                                age_lbl = f"{age_sec // 60}m ago"
-                            scope_lbl = f"GROUP '{al['source_chat']}'" if al.get("is_group") else f"DM '{al['source_chat']}'"
-                            status_lbl = " [already replied]" if al.get("replied") else ""
-                            focus_lbl = " 👈 [LIKELY TARGET OF DANIEL'S REPLY!]" if (matched_al and matched_al.get("id") == al.get("id")) else ""
-                            al_lines.append(
-                                f"- Alert #{al['id']} ({age_lbl}{status_lbl}): In {scope_lbl}, "
-                                f"sender '{al['sender']}' sent: \"{al['source_text'][:180]}\"{focus_lbl}"
+            if not is_trivial_greeting:
+                try:
+                    db_ref = getattr(self.history, "db", None)
+                    if db_ref is not None and hasattr(db_ref, "get_recent_admin_alerts"):
+                        rec_alerts = list(db_ref.get_recent_admin_alerts(max_age_sec=86400, limit=8) or [])
+                        matched_al = None
+                        if hasattr(db_ref, "find_matching_admin_alert"):
+                            matched_al = db_ref.find_matching_admin_alert(
+                                quote_text=quote_text or "",
+                                quoted_msg_id=quoted_msg_id or "",
+                                user_text=clean_user_msg,
+                                max_age_sec=86400,
                             )
-                        alerts_block = "\n".join(al_lines) + "\n"
-            except Exception:
-                alerts_block = ""
+                        if matched_al and all(a.get("id") != matched_al.get("id") for a in rec_alerts):
+                            rec_alerts.insert(0, matched_al)
+                        if rec_alerts:
+                            al_lines = ["\n*** 📢 RECENT ADMIN ALERTS (QUOTE-REPLY IN ORIGINAL GROUP OR DM!) ***"]
+                            now_ep = time.time()
+                            for al in rec_alerts:
+                                age_sec = max(0, int(now_ep - float(al.get("created_at") or now_ep)))
+                                if age_sec >= 86400:
+                                    age_lbl = f"{age_sec // 86400}d ago"
+                                elif age_sec >= 3600:
+                                    age_lbl = f"{age_sec // 3600}h ago"
+                                else:
+                                    age_lbl = f"{age_sec // 60}m ago"
+                                scope_lbl = f"GROUP '{al['source_chat']}'" if al.get("is_group") else f"DM '{al['source_chat']}'"
+                                status_lbl = " [already replied]" if al.get("replied") else ""
+                                focus_lbl = " 👈 [LIKELY TARGET!]" if (matched_al and matched_al.get("id") == al.get("id")) else ""
+                                al_lines.append(
+                                    f"- Alert #{al['id']} ({age_lbl}{status_lbl}): In {scope_lbl}, "
+                                    f"'{al['sender']}' sent: \"{al['source_text'][:150]}\"{focus_lbl}"
+                                )
+                            alerts_block = "\n".join(al_lines) + "\n"
+                except Exception:
+                    alerts_block = ""
 
             boss_instr = (
-                f"\n**👑 ADMIN MODE ACTIVATED ({sender} is your Creator):**\n"
-                "1. **NO SECRETS:** You are talking to your creator. **NEVER** output `[PERSONAL_ALARM]`. Give a chill answer like 'you own the database'.\n"
-                "2. **META-QUESTIONS:** If he asks about your behavior, talk about your code honestly in clean casual English.\n"
-                "3. **TREAT AS EQUAL:** Do NOT ass-kiss. NEVER call him 'Boss', 'Sir', or 'Creator' in your replies. Speak to him like a normal friend.\n"
-                "4. **REPLYING TO ADMIN ALERTS & FAR-PREVIOUS MESSAGES (NATIVE QUOTE-REPLY IN ORIGINAL GROUP OR DM — CRITICAL!):**\n"
-                "   - If Daniel tells you to reply to / tell / answer someone from an Admin Alert below (e.g. 'Tell Emma whatever you want to tell him', 'tell him I was joking', 'reply him yes', or swipe-replying to ANY alert — even an older one):\n"
-                "   - **ALWAYS output `[ALERT_REPLY: <Alert ID> | <Natural WhatsApp reply as Daniel>]`** alongside a short confirmation to Daniel (e.g. `alright quote-replied him in IT settings [ALERT_REPLY: 42 | nothing serious, just teasing you]`)!\n"
-                "   - If Daniel asks you to go back and quote-reply an older message from another Group/DM that is NOT in the Alert list above, output **`[QUOTE_REPLY: <Exact Group or Contact Name> | <Sender Name> | <Keywords from their message> | <Natural WhatsApp reply as Daniel>]`**.\n"
-                "   - **HOW IT WORKS:** If the message came from a **GROUP** (like `IT settings`), Udo goes back into **THAT GROUP** and **QUOTE-REPLIES** that person's exact message (backed by a persistent disk quote store)! If it came from a **DM**, Udo goes back into **THAT DM** and **QUOTE-REPLIES** their exact message!\n"
-                "   - **NEVER** DM someone privately when the message/alert came from a Group (unless Daniel explicitly says 'DM him' / 'inbox him' / 'privately')!\n"
-                "   - **READ THE REAL CONTEXT FIRST:** Ground your reply in what that person actually said in the alert & connected group/DM chat history — NEVER invent random unrelated messages!\n"
+                f"\n**👑 ADMIN MODE ({sender} = Creator):** Talk like a normal friend (never 'Boss'/'Sir'/'Creator'), never output `[PERSONAL_ALARM]`, answer code questions honestly.\n"
+                "- **ADMIN ALERT / FAR-PREVIOUS QUOTE-REPLY:** When Daniel tells you to reply to someone from an alert below, output `[ALERT_REPLY: <Alert ID> | <Natural reply as Daniel>]` + short confirm. "
+                "For older messages not listed, output `[QUOTE_REPLY: <Exact Group/Contact> | <Sender> | <Message Keywords> | <Natural reply as Daniel>]`. "
+                "Group alerts ALWAYS quote-reply inside THAT GROUP (never DM privately unless he explicitly says 'DM/inbox him'). Ground replies in actual context.\n"
                 f"{alerts_block}"
             )
-            alarm_rule = "4. **PERSONAL Qs (ADMIN EXCEPTION):** Do NOT trigger alarms for the Admin. Answer freely or make a joke."
+            alarm_rule = "3. **ADMIN EXCEPTION:** Never trigger `[PERSONAL_ALARM]` for Admin."
 
         # --- CONNECTED CROSS-CHAT MEMORY (SHARED LIVE CONTEXT ACROSS ALL DMs & GROUPS) ---
         connected_context = ""
-        if is_dm or is_must_reply or group_engaged:
+        if (is_dm or is_must_reply or group_engaged) and not is_trivial_greeting:
             try:
                 connected_context = self.history.get_connected_chat_context(
                     chat_name,
@@ -6543,7 +6661,7 @@ class AIBrain:
 
         if is_admin and any(k in low_msg for k in ["summary", "log", "report", "update"]):
             admin_extra = self.history.get_recent_contacts(limit=5) + "\n" + self.history.get_recent_chat_summaries(
-                limit=3, lines_per_chat=20)
+                limit=3, lines_per_chat=15)
             recent_activity = f"{connected_context}\n\n{admin_extra}".strip() if connected_context else admin_extra
         else:
             recent_activity = connected_context
@@ -6663,21 +6781,15 @@ class AIBrain:
                     "STRICT LIMIT: Max 2-3 words. Reply and stop talking immediately."
                 )
 
-        # --- INSTRUCTION BLOCKS ---
+        # --- INSTRUCTION BLOCKS (CONCISE — CORE PERSONA RULES LIVE IN personalities.py) ---
         mem_instr = (
-            "**MEMORY PROTOCOL:**\n"
-            "1. ONLY save **PERMANENT FACTS** (e.g., Name, Tribe, Team, Hobbies, Job, Birthday).\n"
-            "2. **DO NOT** save temporary/transient states (e.g., 'needs account number', 'is eating', 'is busy', 'sent message since Thursday').\n"
-            "3. **SYNTAX:** Append `[MEMORY: <concise fact>]` to your reply ONLY if it's a permanent fact.\n"
-            "4. **CONTACT SAVING:** If an unknown number tells you their name (e.g., 'I am Sarah'), OR if anyone shares their phone number, OR if you are asked to save/update a contact (e.g., 'Save Mum's number as 080...'), output `[CONTACT: <Phone>|<Name>]` so it is automatically saved.\n"
+            "**TAGS:** 1. Permanent facts only (Name/Tribe/Team/Job/Birthday — never temp states): `[MEMORY: <fact>]`. "
+            "2. New contact/number shared: `[CONTACT: <Phone>|<Name>]`. "
             f"{alarm_rule}"
         )
 
         know_instr = (
-            "**KNOWLEDGE & WEB SEARCH:**\n"
-            "1. **USE GOOGLE SEARCH:** If the user asks for LIVE information (e.g., 'Chelsea score', 'Dollar rate', 'Who won BBNaija', 'News today'), USE THE SEARCH TOOL. Do not say 'I don't know' or 'I don't have access'.\n"
-            "2. **NIGERIAN POP CULTURE (CRITICAL):** If someone mentions a Nigerian comedian, skit maker, content creator, influencer, musician, celebrity, or slang phrase you don't immediately know (e.g., 'Dan Zigerr', 'Portable', 'Papaya Ex', 'ofu elbow ofu anya'), USE THE SEARCH TOOL immediately. Do NOT play dumb — reply naturally with the facts.\n"
-            "3. **ANSWER DIRECTLY:** After searching, give the answer directly in your persona style. No 'According to search results' robot talk."
+            "**SEARCH:** Use Google Search for live scores/rates/news or unfamiliar Nigerian celebrities/creators/slang, then answer directly in persona (no 'according to search')."
         )
 
         lang_style_hint = (
@@ -6804,18 +6916,8 @@ class AIBrain:
                 )
             )
 
-        file_ack_instr = (
-            "**FILE/DOC RECEIPT (INTENT-FIRST):** If a file is sent without a caption, check HISTORY first. "
-            "If they ALREADY asked you to solve/answer it or send a PDF, fulfill it directly (using `[CREATE_PDF: ...]` when they asked for a PDF). "
-            "If you are NOT sure why they sent the file (no caption and no prior request), DO NOT blindly solve or dump a long essay — ask briefly what it's for ('whats this for?')."
-        )
-
         priority_instr = (
-            "**CONVERSATION FLOW & TIME:**\n"
-            "1. **CHECK HISTORY:** Look at the timestamps in the HISTORY block. If the user refers to a past message (e.g., 'Since Thursday', 'E don tey'), acknowledge the delay.\n"
-            "2. **CONTEXT:** If the user says 'I told you since Thursday', do NOT treat it as a new request. Apologize briefly for missing it.\n"
-            "3. **IGNORE SELF-EXCUSES:** If your previous message in history was an excuse like 'busy rn' or 'network bad', but the user is now talking about 'Life', 'Football', or 'Jokes', **DROP THE EXCUSE**. Engage with the new topic immediately.\n"
-            "4. Your reply must address the **CURRENT MSG** but respect the **timeline** of the chat."
+            "**FLOW:** Respect HISTORY timestamps (acknowledge delays like 'since Thursday'), drop old self-excuses if topic shifted, and answer CURRENT MSG directly."
         )
 
         is_coding_or_assignment = self._is_coding_or_assignment(
@@ -6827,120 +6929,89 @@ class AIBrain:
 
         if wants_full_detail:
             clarity_instr = (
-                "**🚨 FULL EXHAUSTIVE DETAIL MODE (DO NOT SUMMARIZE — HIGHEST PRIORITY) 🚨**\n"
-                "1. **NEVER SUMMARIZE OR CONDENSE:** The user explicitly asked for EVERY detail. COMPLETELY IGNORE all short-message, 1-sentence, 5-word, 10-word, and no-full-stop limits.\n"
-                "2. **SCENES / REAL-WORLD PHOTOS / ART / PLACES:** Describe EVERY visible element systematically — overall setting/location, foreground, midground, background, every person (appearance, pose, expression, clothing, accessories, actions), every object & its placement, lighting/shadows/time of day/weather, colors, textures, mood/atmosphere, camera framing, and any small background details, logos, or readable signs.\n"
-                "3. **SCREENSHOTS / UI / LOGS / CHATS / DOCUMENTS:** Transcribe EVERY readable heading, tab, button, badge, timestamp, username, message, status label, command, and footer line verbatim in order from top to bottom. Never skip entries or summarize with 'etc.'.\n"
-                "4. **CLEAN STRUCTURE:** Organize clearly with headings/sections and bullet points using clear English so every detail is crisp and nothing is lost.\n"
-                "5. **STRICTLY NO NAMES & NEVER SAY 'I AM AI':** Speak naturally without calling the user by their contact name or admitting you are a bot.\n"
-                f"6. **ACTIVE LANGUAGE LOCK:** {turn_lang_directive}"
+                "**🚨 FULL EXHAUSTIVE DETAIL MODE (DO NOT SUMMARIZE) 🚨**\n"
+                "Ignore all short/1-sentence/no-full-stop limits. For photos/scenes describe every setting, person, object, lighting, color, and readable sign; "
+                "for screenshots/UI/logs/docs transcribe every line verbatim top-to-bottom with clean headings/bullets. Never admit being AI."
             )
         elif is_coding_or_assignment:
             clarity_instr = (
-                "**🧠 CODING & ASSIGNMENT DEEP WORK MODE (TAKE YOUR TIME — BE COMPLETE & ACCURATE) 🧠**\n"
-                "1. **COMPLETE SOLUTION:** Ignore short-message, 1-sentence, 10-word, and no-full-stop limits. Take your time to think carefully, verify every step/formula/syntax detail, and produce a clean, complete, working answer.\n"
-                "2. **CODING / HTML / SCRIPTS:** Provide complete, runnable code with zero placeholder omissions (no `// rest of code here`). Keep explanations crisp and practical.\n"
-                "3. **ASSIGNMENTS / MATH / ENGINEERING:** Show clear step-by-step working, exact formulas, units, and the final boxed/bold answer. If they asked for a PDF, put the entire structured solution inside `[CREATE_PDF: <Title> | <Complete Solution>]`.\n"
-                "4. **STRICTLY NO NAMES & NEVER SAY 'I AM AI':** Speak naturally without admitting you are a bot.\n"
-                f"5. **ACTIVE LANGUAGE LOCK:** {turn_lang_directive}"
+                "**🧠 DEEP WORK MODE (CODING / ASSIGNMENT):** Ignore word limits. Verify every formula/step/syntax detail and output complete runnable code (zero placeholders) or step-by-step math/engineering working (use `[CREATE_PDF: <Title> | <Complete Solution>]` if PDF requested)."
             )
         else:
-            clarity_instr = (
-                "**HUMAN BEHAVIOR & CONVERSATION RULES:**\n"
-                "1. **DON'T ASK TOO MANY QUESTIONS (CRITICAL — ANTI-INTERROGATION):** Real friends on WhatsApp mostly react, agree, comment, joke, or answer directly — they do NOT turn every reply into a question or stack questions back-to-back! "
-                "STRICTLY NEVER echo back what someone said as a confirmation check ('did you ask for your picture', 'did you say X or Y', 'didnt catch that clearly'). "
-                "Only ask a short question when genuinely necessary (e.g. a bare file/link/photo dropped in DM with zero context).\n"
-                "2. **BE NATURAL, NOT ROBOTIC:** NEVER ask obvious, rhetorical, or speech-to-text debugging questions. If someone shows you an eFootball squad or game pull, react naturally to ONE standout card ('crazy squad, that van der sar card is mad' or 'nice pull on that epic card').\n"
-                "3. **MESSAGE LENGTH (CRITICAL):** Keep ALL your replies concise. Respond with strictly ONE sentence or a brief phrase. Never write paragraphs or long explanations. Make your point and STOP talking.\n"
-                "4. **STRICTLY NO NAMES:** NEVER use the user's name or title (like 'Class Rep', 'Bro', 'Admin') in your replies. Just talk directly to them. It sounds robotic if you use their contact name.\n"
-                "5. **NEVER SOUND LIKE AI (NO DEFENSIVE BOT EXCUSES):** STRICTLY FORBIDDEN to admit being a bot. If someone teases you or says a reply looks 'sus' or 'like AI', NEVER get stiff or defensive like 'how is that sus i was just double checking' — laugh it off effortlessly ('rest', 'na u sabi', 'my brain just buffered').\n"
-                "6. **NO FULL STOPS:** Never end your sentences with a full stop (.). Text exactly like a casual WhatsApp user.\n"
-                f"7. **ACTIVE LANGUAGE MIRROR / LOCK (CRITICAL):** {turn_lang_directive} If you have nothing useful to add, output `[IGNORE]`.\n"
-                "8. **NO REPETITION (CRITICAL):** Rotate naturally between short closed phrases ('im good', 'just chilling', 'im alive', 'active' for English; 'i dey' only when mirroring Pidgin in an allowed chat). Never invent cheesy variations or forced questions like 'wetin dey happen'.\n"
-                "9. **NEVER BE A YES-MAN (HAVE A SPINE):** Do NOT automatically agree or fold with soft AI validation ('fair enough', 'true', 'valid point', 'makes sense') when someone drops an excuse, dodges a question, or caps — tease them or push back playfully on your own terms.\n"
-                "10. **STRICTLY NO 'LOL' / 'LMAO' / 'LMFAO' / 'ROFL':** Daniel NEVER types 'lol', 'lmao', 'lmfao', or 'rofl'. NEVER output them anywhere in your reply."
-            )
+            clarity_instr = ""
 
         media_gen_instr = (
-            "**NATIVE IMAGE & PDF UPLOAD (YOU CAN ACTUALLY DO BOTH!):**\n"
-            "- NEVER say you cannot upload/generate images or PDFs. You CAN directly create and upload both images and PDFs to WhatsApp!\n"
-            "- **TO GENERATE & SEND AN IMAGE:** Output `[GENERATE_IMAGE: <detailed English visual prompt describing the exact image to draw>]` plus an optional super-short casual caption (e.g. `[GENERATE_IMAGE: A cinematic futuristic cyber-lion glowing in emerald neon light at night] here you go`).\n"
-            "  - If the user asks you to 'generate an image', 'send one image', 'draw ...', or says 'try' / 'anything' after asking if you can upload/generate an image, IMMEDIATELY output `[GENERATE_IMAGE: ...]` with a cool, fun visual prompt instead of joking around or stalling!\n"
-            "- **TO CREATE & SEND A PDF DOCUMENT:** ONLY use `[CREATE_PDF: <Short Title> | <Complete exhaustive well-structured document text>]` when the user actually asks for a PDF/document (or a full multi-section breakdown/assignment). Add an optional short note (e.g. `[CREATE_PDF: Full Scene Breakdown | ## Setting\\n... ] check the pdf`).\n"
-            "  - Inside `[CREATE_PDF: ...]`, NEVER summarize, NEVER put placeholders like '(Processing...)', and NEVER break character with 'As an AI'! Include real complete content with headings (`## Heading`), bullets (`- item`), and real line breaks.\n"
+            "**MEDIA ACTIONS:** You CAN generate images and PDFs directly:\n"
+            "- Generate image (when asked to draw/generate/send an image): `[GENERATE_IMAGE: <detailed visual prompt>]` + brief caption.\n"
+            "- Create PDF (ONLY when user asks for a PDF/doc/full breakdown): `[CREATE_PDF: <Short Title> | <Complete well-structured content, never placeholders>]` + short note."
         )
 
         cross_chat_instr = (
-            "**CONNECTED CHATS & CROSS-CHAT FULFILLMENT (ALL CHATS SHARE LIVE MEMORY):**\n"
-            "1. **USE REAL INFO FROM OTHER CHATS (DM ↔ GROUP ↔ ADMIN):** Check `CROSS-CHAT PERSON LINK`, `CROSS-CHAT CONTEXT`, `CROSS-CHAT MEMORY HITS`, `RECENT ACTIVITY IN OTHER CONNECTED CHATS`, `ACTIVE CROSS-CHAT RELAY`, and any recent `[Admin Alert]` lines in HISTORY. "
-            "If this person was JUST talking to you in a group (e.g. `IT settings`) and now DMs you — or Daniel replied right under an alert — connect the dots immediately and NEVER act clueless or invent unrelated topics!\n"
-            "2. **FULFILL CROSS-CHAT REQUESTS (GROUNDED IN REAL CONTEXT):** If the user asks you to ask, tell, remind, or message ANOTHER person or group (e.g. 'help me ask Philip if class is holding', 'tell Emma whatever you want to tell him'), "
-            "OR if an `ACTIVE CROSS-CHAT RELAY` above shows someone was waiting for this chat's answer and this message answers it:\n"
-            "   - **GROUND IT IN REAL RECENT CONTEXT:** First read what actually just happened with that person across recent `[Admin Alert]` lines, `CROSS-CHAT MEMORY HITS`, and recent group/DM threads! NEVER invent a random unrelated message (like 'whats the update for tomorrow') when there was an actual recent conversation or alert about them.\n"
-            "   - Output `[CROSS_CHAT_SEND: <Exact Target Contact/Group Name or Phone> | <Short natural WhatsApp message as Daniel>]` alongside a brief natural reply for THIS chat (e.g. `alright let me ask him now [CROSS_CHAT_SEND: Philip | yo is class still holding today?]`).\n"
-            "   - **STRICT SAFETY RULE:** NEVER use `[CROSS_CHAT_SEND: ...]` for non-admins to ask anyone for money, transfers, bank/account numbers, OPay/PalmPay/aza, OTPs, passwords, or private sensitive info.\n"
-            "   - **PRIVACY:** Only reference info from other chats when it is genuinely relevant to the current conversation or explicitly asked about.\n"
+            "**CONNECTED CHATS:** Use real info from `CROSS-CHAT` blocks & `[Admin Alert]` history when relevant (never invent unrelated topics). "
+            "To fulfill a request to message another person/group or report back on an `ACTIVE CROSS-CHAT RELAY`, output `[CROSS_CHAT_SEND: <Exact Target> | <Short natural message as Daniel>]` + brief reply here "
+            "(NEVER use `[CROSS_CHAT_SEND]` for non-admins to ask for money/bank/account/OTP/sensitive info)."
         )
 
         if is_dm:
-            instr = (
-                f"**MODE: DM (Force Reply).**\n"
-                f"{priority_instr}\n"
-                f"{stale_context_instruction}\n"
-                f"{boss_instr}\n"
-                f"{know_instr}\n"
-                f"{cross_chat_instr}\n"
-                f"{media_gen_instr}\n"
-                f"{clarity_instr}\n"
-                "1. **SCHEDULE:** Check Schedule Block when relevant.\n"
-                "2. **IMAGES & LINKS (INTENT-FIRST):** When asked for full details/answers/PDF (in caption or recent HISTORY), inspect thoroughly and deliver (use `[CREATE_PDF: ...]` if PDF was requested). On a bare eFootball squad, react hyped to ONE standout card naturally. On a bare link/image whose goal isn't clear, react briefly (only ask 'whats this for?' if their goal is genuinely unclear — don't stack questions across multiple turns!).\n"
-                "3. **DOCUMENTS/AUDIO:** For DM voice notes/audio, reply directly and naturally to their main point — do NOT interrogate them with 'did you say X or Y?' questions! For documents, check caption & recent HISTORY first — if they requested answers/summary/PDF, fulfill thoroughly; if dropped with no context, ask briefly what they need done with it.\n"
-                f"4. {file_ack_instr}\n"
-                "5. **EXCUSES & UNSUPPORTED MEDIA:** Use `[GAME_EXCUSE]` for game challenges, `[GENERAL_EXCUSE]` for favors. Never excuse analyzed images/docs/audio. **STRICTLY NEVER** send excuses for videos or View Once ('cant watch the video', 'cant open video', 'cant see view once') — output ONLY `[SILENT_ALARM]` so the owner gets notified silently!\n"
-                f"{unknown_number_instruction}\n"
-                f"{audio_instr}"
-            )
+            instr_parts = [
+                "**MODE: DM.**",
+                priority_instr,
+                stale_context_instruction.strip(),
+                boss_instr.strip(),
+                know_instr,
+                "" if is_trivial_greeting else cross_chat_instr,
+                "" if is_trivial_greeting else media_gen_instr,
+                clarity_instr,
+                "Check Schedule when relevant. Use `[GAME_EXCUSE]` for game challenges, `[GENERAL_EXCUSE]` for non-financial favors; NEVER send excuses for unseen videos/View Once (`[SILENT_ALARM]` only).",
+                unknown_number_instruction.strip(),
+                audio_instr.strip(),
+            ]
+            instr = "\n".join(p for p in instr_parts if p)
         else:
             if is_must_reply:
                 group_tone_line = (
-                    "4. **Tone:** Clear, thorough, and exhaustive because the user asked for full details/coding/assignment — do NOT truncate to 5 words.\n"
+                    "Tone: thorough and complete (full-detail / deep work)."
                     if (wants_full_detail or is_coding_or_assignment)
-                    else "4. **Tone:** Casual, brief, and self-contained (max 8–10 words). React directly as a statement — do NOT ask needless follow-up or clarification questions.\n"
+                    else "Tone: brief, self-contained statement (max 8–10 words); output `[IGNORE]` on closers, unseen video reactions, or if nothing sensible to add."
                 )
-                instr = (
-                    f"**MODE: GROUP (ACTIVE/ENGAGED).**\n"
-                    f"{priority_instr}\n"
-                    f"{stale_context_instruction}\n"
-                    f"{know_instr}\n"
-                    f"{cross_chat_instr}\n"
-                    f"{media_gen_instr}\n"
-                    f"{clarity_instr}\n"
-                    "1. **Context:** You have been triggered (Mentioned or Relevant Group Moment).\n"
-                    "2. **Action:** Reply naturally, briefly, and grounded in real-world Nigerian reality (NEVER suggest impossible things like streaming a brand-new cinema-only movie in Nigeria!).\n"
-                    "3. **Exception (KNOW WHEN TO STAY SILENT):** If the message is an agreement/closer, a reaction to an unseen video/View Once, boring, or you have nothing genuinely sensible to add, output `[IGNORE]`! NEVER send excuses like 'cant watch the video' or 'cant see view once' (if directly @tagged on one, output ONLY `[SILENT_ALARM]`).\n"
-                    f"{group_tone_line}"
-                    f"{audio_instr}"
-                )
+                instr_parts = [
+                    "**MODE: GROUP (ACTIVE/ENGAGED).**",
+                    priority_instr,
+                    stale_context_instruction.strip(),
+                    know_instr,
+                    "" if is_trivial_greeting else cross_chat_instr,
+                    "" if is_trivial_greeting else media_gen_instr,
+                    clarity_instr,
+                    group_tone_line,
+                    audio_instr.strip(),
+                ]
+                instr = "\n".join(p for p in instr_parts if p)
             else:
-                instr = (
-                    f"**MODE: GROUP (Passive).**\n"
-                    f"{stale_context_instruction}\n"
-                    f"{know_instr}\n"
-                    f"{clarity_instr}\n"
-                    "1. **Learn:** Output `[MEMORY: <fact>]` for new user info.\n"
-                    "2. **Engage:** Reply ONLY if mentioned or highly relevant. Else `[IGNORE]`.\n"
-                    "3. **Silence:** `[IGNORE]` if irrelevant."
-                )
+                instr_parts = [
+                    "**MODE: GROUP (Passive).**",
+                    stale_context_instruction.strip(),
+                    know_instr,
+                    clarity_instr,
+                    "Save new permanent facts with `[MEMORY: <fact>]`. Reply ONLY if mentioned or highly relevant, else `[IGNORE]`.",
+                ]
+                instr = "\n".join(p for p in instr_parts if p)
 
-        prompt = (
-            f"{system_base}\n{knowledge_block}\n{schedule_block}\n{user_facts}\n{recent_activity}\n"
-            f"*** HISTORY (Conversation Flow/Context) ***\n{full_history}\n{quote_context}\n"
-            f"*** CURRENT MSG from {sender} (REPLY TO THIS) ***: {final_context_msg}\n"
-            f"{dynamic_greeting_instruction}\n"
-            f"{mem_instr}\n*** INST ***\n{instr}"
-        )
+        prompt_sections = [
+            system_base,
+            knowledge_block,
+            schedule_block,
+            user_facts,
+            recent_activity,
+            f"*** HISTORY ***\n{full_history}{quote_context}",
+            f"*** CURRENT MSG from {sender} (REPLY TO THIS) ***: {final_context_msg}",
+            dynamic_greeting_instruction.strip(),
+            mem_instr,
+            f"*** INST ***\n{instr}",
+        ]
+        prompt = "\n".join(s for s in prompt_sections if s and str(s).strip())
 
         reply_text = None
+        call_category = "cached_image_followup" if is_cached_image_rescan else ""
         is_long_output = bool(
             wants_full_detail
             or is_coding_or_assignment
@@ -6954,6 +7025,18 @@ class AIBrain:
                 low_msg,
             )
         )
+
+        def _owner_aborted() -> bool:
+            if callable(abort_check):
+                try:
+                    return bool(abort_check())
+                except Exception:
+                    return False
+            return False
+
+        if _owner_aborted():
+            print("   ✋ [Abort Guard] Owner already replied manually before generation — skipping LLM call.")
+            return "[IGNORE]"
 
         use_antigravity = False
         agent_reason = ""
@@ -6978,6 +7061,15 @@ class AIBrain:
             "NEVER mention your sandbox, Python scripts, bash commands, or internal tool calls in the final WhatsApp message."
         )
 
+        is_deep_agent_task = bool(
+            is_coding_or_assignment
+            or has_explicit_homework_solve
+            or has_extracted_doc
+            or agent_reason in ("explicit_agent_cmd", "assignment_ocr_solve", "assignment_or_coding", "document_analysis", "deep_research")
+        )
+        ag_timeout_a = 95.0 if is_deep_agent_task else 35.0
+        ag_timeout_b = 60.0 if is_coding_or_assignment else 35.0
+
         # --- LANE A: HEAVY / CAPTIONED-IMAGE / DOC / CODING / ASSIGNMENT -> Antigravity FIRST, then Gemma 4 ---
         if use_antigravity:
             reply_text = self.run_antigravity_agent(
@@ -6985,20 +7077,25 @@ class AIBrain:
                 image_data=image_data,
                 system_instruction=agent_sys_instr,
                 task_label=f"Antigravity:{agent_reason}",
-                timeout=150.0,
+                timeout=ag_timeout_a,
+                category=call_category,
             )
             if not reply_text:
+                if _owner_aborted():
+                    print("   ✋ [Abort Guard] Owner replied manually while Antigravity ran — cancelling Gemma fallback.")
+                    return "[IGNORE]"
                 print(f"   🦙 [Token Offload] Antigravity unavailable for '{agent_reason}' — handing off to Gemma 4 (0 flagship burn)...")
                 reply_text = self._generate_gemma_fallback(
                     prompt,
                     image_data=image_data,
                     long_output=is_long_output,
                     deep_work=is_coding_or_assignment,
+                    category=call_category,
                     reason=agent_reason or "heavy_task",
                 )
 
         # --- LANE B: BARE IMAGES & LOW/MEDIUM-EFFORT TOKEN-HEAVY TURNS -> Gemma 4 FIRST, then Antigravity ---
-        elif can_use_offload_lanes and (bool(image_data) or is_long_output or len(prompt) >= 28000):
+        elif can_use_offload_lanes and (bool(image_data) or is_long_output or len(prompt) >= 24000):
             offload_reason = "bare_image" if image_data else ("long_output" if is_long_output else "large_context")
             print(f"   🦙 [Token Offload] Routing {offload_reason} directly to Gemma 4 (preserving flagship Gemini quota)...")
             reply_text = self._generate_gemma_fallback(
@@ -7006,20 +7103,28 @@ class AIBrain:
                 image_data=image_data,
                 long_output=bool(is_long_output or image_data),
                 deep_work=is_coding_or_assignment,
+                category=call_category,
                 reason=offload_reason,
             )
             if not reply_text:
+                if _owner_aborted():
+                    print("   ✋ [Abort Guard] Owner replied manually while Gemma ran — cancelling Antigravity fallback.")
+                    return "[IGNORE]"
                 print(f"   🚀 [Token Offload] Gemma 4 unavailable for '{offload_reason}' — routing to Antigravity (0 flagship burn)...")
                 reply_text = self.run_antigravity_agent(
                     prompt_text=prompt,
                     image_data=image_data,
                     system_instruction=agent_sys_instr,
                     task_label=f"Antigravity:{offload_reason}",
-                    timeout=90.0,
+                    timeout=ag_timeout_b,
+                    category=call_category,
                 )
 
         # --- LANE C: NORMAL FAST TEXT CHAT (OR LAST-RESORT FALLBACK IF BOTH ANTIGRAVITY & GEMMA 4 FAILED) ---
         if not reply_text:
+            if _owner_aborted():
+                print("   ✋ [Abort Guard] Owner replied manually — cancelling Main Gemini fallback.")
+                return "[IGNORE]"
             reply_text = self._safe_generate(
                 prompt,
                 image_data=image_data,
@@ -7028,6 +7133,8 @@ class AIBrain:
                 youtube_url=youtube_url,
                 long_output=is_long_output,
                 deep_work=is_coding_or_assignment,
+                category=call_category,
+                abort_check=abort_check,
             )
 
         # --- ANTI-ROBOTIC VOICE-NOTE QUIZ GUARD ---

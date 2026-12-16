@@ -25,7 +25,7 @@ import time
 import traceback
 import urllib.parse
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 try:
@@ -63,10 +63,13 @@ FATAL_EVENT_FLAG = {"code": 0, "reason": ""}
 db = UdoDB()
 
 
+WAT_TZ = timezone(timedelta(hours=1))
+
+
 def record_activity(direction: str, contact: str, text: str):
     with ACTIVITY_LOCK:
         RECENT_ACTIVITY.appendleft({
-            "time": datetime.now().strftime("%H:%M:%S"),
+            "time": datetime.now(WAT_TZ).strftime("%H:%M:%S WAT"),
             "dir": direction,
             "contact": str(contact or "System")[:40],
             "text": str(text or "")[:240],

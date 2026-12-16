@@ -1450,6 +1450,7 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
             audio_path=active_audio_path,
             is_group=True,
             group_engaged=(is_engaged_group or is_mentioned),
+            abort_check=getattr(bot, "should_abort_reply", None),
         )
 
         if reply and "[IGNORE]" not in reply:

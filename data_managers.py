@@ -477,6 +477,61 @@ class DataManager:
             DataManager._load_contact_data()
         return DataManager._combined_knowledge_cache
 
+    def get_relevant_knowledge(self, chat_name: str = "", message: str = "", max_contacts: int = 12, max_chars: int = 1600) -> str:
+        """
+        Returns a token-efficient knowledge block for a single turn:
+        - Includes UNN course list only when the chat/message looks academic/school-related.
+        - Includes only contact-list rows relevant to the current chat/message (instead of dumping 300 rows every turn).
+        """
+        if DataManager._contact_df is None:
+            DataManager._load_contact_data()
+
+        parts = []
+        combined_low = f"{chat_name} {message}".lower()
+
+        academic_trigger = bool(
+            re.search(r"\b(?:[a-z]{3}\s?\d{3}|course|exam|test|quiz|lecture|class|assignment|homework|dept|department|unn|mechatronics|faculty|lab|project|gp|cgpa|result|carryover)\b", combined_low)
+        )
+        if academic_trigger and hasattr(Config, "COURSE_KNOWLEDGE"):
+            course_lines = [f"- {code}: {title}" for code, title in Config.COURSE_KNOWLEDGE.items()]
+            parts.append("*** UNN MECHATRONICS 300L COURSES ***\n" + "\n".join(course_lines))
+
+        df = DataManager._contact_df
+        if df is not None and not df.empty:
+            tokens = [t for t in re.findall(r"[a-z0-9]{3,}", combined_low) if len(t) >= 3]
+            matched_rows = []
+            if len(df) <= max_contacts:
+                matched_rows = [row for _, row in df.iterrows()]
+            elif tokens:
+                for _, row in df.iterrows():
+                    hay = " ".join(
+                        str(row.get(col, "") or "").lower()
+                        for col in ("Full Name", "WhatsApp Name", "Nicknames", "Post", "Phone Numbers")
+                    )
+                    if any(tok in hay for tok in tokens):
+                        matched_rows.append(row)
+                        if len(matched_rows) >= max_contacts:
+                            break
+            if matched_rows:
+                c_lines = ["*** RELEVANT CONTACTS ***"]
+                for row in matched_rows:
+                    name = str(row.get("Full Name", "Unknown"))
+                    wa_display = str(row.get("WhatsApp Name", "Unknown"))
+                    phone = str(row.get("Phone Numbers", "No Number"))
+                    post = str(row.get("Post", "Contact"))
+                    gender = str(row.get("Gender", "Unknown"))
+                    if phone == "nan":
+                        phone = "No Number"
+                    if wa_display == "nan":
+                        wa_display = "Unknown"
+                    if gender == "nan":
+                        gender = "Unknown"
+                    c_lines.append(f"- {name} ({wa_display}) | {gender} | {post} | {phone}")
+                parts.append("\n".join(c_lines))
+
+        out = "\n\n".join(parts)
+        return out[:max_chars] if len(out) > max_chars else out
+
 
 # --- 5. HISTORY MANAGER ---
 class HistoryManager:
@@ -554,10 +609,10 @@ class HistoryManager:
         query_text: str = "",
         sender: str = "",
         is_group: bool = False,
-        recent_chats_limit: int = 5,
-        lines_per_recent_chat: int = 6,
-        max_search_hits: int = 12,
-        max_chars: int = 4800,
+        recent_chats_limit: int = 3,
+        lines_per_recent_chat: int = 4,
+        max_search_hits: int = 8,
+        max_chars: int = 2400,
     ) -> str:
         """
         Connects ALL chats (DMs + Groups + Admin) into shared live memory:
@@ -793,12 +848,12 @@ class HistoryManager:
                 continue
             if len(pulse_blocks) >= recent_chats_limit:
                 break
-            # Deeper context (12 lines) for the top 2 hottest active chats so live group threads don't get cut off
-            depth = 12 if len(pulse_blocks) < 2 else lines_per_recent_chat
+            # Deeper context (8 lines) for the hottest active chat so live group threads stay fresh without bloating tokens
+            depth = 8 if len(pulse_blocks) < 1 else lines_per_recent_chat
             substantive = [ln for ln in lines if not ln.endswith(": [Sticker]")][-depth:]
             if substantive:
                 pulse_blocks.append(
-                    f"--- {c_name} ---\n" + "\n".join(ln[:220] for ln in substantive)
+                    f"--- {c_name} ---\n" + "\n".join(ln[:180] for ln in substantive)
                 )
 
         if pulse_blocks:
@@ -893,7 +948,7 @@ class HistoryManager:
 
         return final_output
 
-    def get_full_context(self, chat_name, limit=150, max_line_chars=650, max_total_chars=5500):
+    def get_full_context(self, chat_name, limit=150, max_line_chars=450, max_total_chars=3200):
         filename = f"{self._sanitize_filename(chat_name)}.txt"
         filepath = os.path.join(Config.LOGS_DIR, filename)
         if not os.path.exists(filepath):
@@ -908,7 +963,7 @@ class HistoryManager:
                     continue
                 # Preserve voice note transcripts and short media memories in full; trim giant HTML/code dumps
                 is_vn_mem = "[Voice Note" in ln or "[Photo Sent" in ln
-                cap = 1400 if is_vn_mem else max_line_chars
+                cap = 1100 if is_vn_mem else max_line_chars
                 if len(ln) > cap:
                     ln = ln[:cap].rstrip() + " ... [trimmed long message]"
                 cleaned.append(ln)
