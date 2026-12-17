@@ -1774,6 +1774,8 @@ class UdoDB:
         "ai_news_enabled": True,
         "ai_news_time_wat": "08:00",
         "ai_news_scope": "google_ai",
+        "ai_news_mode": "grounded_ai",
+        "ai_news_include_links": True,
     }
 
     @classmethod
@@ -1847,6 +1849,10 @@ class UdoDB:
                 out["ai_news_time_wat"] = f"{hh:02d}:{mm:02d}"
         if str(raw.get("ai_news_scope") or "").strip().lower() in ("google_ai", "all_ai"):
             out["ai_news_scope"] = str(raw["ai_news_scope"]).strip().lower()
+        if str(raw.get("ai_news_mode") or "").strip().lower() in ("grounded_ai", "raw_rss"):
+            out["ai_news_mode"] = str(raw["ai_news_mode"]).strip().lower()
+        if "ai_news_include_links" in raw:
+            out["ai_news_include_links"] = bool(raw.get("ai_news_include_links"))
         if "status_watch_contacts" in raw:
             raw_sw = raw.get("status_watch_contacts")
             if isinstance(raw_sw, str):

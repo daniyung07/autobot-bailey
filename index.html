@@ -1769,8 +1769,22 @@
                 <option value="all_ai">All Major AI (Google, OpenAI, TechCrunch)</option>
               </select>
             </div>
+            <div class="field-group">
+              <label class="field-label" for="ai-news-mode">Accuracy Mode</label>
+              <select id="ai-news-mode" style="width:100%;padding:0.5rem 0.65rem;border-radius:0.5rem;border:1.5px solid var(--border);background:var(--surface);color:var(--text);font-size:0.85rem;">
+                <option value="grounded_ai">Verified AI Summary (Temp 0 + Fact Guard)</option>
+                <option value="raw_rss">100% Official Headlines Only (Zero AI)</option>
+              </select>
+            </div>
           </div>
-          <div id="ai-news-last" class="sub" style="font-size:0.78rem;">Last sent: Not sent yet — tap <strong>Send AI News Now</strong> or text <code>udo ai news</code> on WhatsApp.</div>
+          <label class="toggle-row" for="ai-news-links">
+            <div>
+              <div class="field-label">🔗 Include Official Source Links</div>
+              <div class="sub">Attaches the verified <code>blog.google</code> / <code>deepmind.google</code> link under each bullet so you can tap to confirm any story.</div>
+            </div>
+            <input type="checkbox" id="ai-news-links" checked />
+          </label>
+          <div id="ai-news-last" class="sub" style="font-size:0.78rem;">Last sent: Not sent yet — tap <strong>Send AI News Now</strong> or text <code>udo ai news</code> (or <code>udo ai news raw</code>) on WhatsApp.</div>
           <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
             <button type="button" id="btn-save-ai-news" class="btn btn-primary btn-sm" onclick="saveAiNewsConfig()">Save AI News Schedule</button>
             <button type="button" id="btn-send-ai-news-now" class="btn btn-blue btn-sm" onclick="sendAiNewsNow()">Send AI News Now</button>
@@ -4101,6 +4115,8 @@
       const enEl = document.getElementById('ai-news-enabled');
       const tmEl = document.getElementById('ai-news-time');
       const scEl = document.getElementById('ai-news-scope');
+      const mdEl = document.getElementById('ai-news-mode');
+      const lkEl = document.getElementById('ai-news-links');
       const lastEl = document.getElementById('ai-news-last');
       if (!enEl) return;
       try {
@@ -4110,11 +4126,13 @@
         enEl.checked = Boolean(d.ai_news_enabled);
         if (tmEl && d.ai_news_time_wat) tmEl.value = d.ai_news_time_wat;
         if (scEl && d.ai_news_scope) scEl.value = d.ai_news_scope;
+        if (mdEl && d.ai_news_mode) mdEl.value = d.ai_news_mode;
+        if (lkEl && typeof d.ai_news_include_links === 'boolean') lkEl.checked = d.ai_news_include_links;
         updateAiNewsBadge(Boolean(d.ai_news_enabled));
         if (lastEl) {
           lastEl.textContent = d.last_sent_wat
             ? `Last sent: ${d.last_sent_wat}`
-            : 'Last sent: Not sent yet — tap Send AI News Now or text "udo ai news" on WhatsApp.';
+            : 'Last sent: Not sent yet — tap Send AI News Now or text "udo ai news" (or "udo ai news raw") on WhatsApp.';
         }
       } catch (e) {}
     }
@@ -4124,6 +4142,8 @@
       const enabled = Boolean(document.getElementById('ai-news-enabled')?.checked);
       const timeWat = (document.getElementById('ai-news-time')?.value || '08:00').trim();
       const scope = (document.getElementById('ai-news-scope')?.value || 'google_ai').trim();
+      const mode = (document.getElementById('ai-news-mode')?.value || 'grounded_ai').trim();
+      const includeLinks = Boolean(document.getElementById('ai-news-links')?.checked);
       showAiNewsNotice('', '');
       if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
       try {
@@ -4134,6 +4154,8 @@
             ai_news_enabled: enabled,
             ai_news_time_wat: timeWat,
             ai_news_scope: scope,
+            ai_news_mode: mode,
+            ai_news_include_links: includeLinks,
           }),
         });
         const d = await r.json().catch(() => ({}));
@@ -4159,19 +4181,21 @@
     async function sendAiNewsNow() {
       const btn = document.getElementById('btn-send-ai-news-now');
       const scope = (document.getElementById('ai-news-scope')?.value || 'google_ai').trim();
+      const mode = (document.getElementById('ai-news-mode')?.value || 'grounded_ai').trim();
+      const includeLinks = Boolean(document.getElementById('ai-news-links')?.checked);
       showAiNewsNotice('', '');
       if (btn) { btn.disabled = true; btn.textContent = 'Fetching & Sending...'; }
       try {
         const r = await apiFetch('/api/ai-news/send-now', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ scope }),
+          body: JSON.stringify({ scope, mode, include_links: includeLinks }),
         });
         const d = await r.json().catch(() => ({}));
         if (!r.ok || !d.ok) {
           showAiNewsNotice('', d.error || 'Could not send AI News right now.');
         } else {
-          showAiNewsNotice(d.message || 'Sent fresh AI News summary to Admin on WhatsApp!', '');
+          showAiNewsNotice(d.message || 'Sent verified AI News summary to Admin on WhatsApp!', '');
           showToast('AI News sent to WhatsApp!');
           const lastEl = document.getElementById('ai-news-last');
           if (lastEl && d.last_sent_wat) lastEl.textContent = `Last sent: ${d.last_sent_wat}`;

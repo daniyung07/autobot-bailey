@@ -255,7 +255,7 @@ def _is_token_report_command(text: str) -> bool:
 
 
 def _parse_ai_news_command(text: str):
-    """Returns scope override ('google_ai', 'all_ai', or '') if text is an AI News admin command, else None."""
+    """Returns dict {scope, mode, include_links} if text is an AI News admin command, else None."""
     low = re.sub(r"\s+", " ", str(text or "").strip().lower())
     if not low or len(low) > 64:
         return None
@@ -270,11 +270,11 @@ def _parse_ai_news_command(text: str):
     )
     if not any(clean == t or clean.startswith(t + " ") for t in exact_or_prefix):
         return None
-    if "all" in clean.split():
-        return "all_ai"
-    if "google" in clean.split() or "gemini" in clean.split():
-        return "google_ai"
-    return ""
+    words = set(clean.split())
+    scope = "all_ai" if "all" in words else ("google_ai" if ("google" in words or "gemini" in words) else "")
+    mode = "raw_rss" if ("raw" in words or "zeroai" in words or "headlines" in words) else ""
+    include_links = False if ("nolinks" in words or "nolink" in words) else None
+    return {"scope": scope, "mode": mode, "include_links": include_links}
 
 
 def _create_token_usage_pdf(title: str = "Project Udo Token Usage Audit", limit_recent: int = 50):
@@ -1348,15 +1348,17 @@ class UdoBaileysProcessor:
                 record_activity("sys", "Tokens PDF", "Sent Token Usage Audit PDF to Admin (WhatsApp Cmd)")
             return
 
-        ai_news_scope = _parse_ai_news_command(text)
-        if ai_news_scope is not None:
-            def _run_owner_news(sc=ai_news_scope):
+        ai_news_cmd = _parse_ai_news_command(text)
+        if ai_news_cmd is not None:
+            def _run_owner_news(cmd=ai_news_cmd):
                 code, resp = send_ai_news_briefing(
                     bot=self.bot,
                     processor=self,
                     db=db,
                     send_fn=_send_automation_whatsapp,
-                    scope=sc or None,
+                    scope=cmd.get("scope") or None,
+                    mode=cmd.get("mode") or None,
+                    include_links=cmd.get("include_links"),
                     target="Nexus-prime",
                     only_new=False,
                     trigger="whatsapp_owner_cmd",
@@ -1899,15 +1901,17 @@ class UdoBaileysProcessor:
                     self.bot.close_chat()
                     return
                 elif _parse_ai_news_command(m["text"]) is not None:
-                    ai_sc = _parse_ai_news_command(m["text"])
+                    ai_cmd = _parse_ai_news_command(m["text"])
                     target_chat_name = contact or "Nexus-prime"
-                    def _run_admin_news(sc=ai_sc, tgt=target_chat_name):
+                    def _run_admin_news(cmd=ai_cmd, tgt=target_chat_name):
                         send_ai_news_briefing(
                             bot=self.bot,
                             processor=self,
                             db=db,
                             send_fn=_send_automation_whatsapp,
-                            scope=sc or None,
+                            scope=cmd.get("scope") or None,
+                            mode=cmd.get("mode") or None,
+                            include_links=cmd.get("include_links"),
                             target=tgt,
                             only_new=False,
                             trigger="whatsapp_admin_cmd",
@@ -3512,6 +3516,8 @@ def _start_callback_and_monitor_server(
                     "ai_news_enabled": bool(bs.get("ai_news_enabled", True)),
                     "ai_news_time_wat": str(bs.get("ai_news_time_wat") or "08:00"),
                     "ai_news_scope": str(bs.get("ai_news_scope") or "google_ai"),
+                    "ai_news_mode": str(bs.get("ai_news_mode") or "grounded_ai"),
+                    "ai_news_include_links": bool(bs.get("ai_news_include_links", True)),
                     "last_sent_date": str(db.get_state("ai_news_last_sent_date", "") or ""),
                     "last_sent_wat": str(db.get_state("ai_news_last_sent_wat", "") or ""),
                     "last_preview": str(db.get_state("ai_news_last_preview", "") or ""),
@@ -4487,17 +4493,23 @@ def _start_callback_and_monitor_server(
                     updates["ai_news_time_wat"] = str(payload.get("ai_news_time_wat") or "08:00").strip()
                 if "ai_news_scope" in payload:
                     updates["ai_news_scope"] = str(payload.get("ai_news_scope") or "google_ai").strip().lower()
+                if "ai_news_mode" in payload:
+                    updates["ai_news_mode"] = str(payload.get("ai_news_mode") or "grounded_ai").strip().lower()
+                if "ai_news_include_links" in payload:
+                    updates["ai_news_include_links"] = bool(payload.get("ai_news_include_links"))
                 saved = Config.save_bot_settings(updates, db=db, user_id=int(user["id"]))
                 record_activity(
                     "sys",
                     "AI News",
-                    f"Schedule {'ON' if saved.get('ai_news_enabled') else 'OFF'} at {saved.get('ai_news_time_wat')} WAT ({saved.get('ai_news_scope')})",
+                    f"Schedule {'ON' if saved.get('ai_news_enabled') else 'OFF'} at {saved.get('ai_news_time_wat')} WAT ({saved.get('ai_news_scope')}, {saved.get('ai_news_mode')})",
                 )
                 return self._send_json(200, {
                     "ok": True,
                     "ai_news_enabled": bool(saved.get("ai_news_enabled", True)),
                     "ai_news_time_wat": str(saved.get("ai_news_time_wat") or "08:00"),
                     "ai_news_scope": str(saved.get("ai_news_scope") or "google_ai"),
+                    "ai_news_mode": str(saved.get("ai_news_mode") or "grounded_ai"),
+                    "ai_news_include_links": bool(saved.get("ai_news_include_links", True)),
                     "last_sent_wat": str(db.get_state("ai_news_last_sent_wat", "") or ""),
                     "message": "Daily AI News schedule saved!",
                 })
@@ -4509,6 +4521,8 @@ def _start_callback_and_monitor_server(
                 if err:
                     payload = {}
                 scope_ov = str((payload or {}).get("scope") or "").strip().lower() or None
+                mode_ov = str((payload or {}).get("mode") or "").strip().lower() or None
+                links_ov = payload.get("include_links") if isinstance(payload, dict) and "include_links" in payload else None
                 target_ov = str((payload or {}).get("target") or "Nexus-prime").strip() or "Nexus-prime"
                 code, resp_obj = send_ai_news_briefing(
                     bot=bot,
@@ -4516,6 +4530,8 @@ def _start_callback_and_monitor_server(
                     db=db,
                     send_fn=_send_automation_whatsapp,
                     scope=scope_ov,
+                    mode=mode_ov,
+                    include_links=links_ov,
                     target=target_ov,
                     only_new=False,
                     trigger="dashboard_btn",

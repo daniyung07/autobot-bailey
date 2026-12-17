@@ -4221,6 +4221,7 @@ class AIBrain:
         self,
         prompt_text,
         image_data=None,
+        temperature=None,
         long_output: bool = False,
         deep_work: bool = False,
         category: str = "",
@@ -4294,7 +4295,13 @@ class AIBrain:
                     contents = [prompt_text]
                     if clean_images:
                         contents.extend(clean_images)
-                    lb_cfg = self._build_generate_config(lb_model, use_search=False, deep_thinking=False, deep_work=deep_work)
+                    lb_cfg = self._build_generate_config(
+                        lb_model,
+                        use_search=False,
+                        temperature=temperature,
+                        deep_thinking=False,
+                        deep_work=deep_work,
+                    )
                     gen_kwargs = {"model": lb_model, "contents": contents}
                     if lb_cfg is not None:
                         gen_kwargs["config"] = lb_cfg
