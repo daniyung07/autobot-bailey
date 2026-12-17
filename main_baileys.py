@@ -54,6 +54,7 @@ import group_logic
 from alarm_system import trigger_custom_alarm, check_for_alarms, start_schedule_checker
 from database import UdoDB
 from admin_notifier import AdminNotifier
+from ai_news_briefing import send_ai_news_briefing, start_ai_news_scheduler
 
 pause_mode = None  # None, 'keyboard', 'admin', or 'monitor'
 GLOBAL_MESSAGE_CACHE = {}
@@ -251,6 +252,29 @@ def _is_token_report_command(text: str) -> bool:
         "send tokens pdf",
     )
     return any(t in low for t in triggers)
+
+
+def _parse_ai_news_command(text: str):
+    """Returns scope override ('google_ai', 'all_ai', or '') if text is an AI News admin command, else None."""
+    low = re.sub(r"\s+", " ", str(text or "").strip().lower())
+    if not low or len(low) > 64:
+        return None
+    clean = re.sub(r"[^a-z0-9\s]", "", low).strip()
+    exact_or_prefix = (
+        "udo ai news",
+        "udo news",
+        "ai news",
+        "send ai news",
+        "ai news brief",
+        "google ai news",
+    )
+    if not any(clean == t or clean.startswith(t + " ") for t in exact_or_prefix):
+        return None
+    if "all" in clean.split():
+        return "all_ai"
+    if "google" in clean.split() or "gemini" in clean.split():
+        return "google_ai"
+    return ""
 
 
 def _create_token_usage_pdf(title: str = "Project Udo Token Usage Audit", limit_recent: int = 50):
@@ -1324,6 +1348,32 @@ class UdoBaileysProcessor:
                 record_activity("sys", "Tokens PDF", "Sent Token Usage Audit PDF to Admin (WhatsApp Cmd)")
             return
 
+        ai_news_scope = _parse_ai_news_command(text)
+        if ai_news_scope is not None:
+            def _run_owner_news(sc=ai_news_scope):
+                code, resp = send_ai_news_briefing(
+                    bot=self.bot,
+                    processor=self,
+                    db=db,
+                    send_fn=_send_automation_whatsapp,
+                    scope=sc or None,
+                    target="Nexus-prime",
+                    only_new=False,
+                    trigger="whatsapp_owner_cmd",
+                )
+                if code != 200 and chat_jid:
+                    with self._process_lock:
+                        self.bot.set_active_chat(chat_jid=chat_jid, contact_name="Nexus-prime")
+                        self.bot.send_msg(
+                            f"⚠️ Could not fetch AI news right now: {resp.get('error') or 'try again shortly.'}",
+                            typing_time=0.0,
+                            reply_to_id=msg_id,
+                            is_group=False,
+                        )
+                        self.bot.close_chat()
+            threading.Thread(target=_run_owner_news, daemon=True).start()
+            return
+
         if low.startswith("udo i dey "):
             new_loc = text[10:].strip()
             info = Config.set_live_location(label=new_loc, source="whatsapp_cmd", db=db)
@@ -1847,6 +1897,23 @@ class UdoBaileysProcessor:
                         )
                     record_activity("sys", "Tokens PDF", f"Sent Token Usage Audit PDF to {contact}")
                     self.bot.close_chat()
+                    return
+                elif _parse_ai_news_command(m["text"]) is not None:
+                    ai_sc = _parse_ai_news_command(m["text"])
+                    target_chat_name = contact or "Nexus-prime"
+                    def _run_admin_news(sc=ai_sc, tgt=target_chat_name):
+                        send_ai_news_briefing(
+                            bot=self.bot,
+                            processor=self,
+                            db=db,
+                            send_fn=_send_automation_whatsapp,
+                            scope=sc or None,
+                            target=tgt,
+                            only_new=False,
+                            trigger="whatsapp_admin_cmd",
+                        )
+                    self.bot.close_chat()
+                    threading.Thread(target=_run_admin_news, daemon=True).start()
                     return
                 elif _looks_like_admin_forward_command(m["text"]):
                     # If Daniel is replying to a recent Admin Alert (swipe-reply, open-ended 'whatever you want',
@@ -3435,6 +3502,21 @@ def _start_callback_and_monitor_server(
                     "env_locked": env_locked,
                 })
 
+            if path_only == "/api/ai-news/config":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                bs = Config.get_bot_settings(db=db)
+                return self._send_json(200, {
+                    "ok": True,
+                    "ai_news_enabled": bool(bs.get("ai_news_enabled", True)),
+                    "ai_news_time_wat": str(bs.get("ai_news_time_wat") or "08:00"),
+                    "ai_news_scope": str(bs.get("ai_news_scope") or "google_ai"),
+                    "last_sent_date": str(db.get_state("ai_news_last_sent_date", "") or ""),
+                    "last_sent_wat": str(db.get_state("ai_news_last_sent_wat", "") or ""),
+                    "last_preview": str(db.get_state("ai_news_last_preview", "") or ""),
+                })
+
             if path_only == "/qr.png":
                 user = self._require_auth(require_owner=True)
                 if not user:
@@ -4390,6 +4472,57 @@ def _start_callback_and_monitor_server(
                     message="Your Project Udo webhook is live and ready to deliver AI news & scheduled briefings straight to Admin.",
                 )
                 return self._send_json(code, resp_obj)
+            if path_only == "/api/ai-news/config":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                cur = Config.get_bot_settings(db=db)
+                updates = dict(cur)
+                if "ai_news_enabled" in payload:
+                    updates["ai_news_enabled"] = bool(payload.get("ai_news_enabled"))
+                if "ai_news_time_wat" in payload:
+                    updates["ai_news_time_wat"] = str(payload.get("ai_news_time_wat") or "08:00").strip()
+                if "ai_news_scope" in payload:
+                    updates["ai_news_scope"] = str(payload.get("ai_news_scope") or "google_ai").strip().lower()
+                saved = Config.save_bot_settings(updates, db=db, user_id=int(user["id"]))
+                record_activity(
+                    "sys",
+                    "AI News",
+                    f"Schedule {'ON' if saved.get('ai_news_enabled') else 'OFF'} at {saved.get('ai_news_time_wat')} WAT ({saved.get('ai_news_scope')})",
+                )
+                return self._send_json(200, {
+                    "ok": True,
+                    "ai_news_enabled": bool(saved.get("ai_news_enabled", True)),
+                    "ai_news_time_wat": str(saved.get("ai_news_time_wat") or "08:00"),
+                    "ai_news_scope": str(saved.get("ai_news_scope") or "google_ai"),
+                    "last_sent_wat": str(db.get_state("ai_news_last_sent_wat", "") or ""),
+                    "message": "Daily AI News schedule saved!",
+                })
+            if path_only == "/api/ai-news/send-now":
+                caller = self._require_owner_or_automation_auth(query_params=query_params)
+                if not caller:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    payload = {}
+                scope_ov = str((payload or {}).get("scope") or "").strip().lower() or None
+                target_ov = str((payload or {}).get("target") or "Nexus-prime").strip() or "Nexus-prime"
+                code, resp_obj = send_ai_news_briefing(
+                    bot=bot,
+                    processor=processor,
+                    db=db,
+                    send_fn=_send_automation_whatsapp,
+                    scope=scope_ov,
+                    target=target_ov,
+                    only_new=False,
+                    trigger="dashboard_btn",
+                )
+                if code == 200 and resp_obj.get("ok"):
+                    resp_obj["last_sent_wat"] = str(db.get_state("ai_news_last_sent_wat", "") or "")
+                return self._send_json(code, resp_obj)
 
             # Internal worker -> Python endpoints require shared X-Udo-Secret
             if secret and self.headers.get("X-Udo-Secret", "") != secret:
@@ -4546,6 +4679,7 @@ def main():
                 return
             print(f"🚀 Project Udo is ONLINE! Open http://127.0.0.1:{callback_port}/ to monitor live.")
             start_schedule_checker(bot)
+            start_ai_news_scheduler(bot, processor, db, _send_automation_whatsapp)
             schedule_started = True
         else:
             print(f"🌐 Cloud Monitor LIVE on http://{args.host}:{callback_port}/ — scan QR or enter 8-digit pairing code in browser.")
@@ -4572,6 +4706,7 @@ def main():
                 st = bot.get_status()
                 if st.get("connected"):
                     start_schedule_checker(bot)
+                    start_ai_news_scheduler(bot, processor, db, _send_automation_whatsapp)
                     schedule_started = True
 
             if FATAL_EVENT_FLAG["code"] == 42:

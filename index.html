@@ -1540,6 +1540,11 @@
             <button type="button" class="btn" onclick="copyText('udo tokens')">Copy</button>
           </div>
           <div class="cmd-row">
+            <code>udo ai news</code>
+            <span class="sub" style="flex:1 1 200px;">Fetch &amp; send a crisp bullet-point summary of the latest Google AI news right to Admin (or <code>udo ai news all</code> for Google + OpenAI + TechCrunch).</span>
+            <button type="button" class="btn" onclick="copyText('udo ai news')">Copy</button>
+          </div>
+          <div class="cmd-row">
             <code>udo stop running</code>
             <span class="sub" style="flex:1 1 200px;">Soft-sleep mode (keeps monitoring &amp; forwards alerts).</span>
             <button type="button" class="btn" onclick="copyText('udo stop running')">Copy</button>
@@ -1739,8 +1744,47 @@
       <section class="card">
         <div class="card-head">
           <div>
-            <h2>Automation Webhook API (Send to Admin / WhatsApp)</h2>
-            <p class="sub">Let Antigravity automations, cron jobs, or scripts POST short briefings or PDFs straight to your WhatsApp Admin (<code>Nexus-prime</code>) or any contact.</p>
+            <h2>🗞️ Daily AI News Briefing (Built-In)</h2>
+            <p class="sub">Runs natively inside Project Udo 24/7 (no external Antigravity automation or network blocks). Fetches official AI feeds &amp; sends crisp bullet points straight to <code>Nexus-prime</code>.</p>
+          </div>
+          <span id="ai-news-badge" class="badge ok">AUTO ON</span>
+        </div>
+        <div class="settings-form" style="margin-top:0.75rem;">
+          <label class="toggle-row" for="ai-news-enabled">
+            <div>
+              <div class="field-label">Daily Auto-Send to Admin WhatsApp</div>
+              <div class="sub">Automatically checks for fresh AI news once per day at your Nigeria WAT time and sends 5&ndash;6 short bullet points to <code>Nexus-prime</code>.</div>
+            </div>
+            <input type="checkbox" id="ai-news-enabled" checked />
+          </label>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:0.65rem;">
+            <div class="field-group">
+              <label class="field-label" for="ai-news-time">Daily Send Time <span>(Nigeria WAT)</span></label>
+              <input type="time" id="ai-news-time" value="08:00" style="width:100%;padding:0.5rem 0.65rem;border-radius:0.5rem;border:1.5px solid var(--border);background:var(--surface);color:var(--text);font-size:0.85rem;" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="ai-news-scope">News Sources</label>
+              <select id="ai-news-scope" style="width:100%;padding:0.5rem 0.65rem;border-radius:0.5rem;border:1.5px solid var(--border);background:var(--surface);color:var(--text);font-size:0.85rem;">
+                <option value="google_ai">Google AI &amp; DeepMind (Gemini)</option>
+                <option value="all_ai">All Major AI (Google, OpenAI, TechCrunch)</option>
+              </select>
+            </div>
+          </div>
+          <div id="ai-news-last" class="sub" style="font-size:0.78rem;">Last sent: Not sent yet — tap <strong>Send AI News Now</strong> or text <code>udo ai news</code> on WhatsApp.</div>
+          <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+            <button type="button" id="btn-save-ai-news" class="btn btn-primary btn-sm" onclick="saveAiNewsConfig()">Save AI News Schedule</button>
+            <button type="button" id="btn-send-ai-news-now" class="btn btn-blue btn-sm" onclick="sendAiNewsNow()">Send AI News Now</button>
+          </div>
+          <div id="ai-news-ok" class="notice ok"></div>
+          <div id="ai-news-err" class="notice err"></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Automation Webhook API (External Scripts)</h2>
+            <p class="sub">For external scripts or Antigravity automations (note: restricted Antigravity sandboxes block Railway URLs unless <code>autobot-web-production-215cee2a.up.railway.app</code> is in Allowed Hosts &mdash; for AI news, just use the <strong>Built-In Daily AI News</strong> card above!).</p>
           </div>
           <span class="badge ok">POST API</span>
         </div>
@@ -4039,7 +4083,108 @@
       if (errEl) { errEl.textContent = errMsg || ''; errEl.style.display = errMsg ? 'block' : 'none'; }
     }
 
+    function showAiNewsNotice(okMsg, errMsg) {
+      const okEl = document.getElementById('ai-news-ok');
+      const errEl = document.getElementById('ai-news-err');
+      if (okEl) { okEl.textContent = okMsg || ''; okEl.style.display = okMsg ? 'block' : 'none'; }
+      if (errEl) { errEl.textContent = errMsg || ''; errEl.style.display = errMsg ? 'block' : 'none'; }
+    }
+
+    function updateAiNewsBadge(enabled) {
+      const b = document.getElementById('ai-news-badge');
+      if (!b) return;
+      b.textContent = enabled ? 'AUTO ON' : 'AUTO OFF';
+      b.className = 'badge ' + (enabled ? 'ok' : '');
+    }
+
+    async function loadAiNewsConfig() {
+      const enEl = document.getElementById('ai-news-enabled');
+      const tmEl = document.getElementById('ai-news-time');
+      const scEl = document.getElementById('ai-news-scope');
+      const lastEl = document.getElementById('ai-news-last');
+      if (!enEl) return;
+      try {
+        const r = await apiFetch('/api/ai-news/config', { cache: 'no-store' });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.ok) return;
+        enEl.checked = Boolean(d.ai_news_enabled);
+        if (tmEl && d.ai_news_time_wat) tmEl.value = d.ai_news_time_wat;
+        if (scEl && d.ai_news_scope) scEl.value = d.ai_news_scope;
+        updateAiNewsBadge(Boolean(d.ai_news_enabled));
+        if (lastEl) {
+          lastEl.textContent = d.last_sent_wat
+            ? `Last sent: ${d.last_sent_wat}`
+            : 'Last sent: Not sent yet — tap Send AI News Now or text "udo ai news" on WhatsApp.';
+        }
+      } catch (e) {}
+    }
+
+    async function saveAiNewsConfig() {
+      const btn = document.getElementById('btn-save-ai-news');
+      const enabled = Boolean(document.getElementById('ai-news-enabled')?.checked);
+      const timeWat = (document.getElementById('ai-news-time')?.value || '08:00').trim();
+      const scope = (document.getElementById('ai-news-scope')?.value || 'google_ai').trim();
+      showAiNewsNotice('', '');
+      if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+      try {
+        const r = await apiFetch('/api/ai-news/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ai_news_enabled: enabled,
+            ai_news_time_wat: timeWat,
+            ai_news_scope: scope,
+          }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.ok) {
+          showAiNewsNotice('', d.error || 'Could not save AI News schedule.');
+        } else {
+          updateAiNewsBadge(Boolean(d.ai_news_enabled));
+          showAiNewsNotice(
+            d.ai_news_enabled
+              ? `Saved! Daily AI News will auto-send at ${d.ai_news_time_wat} WAT.`
+              : 'Saved! Daily auto-send is OFF (you can still tap Send Now or text "udo ai news").',
+            ''
+          );
+          showToast('AI News schedule saved');
+        }
+      } catch (e) {
+        showAiNewsNotice('', 'Network error saving schedule.');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Save AI News Schedule'; }
+      }
+    }
+
+    async function sendAiNewsNow() {
+      const btn = document.getElementById('btn-send-ai-news-now');
+      const scope = (document.getElementById('ai-news-scope')?.value || 'google_ai').trim();
+      showAiNewsNotice('', '');
+      if (btn) { btn.disabled = true; btn.textContent = 'Fetching & Sending...'; }
+      try {
+        const r = await apiFetch('/api/ai-news/send-now', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scope }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.ok) {
+          showAiNewsNotice('', d.error || 'Could not send AI News right now.');
+        } else {
+          showAiNewsNotice(d.message || 'Sent fresh AI News summary to Admin on WhatsApp!', '');
+          showToast('AI News sent to WhatsApp!');
+          const lastEl = document.getElementById('ai-news-last');
+          if (lastEl && d.last_sent_wat) lastEl.textContent = `Last sent: ${d.last_sent_wat}`;
+        }
+      } catch (e) {
+        showAiNewsNotice('', 'Network error sending AI News.');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Send AI News Now'; }
+      }
+    }
+
     async function loadAutomationConfig() {
+      loadAiNewsConfig();
       const epEl = document.getElementById('auto-endpoint-val');
       const keyEl = document.getElementById('auto-key-val');
       if (!epEl || !keyEl) return;

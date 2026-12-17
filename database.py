@@ -1771,6 +1771,9 @@ class UdoDB:
         "status_forward_admin": False,
         "status_watch_contacts": [],
         "media_token_cards_enabled": True,
+        "ai_news_enabled": True,
+        "ai_news_time_wat": "08:00",
+        "ai_news_scope": "google_ai",
     }
 
     @classmethod
@@ -1833,6 +1836,17 @@ class UdoDB:
             out["status_forward_admin"] = bool(raw.get("status_forward_admin"))
         if "media_token_cards_enabled" in raw:
             out["media_token_cards_enabled"] = bool(raw.get("media_token_cards_enabled"))
+        if "ai_news_enabled" in raw:
+            out["ai_news_enabled"] = bool(raw.get("ai_news_enabled"))
+        if "ai_news_time_wat" in raw:
+            raw_t = str(raw.get("ai_news_time_wat") or "").strip()
+            m_t = re.match(r"^(\d{1,2}):(\d{2})$", raw_t)
+            if m_t:
+                hh = max(0, min(23, int(m_t.group(1))))
+                mm = max(0, min(59, int(m_t.group(2))))
+                out["ai_news_time_wat"] = f"{hh:02d}:{mm:02d}"
+        if str(raw.get("ai_news_scope") or "").strip().lower() in ("google_ai", "all_ai"):
+            out["ai_news_scope"] = str(raw["ai_news_scope"]).strip().lower()
         if "status_watch_contacts" in raw:
             raw_sw = raw.get("status_watch_contacts")
             if isinstance(raw_sw, str):
