@@ -277,6 +277,25 @@ def _parse_ai_news_command(text: str):
     return {"scope": scope, "mode": mode, "include_links": include_links}
 
 
+def _parse_research_command(text: str):
+    """
+    Parses owner/admin `/research <topic>` or `udo research <topic>` commands.
+    Returns stripped topic string ("" if command matched with no topic), or None otherwise.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    low = raw.lower()
+    for prefix in ("/deepresearch", "/research", "udo deep research", "udo deepresearch", "udo research"):
+        if low == prefix:
+            return ""
+        if low.startswith(prefix):
+            rest = raw[len(prefix):]
+            if rest[:1] in (" ", "\t", "\n", ":"):
+                return rest.lstrip(" \t\n:").strip()
+    return None
+
+
 def _create_token_usage_pdf(title: str = "Project Udo Token Usage Audit", limit_recent: int = 50):
     """Generates a fresh Token Usage Audit PDF and returns (pdf_path_or_None, caption, summary_dict)."""
     summary = db.get_token_usage_summary(limit_recent=limit_recent)
@@ -1328,6 +1347,129 @@ class UdoBaileysProcessor:
                 )
                 self.bot.close_chat()
 
+    def _execute_research_command(
+        self,
+        topic: str,
+        chat_jid: str,
+        contact_name: str,
+        msg_id: str,
+        trigger: str = "whatsapp_cmd",
+        already_locked: bool = False,
+    ):
+        """Runs /research <topic> via Gemini Deep Research (with Antigravity fallback) and sends PDF/text."""
+        clean_topic = str(topic or "").strip()
+        clean_jid = str(chat_jid or "").strip()
+        clean_name = str(contact_name or "Nexus-prime").strip() or "Nexus-prime"
+        clean_msg_id = str(msg_id or "").strip()
+
+        def _send_direct(text_body: str):
+            if not clean_jid:
+                return
+            if already_locked:
+                self.bot.set_active_chat(chat_jid=clean_jid, contact_name=clean_name)
+                self.bot.send_msg(text_body, typing_time=0.0, reply_to_id=clean_msg_id, is_group=False)
+                self.bot.close_chat()
+            else:
+                with self._process_lock:
+                    self.bot.set_active_chat(chat_jid=clean_jid, contact_name=clean_name)
+                    self.bot.send_msg(text_body, typing_time=0.0, reply_to_id=clean_msg_id, is_group=False)
+                    self.bot.close_chat()
+
+        if not clean_topic:
+            _send_direct(
+                "🔬 Usage: */research <topic>* or *udo research <topic>*\n"
+                "Example: _/research latest solid-state battery breakthroughs 2026_"
+            )
+            return
+
+        _send_direct(
+            f"🔬 *Deep Research started* on:\n_{clean_topic}_\n\n"
+            "Running autonomous multi-source research now — I'll drop the report here in 1–3 mins."
+        )
+
+        def _run_research():
+            try:
+                report = self.brain.run_deep_research(clean_topic)
+                if not report or not str(report).strip():
+                    if clean_jid:
+                        with self._process_lock:
+                            self.bot.set_active_chat(chat_jid=clean_jid, contact_name=clean_name)
+                            self.bot.send_msg(
+                                f"⚠️ Deep Research couldn't finish on _{clean_topic}_ right now. Try again shortly.",
+                                typing_time=0.0,
+                                reply_to_id=clean_msg_id,
+                                is_group=False,
+                            )
+                            self.bot.close_chat()
+                    return
+
+                clean_report = str(report).strip()
+                engine_label = getattr(self.brain, "_last_research_engine", "") or "Gemini Deep Research"
+                record_activity("sys", "Deep Research", f"{clean_topic[:60]} ({engine_label})")
+
+                if not clean_jid:
+                    return
+
+                if len(clean_report) > 1200:
+                    pdf_path = None
+                    try:
+                        from pdf_generator import PDFGenerator
+                        safe_title = re.sub(r"[^a-zA-Z0-9\s\-_]", "", clean_topic)[:60].strip() or "Topic"
+                        pdf_path = PDFGenerator().create_pdf(f"Deep Research - {safe_title}", clean_report)
+                    except Exception as pdf_err:
+                        print(f"   ⚠️ [Deep Research] PDF generation skipped: {pdf_err}")
+                        pdf_path = None
+
+                    preview = clean_report[:700].rstrip()
+                    if len(clean_report) > 700:
+                        preview += "..."
+                    caption = f"🔬 *Deep Research: {clean_topic[:100]}*\n_Engine: {engine_label}_\n\n{preview}"
+
+                    with self._process_lock:
+                        self.bot.set_active_chat(chat_jid=clean_jid, contact_name=clean_name)
+                        sent_pdf = False
+                        if pdf_path and os.path.exists(pdf_path):
+                            sent_pdf = self.bot.media_handler.send_attachment(
+                                pdf_path,
+                                caption=caption,
+                                reply_to_id=clean_msg_id,
+                                as_document=True,
+                            )
+                        if not sent_pdf:
+                            header = f"🔬 *Deep Research: {clean_topic}*\n_Engine: {engine_label}_\n\n"
+                            full_msg = header + clean_report
+                            for i in range(0, len(full_msg), 3500):
+                                self.bot.send_msg(
+                                    full_msg[i:i + 3500],
+                                    typing_time=0.0,
+                                    reply_to_id=clean_msg_id if i == 0 else "",
+                                    is_group=False,
+                                )
+                        self.bot.close_chat()
+                else:
+                    msg_body = f"🔬 *Deep Research: {clean_topic}*\n_Engine: {engine_label}_\n\n{clean_report}"
+                    with self._process_lock:
+                        self.bot.set_active_chat(chat_jid=clean_jid, contact_name=clean_name)
+                        self.bot.send_msg(msg_body, typing_time=0.0, reply_to_id=clean_msg_id, is_group=False)
+                        self.bot.close_chat()
+            except Exception as err:
+                print(f"   ❌ [Deep Research] Background worker error ({trigger}): {err}")
+                if clean_jid:
+                    try:
+                        with self._process_lock:
+                            self.bot.set_active_chat(chat_jid=clean_jid, contact_name=clean_name)
+                            self.bot.send_msg(
+                                f"⚠️ Deep Research hit an error on _{clean_topic}_: {str(err)[:140]}",
+                                typing_time=0.0,
+                                reply_to_id=clean_msg_id,
+                                is_group=False,
+                            )
+                            self.bot.close_chat()
+                    except Exception:
+                        pass
+
+        threading.Thread(target=_run_research, daemon=True).start()
+
     def handle_owner_command(self, ev: dict):
         """Handles quick 'udo ...' commands sent by the owner in their own Message Yourself chat."""
         text = str(ev.get("text") or "").strip()
@@ -1386,6 +1528,17 @@ class UdoBaileysProcessor:
                         )
                         self.bot.close_chat()
             threading.Thread(target=_run_owner_news, daemon=True).start()
+            return
+
+        research_topic = _parse_research_command(text)
+        if research_topic is not None:
+            self._execute_research_command(
+                research_topic,
+                chat_jid=chat_jid,
+                contact_name="Nexus-prime",
+                msg_id=msg_id,
+                trigger="whatsapp_owner_cmd",
+            )
             return
 
         if low.startswith("udo i dey "):
@@ -1930,6 +2083,17 @@ class UdoBaileysProcessor:
                         )
                     self.bot.close_chat()
                     threading.Thread(target=_run_admin_news, daemon=True).start()
+                    return
+                elif _parse_research_command(m["text"]) is not None:
+                    res_topic = _parse_research_command(m["text"])
+                    self._execute_research_command(
+                        res_topic,
+                        chat_jid=str(resolved_chat_jid or chat_jid or ""),
+                        contact_name=contact or "Nexus-prime",
+                        msg_id=str(m.get("id") or ""),
+                        trigger="whatsapp_admin_cmd",
+                        already_locked=True,
+                    )
                     return
                 elif _looks_like_admin_forward_command(m["text"]):
                     # If Daniel is replying to a recent Admin Alert (swipe-reply, open-ended 'whatever you want',

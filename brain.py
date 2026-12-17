@@ -33,12 +33,12 @@ class AIBrain:
         # then rotate to the next API key and reset back to the primary model.
         self.available_models = [
             "gemini-4-hydrogen",
-            "gemini-3.6-flash",
             "gemini-3.8-flash",
+            "gemini-3.6-flash",
         ]
         # Dedicated Flash-Lite rotation lane strictly for lightweight "Message Analysis"
         # (relevance, quote-closer & media curiosity classification — separate keys/models/cooldowns
-        # so 100% of gemini-4-hydrogen / gemini-3.6-flash / gemini-3.8-flash quota stays for Main Replies).
+        # so 100% of gemini-4-hydrogen / gemini-3.8-flash / gemini-3.6-flash quota stays for Main Replies).
         self.analysis_models = [
             "gemini-3.5-flash-lite",
             "gemini-3.1-flash-lite",
@@ -58,9 +58,7 @@ class AIBrain:
         ]
         self.image_models = [
             "gemini-nano-banana-2.1",
-            "gemini-3.1-flash-image",
-            "gemini-2.5-flash-image",
-            "gemini-nano-banana-3",
+            "gemini-3.1-flash-lite-image",
         ]
         self.current_model_idx = 0
         self.model_name = self.available_models[0]
@@ -68,6 +66,7 @@ class AIBrain:
         self._key_lock = threading.RLock()
         self._client_cache_lock = threading.RLock()
         self._client_cache = {}          # (api_key, timeout_ms, api_version) -> genai.Client
+        self._interactions_unsupported_models = set()  # model names that require generateContent fallback
         self._active_key_value = None
         self.last_error = ""
         self.client = None
@@ -121,6 +120,12 @@ class AIBrain:
         self.agent_client = None
         self._agent_active_key_value = None
         self._agent_key_cooldown_until = {}      # key_idx -> epoch seconds
+
+        # Separate independent state for the "Deep Research" lane (deep-research-preview-04-2026, v1beta background=True)
+        self._research_lock = threading.RLock()
+        self.research_agent_name = "deep-research-preview-04-2026"
+        self.research_key_index = 0
+        self._research_key_cooldown_until = {}   # key_idx -> epoch seconds
 
         # Separate state for Emergency Gemma 4 Safety Net (starts on Key #2 of 6)
         self._gemma_lock = threading.RLock()
@@ -394,14 +399,24 @@ class AIBrain:
         out["total_tokens"] = _get_int(meta, "total_token_count", "totalTokenCount", "total_tokens", "totalTokens")
 
         details = (
-            (meta.get("prompt_tokens_details") or meta.get("promptTokensDetails"))
+            (
+                meta.get("prompt_tokens_details")
+                or meta.get("promptTokensDetails")
+                or meta.get("input_tokens_by_modality")
+                or meta.get("inputTokensByModality")
+            )
             if isinstance(meta, dict)
-            else (getattr(meta, "prompt_tokens_details", None) or getattr(meta, "promptTokensDetails", None))
+            else (
+                getattr(meta, "prompt_tokens_details", None)
+                or getattr(meta, "promptTokensDetails", None)
+                or getattr(meta, "input_tokens_by_modality", None)
+                or getattr(meta, "inputTokensByModality", None)
+            )
         )
         if isinstance(details, (list, tuple)):
             for item in details:
                 mod = item.get("modality") if isinstance(item, dict) else getattr(item, "modality", None)
-                tok = _get_int(item, "token_count", "tokenCount")
+                tok = _get_int(item, "tokens", "token_count", "tokenCount")
                 mod_str = str(mod or "").upper()
                 if "IMAGE" in mod_str:
                     out["image_tokens"] += tok
@@ -2572,7 +2587,7 @@ class AIBrain:
 
         def _warm():
             for key in keys_snapshot:
-                for t_ms in (12_000, 20_000, 45_000, 120_000, 10_000):
+                for t_ms in (12_000, 20_000, 32_000, 45_000, 55_000, 120_000, 10_000):
                     try:
                         self._make_genai_client(key, timeout_ms=t_ms)
                     except Exception:
@@ -2599,16 +2614,8 @@ class AIBrain:
         deep_work: bool = False,
     ):
         """
-        Builds a per-model GenerateContentConfig tuned across 3 speed/depth tiers:
-        - Casual WhatsApp chat (deep_work=False, deep_thinking=False):
-          thinking_level='LOW' on flagship Gemini (~1.5-5s) and 'MINIMAL' on Gemma 4 / Flash-Lite.
-        - Heavy media / PDF / YouTube (deep_thinking=True):
-          thinking_level='MEDIUM' on flagship Gemini.
-        - Coding & Assignments (deep_work=True):
-          thinking_level='HIGH' on flagship Gemini (120s timeout) so Udo takes its time and solves
-          complex code, math, engineering, and assignments thoroughly; 'MEDIUM' on Flash-Lite;
-          'MINIMAL' on Gemma 4 so Gemma stays reliable within 60s.
-        - Omits deprecated/unsupported `temperature` on gemini-3.8-flash / gemini-3.6-flash.
+        Builds a per-model GenerateContentConfig (used as fallback if a model lacks Interactions support)
+        tuned across 3 speed/depth tiers. Omits deprecated `temperature` on all Gemini 3/4 models.
         """
         if types is None or not hasattr(types, "GenerateContentConfig"):
             return None
@@ -2619,9 +2626,9 @@ class AIBrain:
         if use_search and self.search_tool and not low_m.startswith("gemma-"):
             cfg_kwargs["tools"] = self.search_tool
 
-        # Gemini 3.8 Flash rejects deprecated sampling params like temperature; 3.6 Flash ignores them
+        # Gemini 4 and Gemini 3.x deprecate/reject sampling params like temperature
         if temperature is not None and not (
-            "gemini-3.8-flash" in low_m or "gemini-3.6-flash" in low_m
+            low_m.startswith("gemini-4") or low_m.startswith("gemini-3")
         ):
             cfg_kwargs["temperature"] = float(temperature)
 
@@ -2662,6 +2669,210 @@ class AIBrain:
                 return types.GenerateContentConfig(**cfg_kwargs)
             except Exception:
                 return None
+
+    @staticmethod
+    def _build_interaction_generation_config(
+        model_name: str,
+        temperature=None,
+        deep_thinking: bool = False,
+        include_thinking: bool = True,
+        deep_work: bool = False,
+    ):
+        """
+        Builds plain-dict `generation_config` for the Interactions API (`client.interactions.create`).
+        Omits deprecated `temperature` on all Gemini 3/4 models and never sends unsupported `'minimal'`
+        thinking level to Gemini 4 or Gemini 3.8 Flash.
+        """
+        low_m = str(model_name or "").strip().lower()
+        cfg = {}
+
+        if temperature is not None and not (
+            low_m.startswith("gemini-4") or low_m.startswith("gemini-3")
+        ):
+            cfg["temperature"] = float(temperature)
+
+        if include_thinking:
+            t_level = None
+            if low_m.startswith("gemma-4"):
+                t_level = "minimal"
+            elif "flash-lite" in low_m:
+                if deep_work:
+                    t_level = "medium"
+                elif deep_thinking:
+                    t_level = "low"
+                else:
+                    t_level = "minimal"
+            elif low_m.startswith("gemini-4") or "gemini-3.8-flash" in low_m or "gemini-3.6-flash" in low_m or "gemini-3.5-flash" in low_m:
+                if deep_work:
+                    t_level = "high"
+                elif deep_thinking:
+                    t_level = "medium"
+                else:
+                    t_level = "low"
+
+            if t_level:
+                cfg["thinking_level"] = t_level
+
+        return cfg or None
+
+    def _build_interaction_input(
+        self,
+        prompt_text: str,
+        encoded_images=None,
+        uploaded_doc=None,
+        audio_bytes: bytes = None,
+        audio_mime: str = "",
+        uploaded_audio=None,
+        youtube_url: str = None,
+    ):
+        """Constructs clean string or multimodal content-block list for `client.interactions.create`."""
+        import base64
+
+        blocks = []
+        if youtube_url:
+            blocks.append({"type": "video", "uri": str(youtube_url)})
+
+        if encoded_images:
+            for b64_str, mime in encoded_images:
+                if b64_str and mime:
+                    blocks.append({"type": "image", "data": b64_str, "mime_type": mime})
+
+        if uploaded_doc is not None:
+            doc_uri = getattr(uploaded_doc, "uri", None) or (uploaded_doc.get("uri") if isinstance(uploaded_doc, dict) else None)
+            doc_mime = (
+                getattr(uploaded_doc, "mime_type", None)
+                or getattr(uploaded_doc, "mimeType", None)
+                or (uploaded_doc.get("mime_type") if isinstance(uploaded_doc, dict) else None)
+                or "application/pdf"
+            )
+            if doc_uri:
+                blocks.append({"type": "document", "uri": str(doc_uri), "mime_type": str(doc_mime)})
+
+        if audio_bytes:
+            blocks.append({
+                "type": "audio",
+                "data": base64.b64encode(audio_bytes).decode("ascii"),
+                "mime_type": str(audio_mime or "audio/ogg"),
+            })
+        elif uploaded_audio is not None:
+            aud_uri = getattr(uploaded_audio, "uri", None) or (uploaded_audio.get("uri") if isinstance(uploaded_audio, dict) else None)
+            aud_mime = (
+                getattr(uploaded_audio, "mime_type", None)
+                or getattr(uploaded_audio, "mimeType", None)
+                or (uploaded_audio.get("mime_type") if isinstance(uploaded_audio, dict) else None)
+                or str(audio_mime or "audio/ogg")
+            )
+            if aud_uri:
+                blocks.append({"type": "audio", "uri": str(aud_uri), "mime_type": str(aud_mime)})
+
+        if not blocks:
+            return str(prompt_text)
+
+        return [{"type": "text", "text": str(prompt_text)}] + blocks
+
+    def _call_model_via_interactions(
+        self,
+        client,
+        model_name: str,
+        input_payload,
+        generation_config: dict = None,
+        use_search: bool = False,
+        fallback_contents=None,
+        fallback_gc_config=None,
+        store: bool = False,
+    ):
+        """
+        Primary Gemini Interactions API caller (`client.interactions.create`) with seamless fallback to
+        `generate_content` ONLY when a model/feature isn't supported on Interactions (e.g., Gemma 4
+        or YouTube URI edge cases). Quota, auth, 503/504, and timeout errors propagate immediately
+        so callers rotate keys/models in <1ms without double-calling.
+        Returns (raw_response_obj, extracted_text_or_None).
+        """
+        if client is None:
+            return None, None
+
+        unsupported = getattr(self, "_interactions_unsupported_models", set())
+        interactions_api = getattr(client, "interactions", None)
+        can_try_interactions = (
+            interactions_api is not None
+            and hasattr(interactions_api, "create")
+            and model_name not in unsupported
+        )
+
+        def _run_gc_fallback():
+            gc_contents = fallback_contents if fallback_contents is not None else [input_payload]
+            gk = {"model": model_name, "contents": gc_contents}
+            if fallback_gc_config is not None:
+                gk["config"] = fallback_gc_config
+            try:
+                resp = client.models.generate_content(**gk)
+            except Exception as cfg_err:
+                cfg_low = str(cfg_err).lower()
+                if fallback_gc_config is not None and any(tok in cfg_low for tok in ("thinking", "temperature", "invalid_argument", "400")):
+                    resp = client.models.generate_content(model=model_name, contents=gc_contents)
+                else:
+                    raise
+            txt = getattr(resp, "text", None)
+            return resp, (str(txt).strip() if txt else None)
+
+        if can_try_interactions:
+            ix_kwargs = {
+                "model": model_name,
+                "input": input_payload,
+                "store": store,
+            }
+            if generation_config:
+                ix_kwargs["generation_config"] = generation_config
+            if use_search and not str(model_name or "").lower().startswith("gemma-"):
+                ix_kwargs["tools"] = [{"type": "google_search"}]
+            try:
+                try:
+                    ix_resp = interactions_api.create(**ix_kwargs)
+                except Exception as cfg_err:
+                    cfg_low = str(cfg_err).lower()
+                    if any(tok in cfg_low for tok in ("thinking", "temperature", "store", "tool", "google_search")) and any(
+                        tok in cfg_low for tok in ("400", "invalid_argument", "unsupported", "unexpected keyword")
+                    ):
+                        minimal_ix = {"model": model_name, "input": input_payload}
+                        ix_resp = interactions_api.create(**minimal_ix)
+                    else:
+                        raise
+                final_txt, ix_status, ix_err = self._extract_interaction_output_text(ix_resp)
+                if ix_status == "failed":
+                    raise RuntimeError(f"Interaction failed: {ix_err or 'unknown error'}")
+                return ix_resp, (final_txt.strip() if final_txt else None)
+            except (AttributeError, TypeError) as sig_err:
+                # SDK signature mismatch or mock client -> fall back cleanly
+                if fallback_contents is None and not hasattr(getattr(client, "models", None), "generate_content"):
+                    raise sig_err
+                return _run_gc_fallback()
+            except Exception as ix_exc:
+                low = str(ix_exc).lower()
+                # Never double-call generate_content on transient/quota/auth errors — propagate immediately for <1ms rotation!
+                is_rotatable = any(
+                    tok in low
+                    for tok in (
+                        "429", "resource_exhausted", "quota", "rate limit", "rate_limit", "too_many_requests", "exhausted",
+                        "401", "api_key_invalid", "api key not valid", "unauthenticated", "access_token_type_unsupported",
+                        "api_key_service_blocked", "403", "permission_denied",
+                        "503", "504", "unavailable", "overloaded", "deadline_exceeded", "readtimeout", "timed out", "timeout",
+                    )
+                )
+                if is_rotatable or not hasattr(getattr(client, "models", None), "generate_content"):
+                    raise
+                # Model/payload unsupported on Interactions (e.g. Gemma 4 or specific multimodal block) -> fallback to generate_content
+                is_unsupported_candidate = (
+                    "404" in low or "not found" in low or "unsupported" in low
+                    or "not supported" in low or "400" in low or "invalid_argument" in low
+                )
+                if is_unsupported_candidate:
+                    resp, txt = _run_gc_fallback()
+                    if str(model_name or "").lower().startswith("gemma-") or ("interactions" in low and "not supported" in low):
+                        unsupported.add(model_name)
+                    return resp, txt
+                raise
+
+        return _run_gc_fallback()
 
     def _configure_transcribe_lane(self, reset_cooldowns: bool = False):
         """Initializes the dedicated Gemini Transcribe 1 ASR lane with independent key/model rotation."""
@@ -2797,6 +3008,9 @@ class AIBrain:
                 self._lifeboat_model_overload_until.clear()
                 n_keys = len(Config.ALL_KEYS)
                 self.lifeboat_key_index = (n_keys - 1) if n_keys > 0 else 0
+            with self._research_lock:
+                self._research_key_cooldown_until.clear()
+                self.research_key_index = 0
 
     def configure_initial_key(self):
         """Initializes the genai.Client with the first key in the combined pool."""
@@ -2848,6 +3062,9 @@ class AIBrain:
             was_offline = self.client is None
             Config.reload_api_keys(db=db)
             self._image_gen_blocked_until.clear()
+            with self._research_lock:
+                self._research_key_cooldown_until.clear()
+                self.research_key_index = 0
             with self._client_cache_lock:
                 self._client_cache.clear()
             if not Config.ALL_KEYS:
@@ -2955,6 +3172,7 @@ class AIBrain:
                 "agent_model": ag_model,
                 "gemma_index": g_idx,
                 "gemma_models": list(self.gemma_fallback_models),
+                "research_agent": self.research_agent_name,
                 "client_ready": self.client is not None,
                 "last_error": self.last_error,
             }
@@ -3074,29 +3292,24 @@ class AIBrain:
             cur_m = self.current_model_idx % n_models
 
             # If we only stepped down because of a transient 503 spike and primary model is healthy again, step back up
-            if (
-                include_current
-                and cur_m > 0
-                and getattr(self, "_stepped_down_on_503", False)
-                and cur_k not in bad_keys
-                and (cur_k, 0) not in excl
-                and 0 not in excl_models
-                and self._slot_cooldown_remaining(cur_k, 0, now=now) <= 0.0
-            ):
-                self._stepped_down_on_503 = False
-                return True, self._switch_to_slot_locked(cur_k, 0)
+            if include_current and cur_m > 0 and getattr(self, "_stepped_down_on_503", False) and 0 not in excl_models:
+                for rec_k in range(n_keys):
+                    if rec_k not in bad_keys and (rec_k, 0) not in excl and self._slot_cooldown_remaining(rec_k, 0, now=now) <= 0.0:
+                        self._stepped_down_on_503 = False
+                        return True, self._switch_to_slot_locked(rec_k, 0)
 
+            # Model-First, Key-Sweep: exhaust all keys on current model (K1..K6) before switching model
             ordered = []
-            if include_current:
-                ordered.append((cur_k, cur_m))
-            for m in range(cur_m + 1, n_models):
-                ordered.append((cur_k, m))
-            for k_off in range(1, n_keys):
-                k = (cur_k + k_off) % n_keys
-                for m in range(0, n_models):
-                    ordered.append((k, m))
-            for m in range(0, cur_m):
-                ordered.append((cur_k, m))
+            model_order = [cur_m] + list(range(cur_m + 1, n_models)) + list(range(0, cur_m))
+            for m in model_order:
+                if m == cur_m:
+                    if include_current:
+                        ordered.append((cur_k, m))
+                    for k_off in range(1, n_keys):
+                        ordered.append(((cur_k + k_off) % n_keys, m))
+                else:
+                    for k in range(n_keys):
+                        ordered.append((k, m))
 
             # Pass 1: pick first completely healthy slot (cooldown == 0)
             for k, m in ordered:
@@ -3180,22 +3393,26 @@ class AIBrain:
         if len(excl_models) >= len(self.available_models):
             return False
 
-        # Fallback: standard step-down rotation
+        # Fallback: Model-First, Key-Sweep rotation
         with self._key_lock:
-            if self.current_model_idx + 1 < len(self.available_models):
-                self.current_model_idx += 1
-                self.model_name = self.available_models[self.current_model_idx]
-                print(f"   🔄 Switching model on Key #{self.backup_key_index + 1}: Now using {self.model_name}")
-                self._save_model_to_memory()
-                return False
+            n_keys = len(Config.ALL_KEYS)
+            n_models = len(self.available_models)
+            self.rotate_key()
+            if n_keys <= 1 or self.backup_key_index == 0:
+                if n_models > 1:
+                    self.current_model_idx = (self.current_model_idx + 1) % n_models
+                    self.model_name = self.available_models[self.current_model_idx]
+                print(
+                    f"   ⚠️ All keys tried on previous model. Stepping to {self.model_name} "
+                    f"on Key #{self.backup_key_index + 1}."
+                )
             else:
-                print(f"   ⚠️ All models exhausted on Key #{self.backup_key_index + 1}. Rotating to next API key...")
-                self.rotate_key()
-                self.current_model_idx = 0
-                self.model_name = self.available_models[0]
-                print(f"   🔄 Resetting model to {self.model_name} on Key #{self.backup_key_index + 1}.")
-                self._save_model_to_memory()
-                return True
+                print(
+                    f"   🔄 Rotating to Key #{self.backup_key_index + 1} "
+                    f"({self.model_name})."
+                )
+            self._save_model_to_memory()
+            return n_keys > 1
 
     def rotate_model(self):
         """Rotates the model if needed."""
@@ -3284,17 +3501,18 @@ class AIBrain:
             cur_k = self.analysis_key_index % n_keys
             cur_m = self.analysis_model_idx % n_models
 
+            home_k = n_keys - 1
             ordered = []
-            if include_current:
-                ordered.append((cur_k, cur_m))
-            for m in range(cur_m + 1, n_models):
-                ordered.append((cur_k, m))
-            for k_off in range(1, n_keys):
-                k = (cur_k - k_off) % n_keys
-                for m in range(0, n_models):
-                    ordered.append((k, m))
-            for m in range(0, cur_m):
-                ordered.append((cur_k, m))
+            model_order = [cur_m] + list(range(cur_m + 1, n_models)) + list(range(0, cur_m))
+            for m in model_order:
+                if m == cur_m:
+                    if include_current:
+                        ordered.append((cur_k, m))
+                    for k_off in range(1, n_keys):
+                        ordered.append(((cur_k - k_off) % n_keys, m))
+                else:
+                    for k_off in range(n_keys):
+                        ordered.append(((home_k - k_off) % n_keys, m))
 
             # Pass 1: completely healthy Flash slot
             for k, m in ordered:
@@ -3368,17 +3586,16 @@ class AIBrain:
             try:
                 t_call = time.perf_counter()
                 a_cfg = self._build_generate_config(model_name, use_search=False, deep_thinking=False)
-                a_kwargs = {"model": model_name, "contents": [prompt]}
-                if a_cfg is not None:
-                    a_kwargs["config"] = a_cfg
-                try:
-                    response = client.models.generate_content(**a_kwargs)
-                except Exception as cfg_err:
-                    cfg_low = str(cfg_err).lower()
-                    if a_cfg is not None and any(tok in cfg_low for tok in ("thinking", "invalid_argument", "400")):
-                        response = client.models.generate_content(model=model_name, contents=[prompt])
-                    else:
-                        raise
+                ix_cfg = self._build_interaction_generation_config(model_name, deep_thinking=False)
+                response, txt = self._call_model_via_interactions(
+                    client,
+                    model_name,
+                    str(prompt),
+                    generation_config=ix_cfg,
+                    fallback_contents=[prompt],
+                    fallback_gc_config=a_cfg,
+                    store=False,
+                )
                 self._record_token_usage(
                     response,
                     model_name=model_name,
@@ -3386,7 +3603,6 @@ class AIBrain:
                     latency_ms=int((time.perf_counter() - t_call) * 1000),
                     category="message_analysis",
                 )
-                txt = getattr(response, "text", None)
                 if txt is not None and str(txt).strip():
                     return str(txt).strip()
                 return None
@@ -3525,13 +3741,18 @@ class AIBrain:
             cur_k = self.decision_key_index % n_keys
             cur_m = self.decision_model_idx % n_models
 
-            key_order = [cur_k] + [(cur_k - k_off) % n_keys for k_off in range(1, n_keys)]
+            home_k = (n_keys - 2) if n_keys >= 3 else (n_keys - 1)
             ordered = []
-            for m in range(n_models):
-                for k in key_order:
-                    if not include_current and k == cur_k and m == cur_m:
-                        continue
-                    ordered.append((k, m))
+            model_order = [cur_m] + list(range(cur_m + 1, n_models)) + list(range(0, cur_m))
+            for m in model_order:
+                if m == cur_m:
+                    if include_current:
+                        ordered.append((cur_k, m))
+                    for k_off in range(1, n_keys):
+                        ordered.append(((cur_k - k_off) % n_keys, m))
+                else:
+                    for k_off in range(n_keys):
+                        ordered.append(((home_k - k_off) % n_keys, m))
 
             # Pass 1: completely healthy (key, model) slot
             for k, m in ordered:
@@ -3961,10 +4182,10 @@ class AIBrain:
             steps = getattr(raw_result, "steps", None) or getattr(raw_result, "outputs", None) or []
 
         err_summary = str(errors)[:240] if errors else ""
-        if out_txt and str(out_txt).strip():
-            return str(out_txt).strip(), status, err_summary
+        if isinstance(out_txt, str) and out_txt.strip():
+            return out_txt.strip(), status, err_summary
 
-        # Collect text content items from trailing model_output steps (exact REST Interactions API contract)
+        # Collect text content items from trailing model_output / text steps
         trailing_texts = []
         all_model_texts = []
         if isinstance(steps, list):
@@ -3972,18 +4193,18 @@ class AIBrain:
                 s_type = str(step.get("type") if isinstance(step, dict) else getattr(step, "type", "") or "").lower()
                 content_items = (step.get("content") if isinstance(step, dict) else getattr(step, "content", None)) or []
                 step_parts = []
-                if isinstance(content_items, list):
+                if isinstance(content_items, list) and content_items:
                     for item in content_items:
                         i_type = str(item.get("type") if isinstance(item, dict) else getattr(item, "type", "") or "").lower()
                         i_text = item.get("text") if isinstance(item, dict) else getattr(item, "text", None)
-                        if i_text and (i_type in ("text", "")):
-                            step_parts.append(str(i_text))
-                elif isinstance(step, dict) and step.get("text"):
-                    step_parts.append(str(step.get("text")))
-                elif hasattr(step, "text") and getattr(step, "text", None):
-                    step_parts.append(str(getattr(step, "text")))
+                        if isinstance(i_text, str) and i_text and (i_type in ("text", "")):
+                            step_parts.append(i_text)
+                if not step_parts:
+                    direct_txt = step.get("text") if isinstance(step, dict) else getattr(step, "text", None)
+                    if isinstance(direct_txt, str) and direct_txt:
+                        step_parts.append(direct_txt)
 
-                if s_type == "model_output" and step_parts:
+                if s_type in ("model_output", "text", "") and step_parts:
                     chunk = "\n".join(step_parts).strip()
                     if chunk:
                         all_model_texts.append(chunk)
@@ -4306,6 +4527,275 @@ class AIBrain:
 
         return None
 
+    def _switch_research_key_locked(self, key_idx: int) -> bool:
+        n_keys = max(1, len(Config.ALL_KEYS))
+        target_idx = key_idx % n_keys
+        changed = target_idx != self.research_key_index
+        self.research_key_index = target_idx
+        return changed
+
+    def _research_key_cooldown_remaining(self, key_idx: int, now: float = None) -> float:
+        now = now if now is not None else time.time()
+        with self._research_lock:
+            until = float(self._research_key_cooldown_until.get(key_idx, 0.0) or 0.0)
+            return max(0.0, until - now)
+
+    def _mark_research_cooldown(self, key_idx: int, err_msg: str = ""):
+        low = str(err_msg or "").lower()
+        if any(tok in low for tok in ("401", "api_key_invalid", "api key not valid", "unauthenticated", "403", "permission_denied", "404", "not found", "free tier", "daily", "perday")):
+            dur = 3600.0
+        elif any(tok in low for tok in ("429", "resource_exhausted", "quota", "rate limit", "rate_limit", "too_many_requests", "exhausted", "503", "504", "unavailable", "timeout", "timed out")):
+            dur = 120.0
+        else:
+            dur = 60.0
+        with self._research_lock:
+            self._research_key_cooldown_until[key_idx] = max(
+                float(self._research_key_cooldown_until.get(key_idx, 0.0) or 0.0),
+                time.time() + dur,
+            )
+
+    def _select_next_research_key(self, excluded_keys=None, invalid_keys=None, include_current: bool = True):
+        keys_snapshot = list(Config.ALL_KEYS)
+        if not keys_snapshot:
+            return False, False
+        n_keys = len(keys_snapshot)
+        excl = set(excluded_keys or ())
+        bad = set(invalid_keys or ())
+        now = time.time()
+
+        with self._research_lock:
+            cur_k = self.research_key_index % n_keys
+            ordered = ([cur_k] if include_current else []) + [(cur_k + off) % n_keys for off in range(1, n_keys)]
+
+            for k in ordered:
+                if k in bad or k in excl:
+                    continue
+                if self._research_key_cooldown_remaining(k, now=now) <= 0.0:
+                    return True, self._switch_research_key_locked(k)
+
+            best_k = None
+            best_rem = float("inf")
+            for k in ordered:
+                if k in bad or k in excl:
+                    continue
+                rem = self._research_key_cooldown_remaining(k, now=now)
+                if rem < 300.0 and rem < best_rem:
+                    best_rem = rem
+                    best_k = k
+            if best_k is not None:
+                return True, self._switch_research_key_locked(best_k)
+        return False, False
+
+    def _call_deep_research_rest(self, api_key: str, query_text: str, timeout: float = 30.0):
+        import requests
+        headers = {
+            "x-goog-api-key": api_key,
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "agent": self.research_agent_name,
+            "input": str(query_text),
+            "background": True,
+        }
+        resp = requests.post(
+            "https://generativelanguage.googleapis.com/v1beta/interactions",
+            headers=headers,
+            json=payload,
+            timeout=timeout,
+        )
+        if resp.status_code not in (200, 201, 202):
+            raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:260]}")
+        return resp.json()
+
+    def _get_deep_research_rest(self, api_key: str, interaction_id: str, timeout: float = 30.0):
+        import requests
+        headers = {
+            "x-goog-api-key": api_key,
+        }
+        resp = requests.get(
+            f"https://generativelanguage.googleapis.com/v1beta/interactions/{interaction_id}",
+            headers=headers,
+            timeout=timeout,
+        )
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:260]}")
+        return resp.json()
+
+    def run_deep_research(
+        self,
+        topic: str,
+        system_context: str = "",
+        max_wait_s: float = 300.0,
+        poll_interval_s: float = 8.0,
+        abort_check=None,
+    ):
+        """
+        Runs autonomous multi-step Deep Research (`deep-research-preview-04-2026`) via
+        Interactions API `v1beta` with `background=True` + polling and multi-key failover.
+        If all keys reject/exhaust or exceed budget, falls back seamlessly to Antigravity Agent
+        (and grounded Main Brain) so `/research` always delivers a clean researched report.
+        """
+        clean_topic = str(topic or "").strip()
+        if not clean_topic:
+            return None
+
+        query_text = clean_topic
+        if system_context and str(system_context).strip():
+            query_text = f"{str(system_context).strip()}\n\nResearch topic:\n{clean_topic}"
+
+        def _aborted() -> bool:
+            if callable(abort_check):
+                try:
+                    return bool(abort_check())
+                except Exception:
+                    return False
+            return False
+
+        self._last_research_engine = ""
+        keys_snapshot = list(Config.ALL_KEYS)
+        total_keys = len(keys_snapshot)
+        deadline = time.time() + max(15.0, float(max_wait_s or 300.0))
+
+        if total_keys > 0:
+            exhausted_keys = set()
+            invalid_keys = set()
+            found_slot, _ = self._select_next_research_key(
+                excluded_keys=exhausted_keys,
+                invalid_keys=invalid_keys,
+                include_current=True,
+            )
+
+            while found_slot and len(exhausted_keys) < total_keys and time.time() < deadline:
+                if _aborted():
+                    return None
+
+                with self._research_lock:
+                    key_idx = self.research_key_index % total_keys
+                api_key = keys_snapshot[key_idx]
+                call_client = self._make_v1beta_client(api_key, timeout_ms=32_000) if genai is not None else None
+                interactions_api = getattr(call_client, "interactions", None) if call_client is not None else None
+
+                t0 = time.time()
+                try:
+                    print(f"   🔬 [Deep Research | {self.research_agent_name} | Key #{key_idx + 1}] Starting background research...")
+                    used_rest = False
+                    if interactions_api is not None and hasattr(interactions_api, "create"):
+                        try:
+                            raw_result = interactions_api.create(
+                                agent=self.research_agent_name,
+                                input=query_text,
+                                background=True,
+                            )
+                        except (AttributeError, TypeError):
+                            used_rest = True
+                            raw_result = self._call_deep_research_rest(api_key, query_text, timeout=30.0)
+                    else:
+                        used_rest = True
+                        raw_result = self._call_deep_research_rest(api_key, query_text, timeout=30.0)
+
+                    interaction_id = (
+                        raw_result.get("id")
+                        if isinstance(raw_result, dict)
+                        else getattr(raw_result, "id", None)
+                    )
+                    final_text, status, err_summary = self._extract_interaction_output_text(raw_result)
+
+                    poll_failures = 0
+                    while status not in ("completed", "failed", "cancelled", "incomplete") and interaction_id and time.time() < deadline:
+                        if _aborted():
+                            return None
+                        sleep_for = min(max(0.0, float(poll_interval_s)), max(0.0, deadline - time.time()))
+                        if sleep_for > 0:
+                            time.sleep(sleep_for)
+                        try:
+                            if not used_rest and interactions_api is not None and hasattr(interactions_api, "get"):
+                                try:
+                                    raw_result = interactions_api.get(interaction_id)
+                                except (AttributeError, TypeError):
+                                    used_rest = True
+                                    raw_result = self._get_deep_research_rest(api_key, str(interaction_id), timeout=30.0)
+                            else:
+                                raw_result = self._get_deep_research_rest(api_key, str(interaction_id), timeout=30.0)
+                            poll_failures = 0
+                        except Exception as poll_err:
+                            poll_failures += 1
+                            p_low = str(poll_err).lower()
+                            if poll_failures >= 2 or any(tok in p_low for tok in ("401", "403", "404", "429", "resource_exhausted")):
+                                raise poll_err
+                            continue
+                        final_text, status, err_summary = self._extract_interaction_output_text(raw_result)
+
+                    if status == "failed":
+                        raise RuntimeError(f"Deep Research failed: {err_summary or 'unknown error'}")
+
+                    if status == "completed" and final_text:
+                        elapsed_s = time.time() - t0
+                        self._record_token_usage(
+                            raw_result,
+                            model_name=self.research_agent_name,
+                            key_num=key_idx + 1,
+                            latency_ms=int(elapsed_s * 1000),
+                            category="deep_research",
+                        )
+                        self._last_research_engine = f"Gemini Deep Research (Key #{key_idx + 1})"
+                        print(f"   ✅ [Deep Research | Key #{key_idx + 1} | {elapsed_s:.1f}s] Completed ({len(final_text)} chars)")
+                        return final_text
+
+                    if time.time() >= deadline:
+                        print("   ⏱️ [Deep Research] Reached wait budget — falling back to Antigravity Research.")
+                        break
+
+                    raise RuntimeError(f"Empty or incomplete output (status={status or 'unknown'})")
+
+                except Exception as e:
+                    e_str = str(e).lower()
+                    self._mark_research_cooldown(key_idx, e_str)
+                    exhausted_keys.add(key_idx)
+                    if any(tok in e_str for tok in ("401", "api_key_invalid", "api key not valid", "unauthenticated")):
+                        invalid_keys.add(key_idx)
+                    print(f"   ⚠️ [Deep Research | Key #{key_idx + 1}] Failed ({str(e)[:120]}) — rotating key...")
+                    found_slot, _ = self._select_next_research_key(
+                        excluded_keys=exhausted_keys,
+                        invalid_keys=invalid_keys,
+                        include_current=False,
+                    )
+
+        # Seamless fallback to Antigravity Agent (+ grounded Main Brain) if Deep Research unavailable/exhausted
+        if _aborted():
+            return None
+
+        ag_prompt = (
+            "Conduct a thorough, well-structured, factual research report on the topic below using live Google Search and authoritative sources.\n"
+            "Include an executive summary, key findings with clear sections/bullets, data points/dates where verified, and concise practical takeaways.\n\n"
+            f"Topic: {clean_topic}"
+        )
+        if system_context and str(system_context).strip():
+            ag_prompt = f"{str(system_context).strip()}\n\n{ag_prompt}"
+
+        ag_res = self.run_antigravity_agent(
+            ag_prompt,
+            task_label="Deep Research Fallback",
+            timeout=150.0,
+            category="deep_research",
+            abort_check=abort_check,
+        )
+        if ag_res and str(ag_res).strip():
+            self._last_research_engine = "Antigravity Research Fallback"
+            return str(ag_res).strip()
+
+        fb_res = self._safe_generate(
+            ag_prompt,
+            use_search=True,
+            long_output=True,
+            deep_work=True,
+            category="deep_research",
+        )
+        if fb_res and str(fb_res).strip():
+            self._last_research_engine = f"{self.model_name} Grounded Research"
+            return str(fb_res).strip()
+
+        return None
+
     def _generate_gemma_fallback(
         self,
         prompt_text,
@@ -4321,17 +4811,17 @@ class AIBrain:
         30 RPM / 14,400 RPD FREE per key = 86,400 RPD across 6 keys!).
         Used BOTH proactively to offload token-heavy workloads (images, memory compression,
         long context) off flagship Gemini AND as Tier-2 safety net when flagship models 503/504.
-        Sets thinking_level='MINIMAL' (disabling slow 85-95% internal monologue) so Gemma 4 responds
-        in ~2-4s instead of hitting 504 DEADLINE_EXCEEDED, and skips globally 503/504 Gemma models
-        instead of looping across all 6 keys.
+        Rotates Model-First, Key-Sweep across all keys (K1..K6) on a Gemma model before
+        stepping to the next Gemma model, while breaking on global 503/504 overload.
         """
-        if not Config.ALL_KEYS or genai is None or not self.gemma_fallback_models:
+        if not Config.ALL_KEYS or not self.gemma_fallback_models:
             return None
 
         keys_snapshot = list(Config.ALL_KEYS)
         n_keys = len(keys_snapshot)
         with self._gemma_lock:
             start_k = self.gemma_key_index % n_keys
+        home_k = 1 if n_keys >= 2 else 0
 
         clean_images = []
         if image_data is not None:
@@ -4343,6 +4833,20 @@ class AIBrain:
                         clean_images.append(item)
             else:
                 clean_images.append(image_data)
+
+        encoded_images = []
+        for img_item in clean_images:
+            b64_str, mime = self._encode_image_for_interactions(img_item)
+            if b64_str and mime:
+                encoded_images.append((b64_str, mime))
+
+        input_payload = self._build_interaction_input(
+            str(prompt_text),
+            encoded_images=encoded_images,
+        )
+        fallback_contents = [prompt_text]
+        if clean_images:
+            fallback_contents.extend(clean_images)
 
         gemma_start = time.time()
         if deep_work:
@@ -4358,63 +4862,68 @@ class AIBrain:
             gemma_timeout_ms = 10_000
             max_gemma_budget = 16.0
         overloaded_gemma_models = set()
+        invalid_keys = set()
+        g_clients = {}
         lane_tag = f"Gemma 4 Offload:{reason}" if reason else "Gemma 4 Safety Net"
 
-        for k_off in range(n_keys):
+        for m_idx, g_model in enumerate(self.gemma_fallback_models):
+            if m_idx in overloaded_gemma_models:
+                continue
             if (time.time() - gemma_start) >= max_gemma_budget:
                 print(f"   ⏱️ [{lane_tag}] Reached {int(time.time() - gemma_start)}s budget — stepping to next lane...")
                 break
-            if len(overloaded_gemma_models) >= len(self.gemma_fallback_models):
-                break
 
-            k_idx = (start_k + k_off) % n_keys
-            api_key = keys_snapshot[k_idx]
-            try:
-                g_client = self._make_genai_client(api_key, timeout_ms=gemma_timeout_ms)
-            except Exception:
-                continue
+            base_k = start_k if m_idx == 0 else home_k
+            g_cfg = self._build_generate_config(
+                g_model, use_search=False, temperature=temperature, deep_thinking=False, deep_work=deep_work
+            )
+            ix_cfg = self._build_interaction_generation_config(
+                g_model, temperature=temperature, deep_thinking=False, deep_work=deep_work
+            )
 
-            for m_idx, g_model in enumerate(self.gemma_fallback_models):
-                if m_idx in overloaded_gemma_models:
-                    continue
+            for k_off in range(n_keys):
                 if (time.time() - gemma_start) >= max_gemma_budget:
+                    print(f"   ⏱️ [{lane_tag}] Reached {int(time.time() - gemma_start)}s budget — stepping to next lane...")
                     break
+                if m_idx in overloaded_gemma_models:
+                    break
+
+                k_idx = (base_k + k_off) % n_keys
+                if k_idx in invalid_keys:
+                    continue
+
                 now = time.time()
                 with self._gemma_lock:
                     cd_until = float(self._gemma_pair_cooldown_until.get((k_idx, m_idx), 0.0))
                     ov_until = float(self._gemma_model_overload_until.get(m_idx, 0.0))
-                if cd_until > now or ov_until > now:
-                    if ov_until > now:
-                        overloaded_gemma_models.add(m_idx)
+                if ov_until > now:
+                    overloaded_gemma_models.add(m_idx)
+                    break
+                if cd_until > now:
                     continue
+
+                g_client = g_clients.get(k_idx)
+                if g_client is None:
+                    try:
+                        g_client = self._make_genai_client(keys_snapshot[k_idx], timeout_ms=gemma_timeout_ms)
+                    except Exception:
+                        g_client = None
+                    if g_client is None:
+                        continue
+                    g_clients[k_idx] = g_client
 
                 try:
                     t_call = time.perf_counter()
-                    contents = [prompt_text]
-                    if clean_images:
-                        contents.extend(clean_images)
-                    g_cfg = self._build_generate_config(
-                        g_model, use_search=False, temperature=temperature, deep_thinking=False, deep_work=deep_work
-                    )
-                    gen_kwargs = {"model": g_model, "contents": contents}
-                    if g_cfg is not None:
-                        gen_kwargs["config"] = g_cfg
                     print(f"   🦙 [{lane_tag} | {g_model} Key #{k_idx + 1}] Running...")
-                    try:
-                        response = g_client.models.generate_content(**gen_kwargs)
-                    except Exception as cfg_err:
-                        cfg_low = str(cfg_err).lower()
-                        if g_cfg is not None and any(tok in cfg_low for tok in ("thinking", "invalid_argument", "400")):
-                            fallback_cfg = self._build_generate_config(
-                                g_model, use_search=False, temperature=temperature, deep_thinking=False, include_thinking=False
-                            )
-                            retry_kwargs = {"model": g_model, "contents": contents}
-                            if fallback_cfg is not None:
-                                retry_kwargs["config"] = fallback_cfg
-                            response = g_client.models.generate_content(**retry_kwargs)
-                        else:
-                            raise
-                    txt = getattr(response, "text", None)
+                    response, txt = self._call_model_via_interactions(
+                        g_client,
+                        g_model,
+                        input_payload,
+                        generation_config=ix_cfg,
+                        fallback_contents=fallback_contents,
+                        fallback_gc_config=g_cfg,
+                        store=False,
+                    )
                     self._record_token_usage(
                         response,
                         model_name=g_model,
@@ -4440,10 +4949,11 @@ class AIBrain:
                     )
                     if is_g_auth:
                         print(f"   ⚠️ [Gemma 4 Safety Net] Key #{k_idx + 1} invalid/auth error ({str(e)[:110]}); skipping key.")
+                        invalid_keys.add(k_idx)
                         with self._gemma_lock:
                             for mi in range(len(self.gemma_fallback_models)):
                                 self._gemma_pair_cooldown_until[(k_idx, mi)] = time.time() + 3600.0
-                        break
+                        continue
                     is_g_quota = any(tok in e_str for tok in ("429", "resource_exhausted", "quota", "rate limit", "403", "404", "not found"))
                     is_g_overload = (not is_g_quota) and any(
                         tok in e_str for tok in ("503", "504", "unavailable", "overloaded", "deadline_exceeded", "readtimeout", "timed out", "timeout")
@@ -4453,7 +4963,7 @@ class AIBrain:
                         overloaded_gemma_models.add(m_idx)
                         with self._gemma_lock:
                             self._gemma_model_overload_until[m_idx] = time.time() + 60.0
-                        continue
+                        break
                     if is_g_quota:
                         cd = 3600.0 if any(tok in e_str for tok in ("404", "not found", "403", "daily", "perday")) else 45.0
                         print(f"   ⚠️ [Gemma 4 Safety Net] {g_model} quota/unavailable on Key #{k_idx + 1}: {str(e)[:110]}")
@@ -4470,6 +4980,8 @@ class AIBrain:
         prompt_text,
         image_data=None,
         audio_part=None,
+        audio_bytes: bytes = None,
+        audio_mime: str = "",
         temperature=None,
         long_output: bool = False,
         deep_work: bool = False,
@@ -4480,14 +4992,16 @@ class AIBrain:
         15 RPM free per key = 90 RPM across 6 keys each, sub-2s latency with thinking_level='MINIMAL').
         Used for fast owner-media vision fallback (0 flagship burn), native audio emotion/cue analysis,
         AND emergency rescue if Tier 1 + Tier 2 simultaneously fail/503/504.
+        Rotates Model-First, Key-Sweep across all keys on each model before stepping down.
         """
-        if not Config.ALL_KEYS or genai is None or not self.emergency_lifeboat_models:
+        if not Config.ALL_KEYS or not self.emergency_lifeboat_models:
             return None
 
         keys_snapshot = list(Config.ALL_KEYS)
         n_keys = len(keys_snapshot)
         with self._lifeboat_lock:
             start_k = self.lifeboat_key_index % n_keys
+        home_k = (n_keys - 1) if n_keys > 0 else 0
 
         clean_images = []
         if image_data is not None:
@@ -4500,6 +5014,29 @@ class AIBrain:
             else:
                 clean_images.append(image_data)
 
+        encoded_images = []
+        for img_item in clean_images:
+            b64_str, mime = self._encode_image_for_interactions(img_item)
+            if b64_str and mime:
+                encoded_images.append((b64_str, mime))
+
+        input_payload = self._build_interaction_input(
+            str(prompt_text),
+            encoded_images=encoded_images,
+            audio_bytes=audio_bytes,
+            audio_mime=audio_mime,
+        )
+        fallback_contents = [prompt_text]
+        if clean_images:
+            fallback_contents.extend(clean_images)
+        if audio_part is not None:
+            fallback_contents.append(audio_part)
+        elif audio_bytes:
+            fallback_aud_part = self._build_inline_audio_part(audio_bytes, audio_mime or "audio/ogg")
+            if fallback_aud_part is not None:
+                fallback_contents.append(fallback_aud_part)
+
+        has_audio_media = bool(audio_part is not None or audio_bytes)
         lifeboat_start = time.time()
         if deep_work:
             lb_timeout_ms = 30_000
@@ -4507,69 +5044,80 @@ class AIBrain:
         elif long_output or clean_images:
             lb_timeout_ms = 18_000
             max_lifeboat_budget = 25.0
-        elif audio_part is not None:
+        elif has_audio_media:
             lb_timeout_ms = 12_000
             max_lifeboat_budget = 16.0
         else:
             lb_timeout_ms = 10_000
             max_lifeboat_budget = 20.0
         overloaded_models = set()
+        invalid_keys = set()
+        lb_clients = {}
 
-        for k_off in range(n_keys):
+        for m_idx, lb_model in enumerate(self.emergency_lifeboat_models):
+            if m_idx in overloaded_models:
+                continue
             if (time.time() - lifeboat_start) >= max_lifeboat_budget:
                 break
-            if len(overloaded_models) >= len(self.emergency_lifeboat_models):
-                break
 
-            k_idx = (start_k + k_off) % n_keys
-            api_key = keys_snapshot[k_idx]
-            try:
-                lb_client = self._make_genai_client(api_key, timeout_ms=lb_timeout_ms)
-            except Exception:
-                continue
+            base_k = start_k if m_idx == 0 else home_k
+            lb_cfg = self._build_generate_config(
+                lb_model,
+                use_search=False,
+                temperature=temperature,
+                deep_thinking=False,
+                deep_work=deep_work,
+            )
+            ix_cfg = self._build_interaction_generation_config(
+                lb_model,
+                temperature=temperature,
+                deep_thinking=False,
+                deep_work=deep_work,
+            )
+            lb_label = f"Flash-Lite:{category}" if category else "Tier-3 Emergency Lifeboat"
 
-            for m_idx, lb_model in enumerate(self.emergency_lifeboat_models):
-                if m_idx in overloaded_models:
-                    continue
+            for k_off in range(n_keys):
                 if (time.time() - lifeboat_start) >= max_lifeboat_budget:
                     break
+                if m_idx in overloaded_models:
+                    break
+
+                k_idx = (base_k + k_off) % n_keys
+                if k_idx in invalid_keys:
+                    continue
+
                 now = time.time()
                 with self._lifeboat_lock:
                     cd_until = float(self._lifeboat_pair_cooldown_until.get((k_idx, m_idx), 0.0))
                     ov_until = float(self._lifeboat_model_overload_until.get(m_idx, 0.0))
-                if cd_until > now or ov_until > now:
-                    if ov_until > now:
-                        overloaded_models.add(m_idx)
+                if ov_until > now:
+                    overloaded_models.add(m_idx)
+                    break
+                if cd_until > now:
                     continue
+
+                lb_client = lb_clients.get(k_idx)
+                if lb_client is None:
+                    try:
+                        lb_client = self._make_genai_client(keys_snapshot[k_idx], timeout_ms=lb_timeout_ms)
+                    except Exception:
+                        lb_client = None
+                    if lb_client is None:
+                        continue
+                    lb_clients[k_idx] = lb_client
 
                 try:
                     t_call = time.perf_counter()
-                    contents = [prompt_text]
-                    if clean_images:
-                        contents.extend(clean_images)
-                    if audio_part is not None:
-                        contents.append(audio_part)
-                    lb_cfg = self._build_generate_config(
-                        lb_model,
-                        use_search=False,
-                        temperature=temperature,
-                        deep_thinking=False,
-                        deep_work=deep_work,
-                    )
-                    gen_kwargs = {"model": lb_model, "contents": contents}
-                    if lb_cfg is not None:
-                        gen_kwargs["config"] = lb_cfg
-                    lb_label = f"Flash-Lite:{category}" if category else "Tier-3 Emergency Lifeboat"
                     print(f"   🛟 [{lb_label} | {lb_model} Key #{k_idx + 1}] Serving fast reply...")
-                    try:
-                        response = lb_client.models.generate_content(**gen_kwargs)
-                    except Exception as cfg_err:
-                        cfg_low = str(cfg_err).lower()
-                        if lb_cfg is not None and any(tok in cfg_low for tok in ("thinking", "invalid_argument", "400")):
-                            response = lb_client.models.generate_content(model=lb_model, contents=contents)
-                        else:
-                            raise
-                    txt = getattr(response, "text", None)
+                    response, txt = self._call_model_via_interactions(
+                        lb_client,
+                        lb_model,
+                        input_payload,
+                        generation_config=ix_cfg,
+                        fallback_contents=fallback_contents,
+                        fallback_gc_config=lb_cfg,
+                        store=False,
+                    )
                     self._record_token_usage(
                         response,
                         model_name=lb_model,
@@ -4577,7 +5125,7 @@ class AIBrain:
                         latency_ms=int((time.perf_counter() - t_call) * 1000),
                         category=category,
                         has_image=bool(clean_images),
-                        has_audio=bool(audio_part is not None),
+                        has_audio=has_audio_media,
                         content_summary=self._extract_media_summary_from_text(
                             txt, is_image=bool(clean_images)
                         ),
@@ -4590,10 +5138,11 @@ class AIBrain:
                 except Exception as e:
                     e_str = str(e).lower()
                     if any(tok in e_str for tok in ("api_key_invalid", "api key not valid", "401", "unauthenticated")):
+                        invalid_keys.add(k_idx)
                         with self._lifeboat_lock:
                             for mi in range(len(self.emergency_lifeboat_models)):
                                 self._lifeboat_pair_cooldown_until[(k_idx, mi)] = time.time() + 3600.0
-                        break
+                        continue
                     is_lb_quota = any(tok in e_str for tok in ("429", "resource_exhausted", "quota", "rate limit", "403", "404", "not found"))
                     is_lb_overload = (not is_lb_quota) and any(
                         tok in e_str for tok in ("503", "504", "unavailable", "overloaded", "deadline_exceeded", "readtimeout", "timed out", "timeout")
@@ -4603,7 +5152,7 @@ class AIBrain:
                         overloaded_models.add(m_idx)
                         with self._lifeboat_lock:
                             self._lifeboat_model_overload_until[m_idx] = time.time() + 60.0
-                        continue
+                        break
                     if is_lb_quota:
                         cd = 3600.0 if any(tok in e_str for tok in ("404", "not found", "403", "daily", "perday")) else 45.0
                         with self._lifeboat_lock:
@@ -4614,11 +5163,12 @@ class AIBrain:
 
         return None
 
-    def upload_file(self, file_path):
+    def upload_file(self, file_path, client=None):
         """Uploads a file (PDF, Audio, etc.) to Gemini using the File API."""
         try:
-            with self._key_lock:
-                client = self.client
+            if client is None:
+                with self._key_lock:
+                    client = self.client
             if not client:
                 return None
             print(f"   📤 Uploading file: {file_path}")
@@ -4863,85 +5413,185 @@ class AIBrain:
 
         last_err = "Image generation unavailable right now."
 
-        # --- TIER 1: GEMINI NATIVE IMAGE MODELS ---
-        if Config.ALL_KEYS and genai is not None and types is not None:
+        # --- TIER 1: GEMINI NATIVE IMAGE MODELS (Model-First, Key-Sweep via Interactions API) ---
+        if Config.ALL_KEYS and self.image_models:
             keys_snapshot = list(Config.ALL_KEYS)
             start_key_idx = self.backup_key_index % len(keys_snapshot)
             now_ts = time.time()
-            skipped_cached_keys = 0
+            blocked_keys = {
+                idx for idx, api_key in enumerate(keys_snapshot)
+                if float(self._image_gen_blocked_until.get(api_key, 0.0)) > now_ts
+            }
+            overloaded_models = set()
+            img_clients = {}
+            unsupported_ix = getattr(self, "_interactions_unsupported_models", set())
 
-            for key_offset in range(len(keys_snapshot)):
-                k_idx = (start_key_idx + key_offset) % len(keys_snapshot)
-                api_key = keys_snapshot[k_idx]
-                if float(self._image_gen_blocked_until.get(api_key, 0.0)) > now_ts:
-                    skipped_cached_keys += 1
-                    continue
-                try:
-                    img_client = self._make_genai_client(api_key, timeout_ms=55_000)
-                except Exception as e:
-                    last_err = str(e)[:180]
-                    continue
-
-                for img_model in self.image_models:
-                    try:
-                        t_call = time.perf_counter()
-                        print(f"   🎨 Generating image via {img_model} (Key #{k_idx + 1}): {clean_prompt[:80]}...")
-                        response = img_client.models.generate_content(
-                            model=img_model,
-                            contents=clean_prompt,
-                            config=types.GenerateContentConfig(response_modalities=["TEXT", "IMAGE"]),
-                        )
-                        self._record_token_usage(
-                            response,
-                            model_name=img_model,
-                            key_num=k_idx + 1,
-                            latency_ms=int((time.perf_counter() - t_call) * 1000),
-                            category="image_generation",
-                        )
-                        parts = []
-                        if getattr(response, "parts", None):
-                            parts = list(response.parts)
-                        elif getattr(response, "candidates", None):
-                            for cand in response.candidates:
-                                content = getattr(cand, "content", None)
-                                if content and getattr(content, "parts", None):
-                                    parts.extend(content.parts)
-
-                        for part in parts:
-                            inline = getattr(part, "inline_data", None)
-                            if inline is None:
-                                continue
-                            raw_data = getattr(inline, "data", None)
-                            if not raw_data:
-                                continue
-                            img_bytes = base64.b64decode(raw_data) if isinstance(raw_data, str) else bytes(raw_data)
-                            if not img_bytes:
-                                continue
-                            filepath = self._save_image_as_png(img_bytes, out_dir, prefix="udo_image")
-                            print(f"   ✅ Image generated ({len(img_bytes)} bytes) via {img_model}: {filepath}")
-                            return filepath, None
-
-                        last_err = f"{img_model} returned no image bytes."
-                    except Exception as e:
-                        e_str = str(e)
-                        last_err = e_str[:220]
-                        low = e_str.lower()
-                        print(f"   ⚠️ Image model {img_model} failed on Key #{k_idx + 1}: {last_err}")
-                        # Fast-skip rest of image models on this key & cache 1h if key is invalid or free-tier (billing required)
-                        if any(
-                            tok in low
-                            for tok in (
-                                "api_key_invalid", "api key not valid", "401", "unauthenticated",
-                                "billing", "limit: 0", "free_tier",
-                            )
-                        ):
-                            self._image_gen_blocked_until[api_key] = time.time() + 3600.0
-                            print(f"   ⏭️ [Image Gen] Cached Key #{k_idx + 1} as free-tier/blocked for 1h (jumping to free fallback).")
-                            break
-                        continue
-
-            if skipped_cached_keys == len(keys_snapshot):
+            if len(blocked_keys) == len(keys_snapshot):
                 print("   ⏭️ [Image Gen] All Gemini keys cached as free-tier (limit:0) — skipping straight to free image fallback.")
+            else:
+                for img_model in self.image_models:
+                    if img_model in overloaded_models or len(blocked_keys) >= len(keys_snapshot):
+                        continue
+                    for key_offset in range(len(keys_snapshot)):
+                        k_idx = (start_key_idx + key_offset) % len(keys_snapshot)
+                        if k_idx in blocked_keys:
+                            continue
+                        api_key = keys_snapshot[k_idx]
+
+                        img_client = img_clients.get(k_idx)
+                        if img_client is None:
+                            try:
+                                img_client = self._make_genai_client(api_key, timeout_ms=55_000)
+                            except Exception as e:
+                                last_err = str(e)[:180]
+                                img_client = None
+                            if img_client is None:
+                                continue
+                            img_clients[k_idx] = img_client
+
+                        try:
+                            t_call = time.perf_counter()
+                            print(f"   🎨 Generating image via {img_model} (Key #{k_idx + 1}): {clean_prompt[:80]}...")
+                            response = None
+                            interactions_api = getattr(img_client, "interactions", None)
+                            can_try_ix = (
+                                interactions_api is not None
+                                and hasattr(interactions_api, "create")
+                                and img_model not in unsupported_ix
+                            )
+                            used_gc = False
+                            if can_try_ix:
+                                try:
+                                    response = interactions_api.create(
+                                        model=img_model,
+                                        input=clean_prompt,
+                                        response_modalities=["text", "image"],
+                                        store=False,
+                                    )
+                                except (AttributeError, TypeError) as sig_err:
+                                    models_api = getattr(img_client, "models", None)
+                                    if models_api is None or not hasattr(models_api, "generate_content"):
+                                        raise sig_err
+                                    used_gc = True
+                                except Exception as ix_err:
+                                    ix_low = str(ix_err).lower()
+                                    is_rotatable = any(
+                                        tok in ix_low
+                                        for tok in (
+                                            "429", "resource_exhausted", "quota", "rate limit", "rate_limit", "too_many_requests",
+                                            "api_key_invalid", "api key not valid", "401", "unauthenticated",
+                                            "billing", "limit: 0", "free_tier", "403", "permission_denied",
+                                            "503", "504", "unavailable", "overloaded", "deadline_exceeded", "readtimeout", "timed out", "timeout",
+                                        )
+                                    )
+                                    models_api = getattr(img_client, "models", None)
+                                    if (
+                                        is_rotatable
+                                        or models_api is None
+                                        or not hasattr(models_api, "generate_content")
+                                        or not any(tok in ix_low for tok in ("400", "404", "not found", "unsupported", "not supported", "invalid_argument"))
+                                    ):
+                                        raise
+                                    if "interactions" in ix_low and ("not supported" in ix_low or "404" in ix_low):
+                                        unsupported_ix.add(img_model)
+                                    used_gc = True
+                            else:
+                                used_gc = True
+
+                            if used_gc:
+                                gc_kwargs = {"model": img_model, "contents": clean_prompt}
+                                if types is not None and hasattr(types, "GenerateContentConfig"):
+                                    gc_kwargs["config"] = types.GenerateContentConfig(response_modalities=["TEXT", "IMAGE"])
+                                response = img_client.models.generate_content(**gc_kwargs)
+
+                            self._record_token_usage(
+                                response,
+                                model_name=img_model,
+                                key_num=k_idx + 1,
+                                latency_ms=int((time.perf_counter() - t_call) * 1000),
+                                category="image_generation",
+                            )
+
+                            raw_candidates = []
+                            out_img = response.get("output_image") if isinstance(response, dict) else getattr(response, "output_image", None)
+                            if out_img is not None:
+                                out_data = out_img.get("data") if isinstance(out_img, dict) else getattr(out_img, "data", None)
+                                if out_data:
+                                    raw_candidates.append(out_data)
+
+                            steps = (
+                                (response.get("steps") or response.get("outputs"))
+                                if isinstance(response, dict)
+                                else (getattr(response, "steps", None) or getattr(response, "outputs", None))
+                            )
+                            if isinstance(steps, list):
+                                for step in steps:
+                                    s_type = str((step.get("type") if isinstance(step, dict) else getattr(step, "type", "")) or "").lower()
+                                    if s_type == "image":
+                                        s_data = step.get("data") if isinstance(step, dict) else getattr(step, "data", None)
+                                        if s_data:
+                                            raw_candidates.append(s_data)
+                                        continue
+                                    if s_type in ("model_output", ""):
+                                        c_items = (step.get("content") if isinstance(step, dict) else getattr(step, "content", None)) or []
+                                        if isinstance(c_items, list):
+                                            for item in c_items:
+                                                i_type = str((item.get("type") if isinstance(item, dict) else getattr(item, "type", "")) or "").lower()
+                                                if i_type == "image":
+                                                    i_data = item.get("data") if isinstance(item, dict) else getattr(item, "data", None)
+                                                    if i_data:
+                                                        raw_candidates.append(i_data)
+
+                            parts = []
+                            if getattr(response, "parts", None):
+                                parts = list(response.parts)
+                            elif getattr(response, "candidates", None):
+                                for cand in response.candidates:
+                                    content = getattr(cand, "content", None)
+                                    if content and getattr(content, "parts", None):
+                                        parts.extend(content.parts)
+                            for part in parts:
+                                inline = getattr(part, "inline_data", None)
+                                if inline is not None:
+                                    raw_data = getattr(inline, "data", None)
+                                    if raw_data:
+                                        raw_candidates.append(raw_data)
+
+                            for raw_data in raw_candidates:
+                                img_bytes = base64.b64decode(raw_data) if isinstance(raw_data, str) else bytes(raw_data)
+                                if not img_bytes:
+                                    continue
+                                filepath = self._save_image_as_png(img_bytes, out_dir, prefix="udo_image")
+                                print(f"   ✅ Image generated ({len(img_bytes)} bytes) via {img_model}: {filepath}")
+                                return filepath, None
+
+                            last_err = f"{img_model} returned no image bytes."
+                        except Exception as e:
+                            e_str = str(e)
+                            last_err = e_str[:220]
+                            low = e_str.lower()
+                            print(f"   ⚠️ Image model {img_model} failed on Key #{k_idx + 1}: {last_err}")
+                            # Cache 1h and sweep remaining keys if this key is invalid or free-tier (billing required)
+                            if any(
+                                tok in low
+                                for tok in (
+                                    "api_key_invalid", "api key not valid", "401", "unauthenticated",
+                                    "billing", "limit: 0", "free_tier",
+                                )
+                            ):
+                                self._image_gen_blocked_until[api_key] = time.time() + 3600.0
+                                blocked_keys.add(k_idx)
+                                print(f"   ⏭️ [Image Gen] Cached Key #{k_idx + 1} as free-tier/blocked for 1h — checking next key.")
+                                continue
+                            is_quota = any(tok in low for tok in ("429", "resource_exhausted", "quota", "rate limit", "403"))
+                            is_overload = (not is_quota) and any(
+                                tok in low for tok in ("503", "504", "unavailable", "overloaded", "deadline_exceeded", "readtimeout", "timed out", "timeout")
+                            )
+                            if is_overload:
+                                print(f"   ⚠️ [Image Gen] {img_model} global 503/504 on Key #{k_idx + 1} — skipping {img_model}.")
+                                overloaded_models.add(img_model)
+                                break
+                            continue
 
         # --- TIER 2: OPTIONAL HUGGING FACE FLUX ---
         hf_path, hf_err = self._generate_image_hf(clean_prompt, out_dir)
@@ -4970,10 +5620,11 @@ class AIBrain:
         abort_check=None,
     ):
         """
-        Generates content with instant (<=10ms) step-down model and key rotation logic.
-        Exhausts all models on the current key first on per-key 429 depletion, then rotates
-        to the next key and resets to the primary model. On global 503/504/timeout outages,
-        skips globally overloaded models across keys and hands off immediately to Gemma 4 -> Flash-Lite.
+        Generates content with instant (<=10ms) Model-First, Key-Sweep rotation
+        (`gemini-4-hydrogen` K1..K6 -> `gemini-3.8-flash` K1..K6 -> `gemini-3.6-flash` K1..K6)
+        via the Interactions API (`client.interactions.create`, with seamless `generate_content`
+        fallback where needed). On global 503/504/timeout outages, skips globally overloaded
+        models across keys and hands off immediately to Gemma 4 -> Flash-Lite.
         Supports 3 timeout/thinking tiers:
         - Casual chat: 12s timeout, LOW thinking, 38s total budget.
         - Heavy media / PDF / YouTube: 45s timeout, MEDIUM thinking, 90s total budget.
@@ -4989,26 +5640,54 @@ class AIBrain:
         total_keys = max(1, len(Config.ALL_KEYS))
         max_attempts = total_keys * len(self.available_models) + 6
 
-        if not self.client or types is None:
+        if not self.client and not Config.ALL_KEYS:
             return None
 
         uploaded_doc = None
         uploaded_audio = None
         inline_audio_part = None
+        inline_audio_bytes = None
         audio_needs_file_api = False
         audio_mime = ""
         audio_bytes_len = 0
         if audio_path:
             inline_audio_part, audio_bytes_len, audio_mime, audio_needs_file_api = self._build_inline_audio_part(audio_path)
-            if inline_audio_part is None and not audio_needs_file_api:
+            try:
+                if os.path.exists(audio_path):
+                    sz = os.path.getsize(audio_path)
+                    if 0 < sz <= 10 * 1024 * 1024:
+                        with open(audio_path, "rb") as af:
+                            inline_audio_bytes = af.read()
+                        audio_bytes_len = len(inline_audio_bytes)
+                        audio_mime = audio_mime or self._guess_audio_mime(audio_path)
+                        audio_needs_file_api = False
+            except Exception:
+                pass
+            if inline_audio_part is None and not inline_audio_bytes and not audio_needs_file_api:
                 print(f"   ⚠️ Audio file unreadable or empty ({audio_path}); aborting audio generation safely.")
                 return None
+
+        clean_images = []
+        encoded_images = []
+        if image_data is not None:
+            if isinstance(image_data, list):
+                for item in image_data:
+                    if isinstance(item, list):
+                        clean_images.extend([x for x in item if x is not None])
+                    elif item is not None:
+                        clean_images.append(item)
+            else:
+                clean_images.append(image_data)
+            for img_item in clean_images:
+                b64_str, mime = self._encode_image_for_interactions(img_item)
+                if b64_str and mime:
+                    encoded_images.append((b64_str, mime))
 
         active_youtube_url = str(youtube_url or "").strip() or None
         active_prompt = prompt_text
         deep_thinking = bool(document_path or active_youtube_url)
         is_heavy_turn = bool(deep_work or long_output or audio_path or document_path or active_youtube_url)
-        is_casual_image_turn = bool(image_data and not is_heavy_turn)
+        is_casual_image_turn = bool(clean_images and not is_heavy_turn)
         if deep_work:
             call_timeout_ms = 120_000
             max_main_budget = 180.0
@@ -5092,8 +5771,6 @@ class AIBrain:
                     key_idx = self.backup_key_index
                     model_idx = self.current_model_idx
                     active_key = Config.ALL_KEYS[key_idx] if (Config.ALL_KEYS and 0 <= key_idx < len(Config.ALL_KEYS)) else self._active_key_value
-                if not client:
-                    return None
                 if key_idx in invalid_keys or (key_idx, model_idx) in exhausted_pairs or model_idx in overloaded_models:
                     print("   ⚡ All flagship Gemini models are currently exhausted/overloaded. Handing off to Gemma 4 safety net...")
                     return _try_gemma_overflow()
@@ -5106,47 +5783,38 @@ class AIBrain:
                 call_client = self._make_genai_client(active_key, timeout_ms=call_timeout_ms) if active_key else client
                 if not call_client:
                     call_client = client
+                if not call_client:
+                    return None
 
                 contents = [active_prompt]
 
                 if active_youtube_url:
                     try:
-                        if hasattr(types, "Part") and hasattr(types, "FileData"):
+                        if types is not None and hasattr(types, "Part") and hasattr(types, "FileData"):
                             yt_part = types.Part(file_data=types.FileData(file_uri=active_youtube_url))
                             contents.append(yt_part)
-                            print(f"   🎬 [YouTube Vision] Streaming YouTube video directly to {model_name}: {active_youtube_url}")
+                        print(f"   🎬 [YouTube Vision] Streaming YouTube video directly to {model_name}: {active_youtube_url}")
                     except Exception as yt_build_err:
                         print(f"   ⚠️ Could not construct YouTube FileData part: {yt_build_err}")
-                        active_youtube_url = None
 
-                if image_data:
-                    clean_images = []
-                    if isinstance(image_data, list):
-                        for item in image_data:
-                            if isinstance(item, list):
-                                clean_images.extend([x for x in item if x is not None])
-                            elif item is not None:
-                                clean_images.append(item)
-                    elif image_data is not None:
-                        clean_images.append(image_data)
-
-                    if clean_images:
-                        contents.extend(clean_images)
+                if clean_images:
+                    contents.extend(clean_images)
 
                 if document_path:
                     if uploaded_doc is None:
-                        uploaded_doc = self.upload_file(document_path)
+                        uploaded_doc = self.upload_file(document_path, client=call_client)
 
                     if uploaded_doc:
                         contents.append(uploaded_doc)
 
                 if audio_path:
-                    if inline_audio_part is not None:
-                        contents.append(inline_audio_part)
+                    if inline_audio_part is not None or inline_audio_bytes is not None:
+                        if inline_audio_part is not None:
+                            contents.append(inline_audio_part)
                         print(f"   🎧 Inline audio attached ({audio_mime}, {audio_bytes_len / 1024:.1f} KB) for {model_name}...")
                     else:
                         if uploaded_audio is None:
-                            uploaded_audio = self.upload_file(audio_path)
+                            uploaded_audio = self.upload_file(audio_path, client=call_client)
                         if uploaded_audio:
                             contents.append(uploaded_audio)
                             print(f"   🎧 Uploaded audio attached for {model_name}...")
@@ -5154,6 +5822,21 @@ class AIBrain:
                             print("   ⚠️ Could not attach audio file; aborting audio generation safely.")
                             return None
 
+                input_payload = self._build_interaction_input(
+                    active_prompt,
+                    encoded_images=encoded_images,
+                    uploaded_doc=uploaded_doc,
+                    audio_bytes=inline_audio_bytes,
+                    audio_mime=audio_mime,
+                    uploaded_audio=uploaded_audio,
+                    youtube_url=active_youtube_url,
+                )
+                ix_cfg = self._build_interaction_generation_config(
+                    model_name,
+                    temperature=temperature,
+                    deep_thinking=deep_thinking,
+                    deep_work=bool(deep_work),
+                )
                 model_config = self._build_generate_config(
                     model_name,
                     use_search=use_search,
@@ -5161,44 +5844,31 @@ class AIBrain:
                     deep_thinking=deep_thinking,
                     deep_work=bool(deep_work),
                 )
-                gen_kwargs = {"model": model_name, "contents": contents}
-                if model_config is not None:
-                    gen_kwargs["config"] = model_config
 
                 t_call = time.perf_counter()
-                try:
-                    response = call_client.models.generate_content(**gen_kwargs)
-                except Exception as cfg_err:
-                    cfg_low = str(cfg_err).lower()
-                    if model_config is not None and any(tok in cfg_low for tok in ("thinking", "temperature")) and any(tok in cfg_low for tok in ("400", "invalid_argument", "unsupported")):
-                        plain_cfg = self._build_generate_config(
-                            model_name,
-                            use_search=use_search,
-                            temperature=None,
-                            deep_thinking=deep_thinking,
-                            include_thinking=False,
-                            deep_work=bool(deep_work),
-                        )
-                        retry_kwargs = {"model": model_name, "contents": contents}
-                        if plain_cfg is not None:
-                            retry_kwargs["config"] = plain_cfg
-                        response = call_client.models.generate_content(**retry_kwargs)
-                    else:
-                        raise
-                text = getattr(response, "text", None)
+                response, text = self._call_model_via_interactions(
+                    call_client,
+                    model_name,
+                    input_payload,
+                    generation_config=ix_cfg,
+                    use_search=use_search,
+                    fallback_contents=contents,
+                    fallback_gc_config=model_config,
+                    store=False,
+                )
                 self._record_token_usage(
                     response,
                     model_name=model_name,
                     key_num=key_idx + 1,
                     latency_ms=int((time.perf_counter() - t_call) * 1000),
                     category=category,
-                    has_image=bool(image_data),
+                    has_image=bool(clean_images),
                     has_audio=bool(audio_path),
                     has_video=bool(active_youtube_url),
                     content_summary=self._extract_media_summary_from_text(
                         text,
                         is_audio=bool(audio_path),
-                        is_image=bool(image_data),
+                        is_image=bool(clean_images),
                         is_video=bool(active_youtube_url),
                     ),
                 )
@@ -5212,9 +5882,10 @@ class AIBrain:
 
                 # Graceful fallback if inline audio fails on a specific model/codec -> try File API once, else step down model
                 if audio_path and any(tok in e_str for tok in ("400", "invalid_argument", "audio", "mime", "unsupported")):
-                    if inline_audio_part is not None:
+                    if inline_audio_part is not None or inline_audio_bytes is not None:
                         print(f"   ⚠️ Inline audio rejected by {model_name} ({str(e)[:120]}). Falling back to File API upload...")
                         inline_audio_part = None
+                        inline_audio_bytes = None
                         audio_needs_file_api = True
                         uploaded_audio = None
                         continue
@@ -5496,7 +6167,7 @@ class AIBrain:
                 self._transcribe_pair_cooldown_until[(key_idx, model_idx)] = now + 3600.0
 
     def _select_next_transcribe_slot(self, excluded_pairs=None, invalid_keys=None, include_current=False):
-        """Selects the next healthy (key_idx, transcribe_model_idx) preferring gemini-transcribe-1 first."""
+        """Selects the next healthy (key_idx, transcribe_model_idx) via Model-First, Key-Sweep."""
         excl = excluded_pairs or set()
         bad_keys = invalid_keys or set()
         now = time.time()
@@ -5505,28 +6176,30 @@ class AIBrain:
             n_models = len(self.transcribe_models)
             cur_k = self.transcribe_key_index % n_keys
             cur_m = self.transcribe_model_idx % n_models
+            home_k = (n_keys // 2) % n_keys
 
-            # Always prefer primary gemini-transcribe-1 (idx 0) on current key when healthy
-            if (
-                include_current
-                and cur_m > 0
-                and cur_k not in bad_keys
-                and (cur_k, 0) not in excl
-                and self._transcribe_slot_cooldown_remaining(cur_k, 0, now=now) <= 0.0
-            ):
-                return True, self._switch_transcribe_slot_locked(cur_k, 0)
+            # Always prefer primary gemini-transcribe-1 (idx 0) across keys when healthy
+            if include_current and cur_m > 0:
+                for k_off in range(n_keys):
+                    rec_k = (home_k + k_off) % n_keys
+                    if (
+                        rec_k not in bad_keys
+                        and (rec_k, 0) not in excl
+                        and self._transcribe_slot_cooldown_remaining(rec_k, 0, now=now) <= 0.0
+                    ):
+                        return True, self._switch_transcribe_slot_locked(rec_k, 0)
 
             ordered = []
-            if include_current:
-                ordered.append((cur_k, cur_m))
-            for m in range(cur_m + 1, n_models):
-                ordered.append((cur_k, m))
-            for k_off in range(1, n_keys):
-                k = (cur_k + k_off) % n_keys
-                for m in range(0, n_models):
-                    ordered.append((k, m))
-            for m in range(0, cur_m):
-                ordered.append((cur_k, m))
+            model_order = [cur_m] + list(range(cur_m + 1, n_models)) + list(range(0, cur_m))
+            for m in model_order:
+                if m == cur_m:
+                    if include_current:
+                        ordered.append((cur_k, m))
+                    for k_off in range(1, n_keys):
+                        ordered.append(((cur_k + k_off) % n_keys, m))
+                else:
+                    for k_off in range(n_keys):
+                        ordered.append(((home_k + k_off) % n_keys, m))
 
             for k, m in ordered:
                 if k in bad_keys or (k, m) in excl:
@@ -5676,15 +6349,19 @@ class AIBrain:
             return False, f"{resp.status_code} {resp.text[:260]}", resp.status_code, None, []
 
         data = resp.json() or {}
-        pieces = []
+        asr_pieces = []
+        text_pieces = []
         for cand in data.get("candidates") or []:
             content = cand.get("content") or {}
             for part in content.get("parts") or []:
+                asr_obj = part.get("audioTranscription") or part.get("audio_transcription") or {}
+                if isinstance(asr_obj, dict) and asr_obj.get("text"):
+                    asr_pieces.append(str(asr_obj.get("text")))
                 t = part.get("text")
                 if t:
-                    pieces.append(str(t))
+                    text_pieces.append(str(t))
         words = audio_prosody.extract_word_timestamps(data)
-        joined = " ".join(pieces).strip()
+        joined = " ".join(asr_pieces).strip() or " ".join(text_pieces).strip()
         if not joined and words:
             joined = " ".join(str(w.get("word") or "").strip() for w in words if w.get("word")).strip()
         return True, joined, 200, data.get("usageMetadata"), words
@@ -5716,8 +6393,6 @@ class AIBrain:
             except Exception:
                 pass
 
-        if types is None or not hasattr(types, "Part") or not hasattr(types.Part, "from_bytes"):
-            return {}
         if raw_bytes is None:
             if not audio_path or not os.path.exists(audio_path):
                 return {}
@@ -5730,10 +6405,12 @@ class AIBrain:
             return {}
 
         mime = audio_mime or self._guess_audio_mime(audio_path)
-        try:
-            audio_part = types.Part.from_bytes(data=raw_bytes, mime_type=mime)
-        except Exception:
-            return {}
+        audio_part = None
+        if types is not None and hasattr(types, "Part") and hasattr(types.Part, "from_bytes"):
+            try:
+                audio_part = types.Part.from_bytes(data=raw_bytes, mime_type=mime)
+            except Exception:
+                audio_part = None
 
         cue_prompt = (
             "Listen carefully to this WhatsApp voice note ONLY for vocal delivery, emotion, and non-speech sounds.\n"
@@ -5753,6 +6430,8 @@ class AIBrain:
             raw_out = self._generate_emergency_lifeboat(
                 cue_prompt,
                 audio_part=audio_part,
+                audio_bytes=raw_bytes,
+                audio_mime=mime,
                 temperature=0.0,
                 category="audio_cues_emotion",
             )
@@ -5823,7 +6502,7 @@ class AIBrain:
         caller_usage_ctx = self._get_usage_context()
         cue_holder = {}
         cue_thread = None
-        if len(raw_bytes) <= 8 * 1024 * 1024 and types is not None:
+        if len(raw_bytes) <= 8 * 1024 * 1024 and Config.ALL_KEYS:
             def _run_l2_cues():
                 res = self.analyze_audio_cues_multimodal(
                     audio_path,
@@ -5857,15 +6536,34 @@ class AIBrain:
             # Helper that extracts text cleanly from candidates.content.parts without triggering
             # google-genai's noisy "non-text parts ['audio_transcription']" warning on stderr.
             def _extract_asr_text(resp_obj, fallback_words=None) -> str:
-                pieces = []
+                asr_pieces = []
+                text_pieces = []
                 cands = getattr(resp_obj, "candidates", None) or []
                 for cand in cands:
                     cont = getattr(cand, "content", None)
                     for part in (getattr(cont, "parts", None) or [] if cont is not None else []):
-                        pt = getattr(part, "text", None)
+                        if isinstance(part, dict):
+                            asr_obj = part.get("audioTranscription") or part.get("audio_transcription") or {}
+                            at = asr_obj.get("text") if isinstance(asr_obj, dict) else None
+                            pt = part.get("text")
+                        else:
+                            asr_obj = getattr(part, "audio_transcription", None) or getattr(part, "audioTranscription", None)
+                            at = getattr(asr_obj, "text", None) if asr_obj is not None else None
+                            pt = getattr(part, "text", None)
+                        if at:
+                            asr_pieces.append(str(at))
                         if pt:
-                            pieces.append(str(pt))
-                out_t = " ".join(pieces).strip()
+                            text_pieces.append(str(pt))
+                if not cands:
+                    for part in (getattr(resp_obj, "parts", None) or []):
+                        asr_obj = getattr(part, "audio_transcription", None) or getattr(part, "audioTranscription", None)
+                        at = getattr(asr_obj, "text", None) if asr_obj is not None else None
+                        pt = getattr(part, "text", None)
+                        if at:
+                            asr_pieces.append(str(at))
+                        if pt:
+                            text_pieces.append(str(pt))
+                out_t = (" ".join(asr_pieces).strip() or " ".join(text_pieces).strip())
                 if not out_t and not cands:
                     out_t = (getattr(resp_obj, "text", None) or "").strip()
                 if not out_t and fallback_words:
@@ -6505,9 +7203,7 @@ class AIBrain:
             if len(raw_log) < 2000:  # Only compress if log is decent size (~2KB)
                 return
 
-            with self._key_lock:
-                client = self.client
-            if not client:
+            if not Config.ALL_KEYS:
                 return
 
             print(f"   🗜️ Compressing Memory for {chat_name} (via Gemma 4 Offload)...")
@@ -6535,35 +7231,20 @@ class AIBrain:
                 if gemma_sum:
                     summary_text = gemma_sum.strip()
                     used_model = "gemma-4"
+                else:
+                    # Fallback only if Gemma 4 is completely unavailable -> uses Interactions API + Model-First Key-Sweep
+                    fb_sum = self._safe_generate(
+                        prompt,
+                        use_search=False,
+                        long_output=False,
+                        deep_work=False,
+                        category="memory_compression",
+                    )
+                    if fb_sum and str(fb_sum).strip():
+                        summary_text = str(fb_sum).strip()
+                        used_model = self.model_name
             finally:
                 self.clear_usage_context()
-
-            # Fallback only if Gemma 4 is completely unavailable
-            if not summary_text:
-                with self._key_lock:
-                    c_key_num = (self.backup_key_index % max(1, len(Config.ALL_KEYS))) + 1 if Config.ALL_KEYS else 0
-                for fast_model in ("gemini-3.6-flash", "gemini-3.8-flash", "gemini-4-hydrogen"):
-                    try:
-                        t_call = time.perf_counter()
-                        response = client.models.generate_content(
-                            model=fast_model, contents=prompt
-                        )
-                        self._record_token_usage(
-                            response,
-                            model_name=fast_model,
-                            key_num=c_key_num,
-                            latency_ms=int((time.perf_counter() - t_call) * 1000),
-                            category="memory_compression",
-                            chat_name=chat_name,
-                            sender="System",
-                        )
-                        text = getattr(response, "text", None)
-                        if text:
-                            summary_text = text.strip()
-                            used_model = fast_model
-                            break
-                    except Exception:
-                        continue
 
             if summary_text:
                 self.history.db.save_chat_summary(chat_name, summary_text)

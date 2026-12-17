@@ -3437,6 +3437,8 @@ async function startSocket() {
             } else if (
               outText &&
               (outText.toLowerCase().startsWith("udo ") ||
+                /^\/(?:research|deepresearch)\b/i.test(outText.trim()) ||
+                /^(?:ai\s+news|google\s+ai\s+news|send\s+ai\s+news|ai\s+news\s+brief)\b/i.test(outText.trim()) ||
                 /^(?:token\s+(?:report|usage|pdf)|tokens\s+pdf|send\s+token\s+pdf)\b/i.test(outText.trim()))
             ) {
               await postToPython("/owner-command", {
