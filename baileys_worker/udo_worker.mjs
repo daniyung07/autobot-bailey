@@ -3827,17 +3827,24 @@ async function startSocket() {
               else if (qInner.audioMessage) quotedMediaType = "audio";
               else if (qInner.imageMessage) quotedMediaType = "image";
               else if (qInner.documentMessage) quotedMediaType = "document";
-              const qTxt =
-                extractTextFromContent(qInner) ||
-                (quotedMediaType === "viewonce"
-                  ? "[View Once Detected]"
-                  : quotedMediaType === "video"
-                    ? "[Video Attached]"
-                    : qInner.imageMessage
-                      ? "[Image]"
-                      : qInner.audioMessage
-                        ? "[Voice Note]"
-                        : "");
+              const qDocName = qInner.documentMessage
+                ? String(qInner.documentMessage.fileName || qInner.documentMessage.title || "PDF").trim()
+                : "";
+              const qRawTxt = extractTextFromContent(qInner);
+              const qTxt = qInner.documentMessage
+                ? (qRawTxt ? `[Document: ${qDocName}] ${qRawTxt}` : `[Document: ${qDocName}]`)
+                : (
+                    qRawTxt ||
+                    (quotedMediaType === "viewonce"
+                      ? "[View Once Detected]"
+                      : quotedMediaType === "video"
+                        ? "[Video Attached]"
+                        : qInner.imageMessage
+                          ? "[Image]"
+                          : qInner.audioMessage
+                            ? "[Voice Note]"
+                            : "")
+                  );
               const qPartRaw = ctx.participant || "";
               const qPartResolved = await resolveLidToPhoneJid(sock, qPartRaw);
               if (

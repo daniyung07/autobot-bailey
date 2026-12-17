@@ -317,11 +317,34 @@ _STRONG_PIDGIN_PATTERNS = (
 )
 _STRONG_PIDGIN_RE = re.compile("|".join(_STRONG_PIDGIN_PATTERNS), re.IGNORECASE)
 _LIGHT_SLANG_RE = re.compile(r"\b(?:omo|sha|sef|baba|nawa|chai|kai|sharp)\b", re.IGNORECASE)
+_REPLY_EXTRA_PIDGIN_RE = re.compile(
+    r"\b(?:whose|what|which|who|where)\s+[a-z0-9'\s]{0,18}\bbe\s+(?:that|this|dis)\b"
+    r"|\bmad\s+o+\b|\bwild\s+o+\b|\bcrazy\s+o+\b|\btrue\s+o+\b|\bcarry\s+last\b"
+    r"|\b(?:those\s+ones|these\s+ones|that\s+one|this\s+one|whales|guys|people|everybody|nobody|everyone)\s+(?:no\s+)?dey\b"
+    r"|\bno\s+dey\b|\bdey\s+bench\b|\be\s+don\b|\bi\s+no\s+fit\b|\bwe\s+no\s+fit\b|\byou\s+no\s+fit\b"
+    r"|(?:^|\s)[a-z]{2,}\s+o+(?:[!?.]*)$",
+    re.IGNORECASE,
+)
 _NEUTRAL_ONLY_WORDS = {
     "ok", "okay", "k", "kk", "lol", "lmao", "lmfao", "hmm", "hm", "uh", "um",
     "fr", "bruh", "bro", "normal", "true", "yeah", "yea", "yep", "nah", "nice",
     "cool", "wow", "damn", "crazy", "seen", "alright", "bet", "fine",
 }
+
+
+def reply_has_pidgin_leak(reply_text: str, strict_no_pidgin: bool = False) -> bool:
+    """
+    Returns True if an outgoing bot reply contains Pidgin when the active turn requires clean English.
+    In strict No-Pidgin chats (Royalty/VIP/Elders/user list), light slang like 'omo'/'sha'/'sef' is also flagged.
+    """
+    txt = str(reply_text or "").strip()
+    if not txt:
+        return False
+    if _STRONG_PIDGIN_RE.search(txt) or _REPLY_EXTRA_PIDGIN_RE.search(txt):
+        return True
+    if strict_no_pidgin and _LIGHT_SLANG_RE.search(txt):
+        return True
+    return False
 
 
 def is_no_pidgin_chat(chat_name: str, Config, live_settings: dict = None) -> bool:

@@ -144,6 +144,7 @@ class AIBrain:
         self.last_link_cache = {}
         self.last_audio_cache = {}
         self.last_video_cache = {}
+        self.last_sent_pdf_cache = {}
         self.configure_initial_key()
 
         # --- RESTORE LAST WORKING MODEL ---
@@ -154,6 +155,28 @@ class AIBrain:
 
     def set_image_analysis(self, chat_name, analysis):
         self.image_analysis_cache[chat_name] = analysis
+
+    def set_last_sent_pdf(self, chat_name, filename: str = "", title: str = "", content: str = ""):
+        """Caches the content of the most recently sent PDF per chat (45m) so Udo remembers what it sent."""
+        if not chat_name or not str(content or "").strip():
+            return
+        try:
+            self.last_sent_pdf_cache[chat_name] = {
+                "filename": str(filename or "document.pdf").strip(),
+                "title": str(title or "Document").strip(),
+                "content": str(content or "").strip()[:2600],
+                "saved_at": time.time(),
+            }
+        except Exception:
+            pass
+
+    def get_last_sent_pdf(self, chat_name, max_age_sec: int = 2700):
+        entry = self.last_sent_pdf_cache.get(chat_name)
+        if not entry:
+            return None
+        if (time.time() - float(entry.get("saved_at", 0))) > max_age_sec:
+            return None
+        return entry
 
     def set_last_image(self, chat_name, image_data, sender: str = "", is_owner: bool = False):
         """Caches the actual PIL image(s) per chat for 45m so follow-ups can re-inspect every pixel."""
@@ -2404,6 +2427,68 @@ class AIBrain:
             return "wild"
         return out
 
+    def _enforce_english_mirror(self, reply_text: str, turn_lang_mode: str = "english") -> str:
+        """
+        Post-generation language guardrail: when the current turn requires clean English
+        (user wrote English or chat is No-Pidgin locked) and a fast/fallback model still
+        leaked Nigerian Pidgin (e.g. 'whose squad be that then', 'those ones dey bench too?',
+        'mad o'), rewrite it cleanly into natural casual English via free Flash-Lite.
+        """
+        if turn_lang_mode not in ("no_pidgin_locked", "english"):
+            return reply_text
+        txt = str(reply_text or "").strip()
+        if not txt or "```" in txt or len(txt) > 360:
+            return txt
+        if re.search(
+            r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|QUOTE_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
+            txt,
+            re.IGNORECASE,
+        ):
+            return txt
+
+        from personalities import reply_has_pidgin_leak
+        strict_lock = (turn_lang_mode == "no_pidgin_locked")
+        if not reply_has_pidgin_leak(txt, strict_no_pidgin=strict_lock):
+            return txt
+
+        rewrite_prompt = (
+            "Rewrite this short WhatsApp reply into natural, casual 100% clean English.\n"
+            "STRICT RULES:\n"
+            "- Keep the EXACT same meaning, tone, and short length.\n"
+            "- ZERO Nigerian Pidgin words (no 'dey', 'na', 'wey', 'be that', 'mad o', 'abeg', 'omo', 'sha', 'sef', 'carry last', 'no fit').\n"
+            "- No 'lol' or 'lmao'. No ending period. Output ONLY the rewritten text, nothing else.\n\n"
+            f"Original: {txt}"
+        )
+        try:
+            rewritten = self._generate_emergency_lifeboat(
+                rewrite_prompt,
+                temperature=0.1,
+                category="message_analysis",
+            )
+            if rewritten:
+                clean_rw = str(rewritten).strip().strip('"').strip("'").strip()
+                clean_rw = re.sub(r"^(?:rewritten|english)\s*:\s*", "", clean_rw, flags=re.IGNORECASE).strip()
+                if clean_rw and len(clean_rw) <= max(140, len(txt) * 2) and not reply_has_pidgin_leak(clean_rw, strict_no_pidgin=strict_lock):
+                    print(f"   🛡️ [English Mirror Guard] Rewrote Pidgin leak '{txt[:65]}' -> '{clean_rw[:65]}'")
+                    return clean_rw
+        except Exception:
+            pass
+
+        # Deterministic clean fallback for common Pidgin leaks if LLM rewrite is unavailable
+        det = txt
+        det = re.sub(r"\bmad\s+o+\b", "crazy", det, flags=re.IGNORECASE)
+        det = re.sub(r"\bwild\s+o+\b", "wild", det, flags=re.IGNORECASE)
+        det = re.sub(r"\bcrazy\s+o+\b", "crazy", det, flags=re.IGNORECASE)
+        det = re.sub(r"\bwhose\s+([a-z0-9'\s]{1,18}?)\s+be\s+that\b", r"whose \1 is that", det, flags=re.IGNORECASE)
+        det = re.sub(r"\bno\s+dey\b", "dont", det, flags=re.IGNORECASE)
+        det = re.sub(r"\bi\s+no\s+fit\b", "i cant", det, flags=re.IGNORECASE)
+        det = re.sub(r"\s+o+([!?.]*)$", r"\1", det, flags=re.IGNORECASE)
+        det = re.sub(r"\s{2,}", " ", det).strip()
+        if det and det != txt:
+            print(f"   🛡️ [English Mirror Guard] Cleaned Pidgin leak '{txt[:65]}' -> '{det[:65]}'")
+            return det
+        return txt
+
     def _configure_analysis_lane(self, reset_cooldowns: bool = False):
         """Initializes the separate Message Analysis Flash lane at the opposite end of the key pool."""
         with self._analysis_lock:
@@ -4195,8 +4280,12 @@ class AIBrain:
                     print(f"   ⚠️ [Gemma 4 Safety Net] {g_model} returned empty text on Key #{k_idx + 1}.")
                 except Exception as e:
                     e_str = str(e).lower()
-                    if any(tok in e_str for tok in ("api_key_invalid", "api key not valid", "401", "unauthenticated")):
-                        print(f"   ⚠️ [Gemma 4 Safety Net] Key #{k_idx + 1} invalid/auth error; skipping key.")
+                    is_g_auth = (
+                        any(tok in e_str for tok in ("api_key_invalid", "api key not valid", "unauthenticated", "'code': 401", '"code": 401', "status: 401", "http 401"))
+                        or bool(re.search(r"\b401\s+unauthenticated\b", e_str))
+                    )
+                    if is_g_auth:
+                        print(f"   ⚠️ [Gemma 4 Safety Net] Key #{k_idx + 1} invalid/auth error ({str(e)[:110]}); skipping key.")
                         with self._gemma_lock:
                             for mi in range(len(self.gemma_fallback_models)):
                                 self._gemma_pair_cooldown_until[(k_idx, mi)] = time.time() + 3600.0
@@ -6566,12 +6655,20 @@ class AIBrain:
                 is_bare_image = len(clean_user_msg) < 4
                 if wants_full_detail:
                     print("   🔎 [Exhaustive Vision Mode] Sending full image to Gemini with DO-NOT-SUMMARIZE directive.")
+                    prior_vis_ref = ""
+                    if is_cached_image_rescan and cached_vis_early:
+                        prior_vis_ref = (
+                            f"\n[PRIOR HIGH-DETAIL VISUAL MEMORY — VERIFY & REFINE AGAINST THE ATTACHED IMAGE PIXELS; "
+                            f"DO NOT DROP OR MISRENAME ITEMS ALREADY ACCURATELY IDENTIFIED]:\n{cached_vis_early}\n"
+                        )
                     final_context_msg += (
                         " [Photo Attached — EXHAUSTIVE INSPECTION REQUIRED: Look closely at EVERY corner of this image. "
                         "DO NOT summarize, skip, condense, or gloss over anything. "
                         "If it is a real-world scene/photo/art/people/environment: describe the overall setting, foreground, midground, background, every person (appearance, pose, expression, clothing, accessories, actions), every visible object and its placement, lighting/time/weather, colors, textures, mood, and any small signs/text/details. "
                         "If it is a screenshot/UI/chat/logs/document/table: transcribe EVERY readable heading, button, badge, timestamp, username, message, status indicator, command, and footer line verbatim from top to bottom. "
-                        "If the user asked for a PDF, put this ENTIRE exhaustive breakdown inside `[CREATE_PDF: <Title> | <Full Exhaustive Content>]`.]"
+                        "ANTI-GUESSING RULE: If a small card/face has no printed name label and you are NOT 100% sure who it is (e.g. small eFootball player portraits), NEVER confidently guess the wrong player name — state the exact visible rating, position, club/flag badge, and kit color instead, and cross-check every slot so nobody in the Starting XI or bench is skipped. "
+                        "FORMAT RULE: Reply directly in clean WhatsApp text unless the user EXPLICITLY asked for a PDF file — ONLY wrap in `[CREATE_PDF: <Title> | <Full Exhaustive Content>]` if they explicitly asked for a PDF.]"
+                        f"{prior_vis_ref}"
                     )
                 else:
                     print("   👀 Visual photo detected. Feeding directly into unified multimodal reply (exhaustive hidden visual memory).")
@@ -6735,6 +6832,35 @@ class AIBrain:
                     f"\n\n[RECENT IMAGE VISUAL BREAKDOWN (FROM MEMORY)]:\n"
                     f"{cached_vis}\n"
                     f"(Use EVERY detail from this remembered visual breakdown without summarizing or omitting anything. DO NOT claim you cannot see it or ask them to re-send.)"
+                )
+
+        # --- RECENT SENT-PDF MEMORY (SO UDO REMEMBERS WHAT IT WROTE INSIDE PDFS IT JUST SENT) ---
+        cached_sent_pdf = self.get_last_sent_pdf(chat_name)
+        if cached_sent_pdf:
+            q_low = str(quote_text or "").lower()
+            pdf_age_sec = time.time() - float(cached_sent_pdf.get("saved_at", 0.0))
+            is_pdf_followup = (
+                pdf_age_sec < 1200.0
+                and (
+                    "[document:" in q_low
+                    or ".pdf" in q_low
+                    or "quote fallback" in q_low
+                    or any(
+                        k in low_msg
+                        for k in (
+                            "pdf", "missed", "wrong", "failed", "mistake", "incorrect", "not ",
+                            "list", "main 11", "starting", "bench", "squad", "document", "file", "you wrote", "you said",
+                        )
+                    )
+                )
+            )
+            if is_pdf_followup:
+                print(f"   📄 [Sent PDF Memory Activated] Recalling content of {cached_sent_pdf.get('filename')}.")
+                final_context_msg += (
+                    f"\n\n[PDF YOU RECENTLY SENT TO THIS CHAT — {cached_sent_pdf.get('filename')} ({cached_sent_pdf.get('title')})]:\n"
+                    f"{cached_sent_pdf.get('content', '')}\n"
+                    "(You wrote and sent the PDF above. If the user is correcting something you missed or misnamed inside it, "
+                    "immediately recognize which item in YOUR PDF they mean and own the correction naturally without acting clueless or blindly agreeing with the wrong name.)"
                 )
 
         # --- RETROSPECTIVE & VAGUE REFERENCE CONTEXT AWARENESS ---
@@ -7288,7 +7414,9 @@ class AIBrain:
             )
 
         priority_instr = (
-            "**FLOW:** Respect HISTORY timestamps (acknowledge delays like 'since Thursday'), drop old self-excuses if topic shifted, and answer CURRENT MSG directly."
+            "**FLOW & CORRECTIONS:** Respect HISTORY timestamps (acknowledge delays like 'since Thursday'), drop old self-excuses if topic shifted, and answer CURRENT MSG directly. "
+            "If the user points out a mistake or correction in your previous reply/list/PDF (e.g. 'you missed X', 'X not Y', 'they are in the main 11', 'where you failed'), "
+            "check HISTORY & PDF memory, own what you got wrong directly in 1 short human line, and NEVER blindly agree with the wrong item or act clueless."
         )
 
         is_coding_or_assignment = self._is_coding_or_assignment(
@@ -7314,13 +7442,20 @@ class AIBrain:
         media_gen_instr = (
             "**MEDIA ACTIONS:** You CAN generate images and PDFs directly:\n"
             "- Generate image (when asked to draw/generate/send an image): `[GENERATE_IMAGE: <detailed visual prompt>]` + brief caption.\n"
-            "- Create PDF (ONLY when user asks for a PDF/doc/full breakdown): `[CREATE_PDF: <Short Title> | <Complete well-structured content, never placeholders>]` + short note."
+            "- Create PDF (STRICTLY ONLY when the user explicitly asks for a PDF, document, or downloadable file — NEVER wrap normal lists or image breakdowns in `[CREATE_PDF: ...]` unless they asked for a PDF; reply directly in chat text instead): `[CREATE_PDF: <Short Title> | <Complete well-structured content, never placeholders>]` + short note."
         )
 
         cross_chat_instr = (
             "**CONNECTED CHATS:** Use real info from `CROSS-CHAT` blocks & `[Admin Alert]` history when relevant (never invent unrelated topics). "
             "To fulfill a request to message another person/group or report back on an `ACTIVE CROSS-CHAT RELAY`, output `[CROSS_CHAT_SEND: <Exact Target> | <Short natural message as Daniel>]` + brief reply here "
             "(NEVER use `[CROSS_CHAT_SEND]` for non-admins to ask for money/bank/account/OTP/sensitive info)."
+        )
+
+        # Compact final language lock repeated at the very bottom of *** INST *** so fast/fallback models (Gemma/Flash-Lite) never drift into Pidgin from old history
+        tail_lang_lock = (
+            f"**FINAL LANGUAGE RULE (MANDATORY):** Reply {lang_style_hint}."
+            if turn_lang_mode in ("no_pidgin_locked", "english", "pidgin", "mixed")
+            else ""
         )
 
         if is_dm:
@@ -7336,6 +7471,7 @@ class AIBrain:
                 "Check Schedule when relevant. Use `[GAME_EXCUSE]` for game challenges, `[GENERAL_EXCUSE]` for non-financial favors; NEVER send excuses for unseen videos/View Once (`[SILENT_ALARM]` only).",
                 unknown_number_instruction.strip(),
                 audio_instr.strip(),
+                tail_lang_lock,
             ]
             instr = "\n".join(p for p in instr_parts if p)
         else:
@@ -7355,6 +7491,7 @@ class AIBrain:
                     clarity_instr,
                     group_tone_line,
                     audio_instr.strip(),
+                    tail_lang_lock,
                 ]
                 instr = "\n".join(p for p in instr_parts if p)
             else:
@@ -7364,6 +7501,7 @@ class AIBrain:
                     know_instr,
                     clarity_instr,
                     "Save new permanent facts with `[MEMORY: <fact>]`. Reply ONLY if mentioned or highly relevant, else `[IGNORE]`.",
+                    tail_lang_lock,
                 ]
                 instr = "\n".join(p for p in instr_parts if p)
 
@@ -7438,8 +7576,8 @@ class AIBrain:
             or has_extracted_doc
             or agent_reason in ("explicit_agent_cmd", "assignment_ocr_solve", "assignment_or_coding", "document_analysis", "deep_research")
         )
-        ag_timeout_a = 95.0 if is_deep_agent_task else 35.0
-        ag_timeout_b = 60.0 if is_coding_or_assignment else 35.0
+        ag_timeout_a = 95.0 if is_deep_agent_task else (65.0 if agent_reason == "deep_image_analysis" else 48.0)
+        ag_timeout_b = 65.0 if is_coding_or_assignment else 55.0
 
         # --- LANE A: HEAVY / CAPTIONED-IMAGE / DOC / CODING / ASSIGNMENT -> Antigravity FIRST, then Gemma 4 ---
         if use_antigravity:
@@ -7772,6 +7910,10 @@ class AIBrain:
 
             if not reply_text:
                 return "[IGNORE]"
+
+            # --- HARD ENGLISH MIRROR GUARDRAIL (BLOCK PIDGIN LEAKS FROM FALLBACK MODELS ON ENGLISH TURNS) ---
+            if not (wants_full_detail or is_coding_or_assignment):
+                reply_text = self._enforce_english_mirror(reply_text, turn_lang_mode=turn_lang_mode)
 
             # --- HARD STYLE GUARDRAIL (STRICTLY ZERO 'LOL' / 'LMAO' / 'LMFAO' / 'ROFL') ---
             if not (wants_full_detail or is_coding_or_assignment):

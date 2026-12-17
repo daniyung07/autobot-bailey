@@ -1553,8 +1553,27 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                         require_quote=bool(final_quote_id),
                     )
                     if sent_pdf:
+                        pdf_fname = os.path.basename(pdf_path)
+                        try:
+                            compact_body = re.sub(r"\s+", " ", str(reply or "")).strip()
+                            if compact_body:
+                                if hasattr(brain, "set_last_sent_pdf"):
+                                    brain.set_last_sent_pdf(
+                                        group_name,
+                                        filename=pdf_fname,
+                                        title=f"Response for {sender}",
+                                        content=compact_body[:2400],
+                                    )
+                                if hasattr(brain, "history") and brain.history:
+                                    brain.history.save_chat(
+                                        group_name,
+                                        "System",
+                                        f"[Sent PDF Content: {pdf_fname} | Response for {sender}] {compact_body[:1300]}",
+                                    )
+                        except Exception:
+                            pass
                         _record_group_any_reply(group_name, is_organic=(not is_mentioned))
-                        return f"[PDF Sent: {os.path.basename(pdf_path)}]"
+                        return f"[PDF Sent: {pdf_fname}]"
                     else:
                         print("   ⚠️ PDF delivery failed. Falling back to sending original text response.")
                 except Exception as e:

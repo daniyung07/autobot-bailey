@@ -428,7 +428,26 @@ def deliver_generated_media(
                 )
                 if sent_ok:
                     handled_any = True
-                    summaries.append(f"[PDF Sent: {os.path.basename(pdf_path)}]")
+                    pdf_fname = os.path.basename(pdf_path)
+                    summaries.append(f"[PDF Sent: {pdf_fname}]")
+                    try:
+                        compact_body = re.sub(r"\s+", " ", str(pdf_body or "")).strip()
+                        if compact_body and current_chat:
+                            if hasattr(brain, "set_last_sent_pdf"):
+                                brain.set_last_sent_pdf(
+                                    current_chat,
+                                    filename=pdf_fname,
+                                    title=pdf_title or f"Document for {sender}",
+                                    content=compact_body[:2400],
+                                )
+                            if hasattr(brain, "history") and brain.history:
+                                brain.history.save_chat(
+                                    current_chat,
+                                    "System",
+                                    f"[Sent PDF Content: {pdf_fname} | {pdf_title or 'Document'}] {compact_body[:1300]}",
+                                )
+                    except Exception:
+                        pass
                     if caption:
                         remaining = ""
                 else:
@@ -1501,7 +1520,26 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 as_document=True,
             )
             if sent_pdf:
-                return f"[PDF Sent: {os.path.basename(pdf_path)}]"
+                pdf_fname = os.path.basename(pdf_path)
+                try:
+                    compact_body = re.sub(r"\s+", " ", str(reply or "")).strip()
+                    if compact_body:
+                        if hasattr(brain, "set_last_sent_pdf"):
+                            brain.set_last_sent_pdf(
+                                contact,
+                                filename=pdf_fname,
+                                title=f"Response for {sender}",
+                                content=compact_body[:2400],
+                            )
+                        if hasattr(brain, "history") and brain.history:
+                            brain.history.save_chat(
+                                contact,
+                                "System",
+                                f"[Sent PDF Content: {pdf_fname} | Response for {sender}] {compact_body[:1300]}",
+                            )
+                except Exception:
+                    pass
+                return f"[PDF Sent: {pdf_fname}]"
             else:
                 print("   ⚠️ PDF delivery failed. Falling back to sending original text response.")
         except Exception as e:

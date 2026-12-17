@@ -963,9 +963,14 @@ class HistoryManager:
                 ln = raw.rstrip("\r\n")
                 if not ln.strip():
                     continue
-                # Preserve voice note transcripts and short media memories in full; trim giant HTML/code dumps
-                is_vn_mem = "[Voice Note" in ln or "[Photo Sent" in ln
-                cap = 1100 if is_vn_mem else max_line_chars
+                # Preserve voice note transcripts, sent PDF content digests, and visual memories in full; trim giant HTML/code dumps
+                is_rich_mem = (
+                    "[Voice Note" in ln
+                    or "[Photo Sent" in ln
+                    or "[Sent PDF Content:" in ln
+                    or "[Visual Memory]:" in ln
+                )
+                cap = 1400 if is_rich_mem else max_line_chars
                 if len(ln) > cap:
                     ln = ln[:cap].rstrip() + " ... [trimmed long message]"
                 cleaned.append(ln)
