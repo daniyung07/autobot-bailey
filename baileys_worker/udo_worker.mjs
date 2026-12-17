@@ -1028,7 +1028,7 @@ async function handleProtocolRevokeOrEdit(sock, protoMsg, meta = {}) {
     const targetKey = protoMsg.key || {};
     const targetId = String(targetKey.id || "").trim();
     if (!targetId) return true;
-    if (targetKey.fromMe || trackedSentIds.has(targetId) || meta.fromMe) return true;
+    if (targetKey.fromMe || sentMessageIds.has(targetId) || meta.fromMe) return true;
 
     const cached = recentInboundCache.get(targetId) || null;
     const stub = quoteStubById.get(targetId) || null;

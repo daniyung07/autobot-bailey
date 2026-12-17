@@ -5611,6 +5611,24 @@ class AIBrain:
             if pair_cd >= 300.0:
                 return None
 
+            # Helper that extracts text cleanly from candidates.content.parts without triggering
+            # google-genai's noisy "non-text parts ['audio_transcription']" warning on stderr.
+            def _extract_asr_text(resp_obj, fallback_words=None) -> str:
+                pieces = []
+                cands = getattr(resp_obj, "candidates", None) or []
+                for cand in cands:
+                    cont = getattr(cand, "content", None)
+                    for part in (getattr(cont, "parts", None) or [] if cont is not None else []):
+                        pt = getattr(part, "text", None)
+                        if pt:
+                            pieces.append(str(pt))
+                out_t = " ".join(pieces).strip()
+                if not out_t and not cands:
+                    out_t = (getattr(resp_obj, "text", None) or "").strip()
+                if not out_t and fallback_words:
+                    out_t = " ".join(str(w.get("word") or "").strip() for w in fallback_words if w.get("word")).strip()
+                return out_t
+
             # Try inline bytes with word_timestamp=True first; gracefully degrade on 400 so ASR never regresses
             asr_usage_obj = None
             asr_words = []
@@ -5642,9 +5660,7 @@ class AIBrain:
                         )
                         asr_usage_obj = response
                         asr_words = audio_prosody.extract_word_timestamps(response)
-                        transcript_text = (getattr(response, "text", None) or "").strip()
-                        if not transcript_text and asr_words:
-                            transcript_text = " ".join(w["word"] for w in asr_words).strip()
+                        transcript_text = _extract_asr_text(response, asr_words)
                     except (TypeError, AttributeError):
                         # Older/mismatched SDK field signature -> use direct v1beta REST endpoint with wordTimestamp
                         ok, rest_out, _, rest_usage, rest_words = self._transcribe_rest_v1beta(
@@ -5689,9 +5705,7 @@ class AIBrain:
                             )
                             asr_usage_obj = resp_wt
                             recovered_words = audio_prosody.extract_word_timestamps(resp_wt)
-                            recovered_text = (getattr(resp_wt, "text", None) or "").strip()
-                            if not recovered_text and recovered_words:
-                                recovered_text = " ".join(w["word"] for w in recovered_words).strip()
+                            recovered_text = _extract_asr_text(resp_wt, recovered_words)
                     except Exception:
                         recovered_text = None
 
@@ -5715,14 +5729,12 @@ class AIBrain:
                                         resp_up = client.models.generate_content(model=model_name, contents=[up_file])
                                     asr_usage_obj = resp_up
                                     recovered_words = audio_prosody.extract_word_timestamps(resp_up)
-                                    recovered_text = (getattr(resp_up, "text", None) or "").strip()
-                                    if not recovered_text and recovered_words:
-                                        recovered_text = " ".join(w["word"] for w in recovered_words).strip()
+                                    recovered_text = _extract_asr_text(resp_up, recovered_words)
                                 except Exception:
                                     resp_plain = client.models.generate_content(model=model_name, contents=[up_file])
                                     asr_usage_obj = resp_plain
                                     recovered_words = []
-                                    recovered_text = (getattr(resp_plain, "text", None) or "").strip()
+                                    recovered_text = _extract_asr_text(resp_plain)
                             else:
                                 ok_p, rest_p, _, rest_p_usage, rest_p_words = self._transcribe_rest_v1beta(
                                     api_key, model_name, raw_bytes, audio_mime, vocab=None, use_config=False, word_timestamps=False
