@@ -602,9 +602,9 @@ class AIBrain:
                     pass
 
             # --- AUTOMATIC ADMIN REPORT FOR IMAGE, STICKER, AUDIO/VN & VIDEO ANALYSIS ---
-            # Never fire a duplicate IMAGE card on a cached_image_followup (re-referencing an already-logged photo).
-            is_cached_followup = final_cat == "cached_image_followup"
-            is_media_report = (not is_cached_followup) and (
+            # Never fire a duplicate card on cached_image_followup or auxiliary audio_cues_emotion helper.
+            is_suppressed_subcall = final_cat in ("cached_image_followup", "audio_cues_emotion")
+            is_media_report = (not is_suppressed_subcall) and (
                 final_cat in (
                     "image_analysis", "owner_image_analysis",
                     "sticker_analysis", "owner_sticker_analysis",
@@ -657,7 +657,12 @@ class AIBrain:
                     if clean_summary:
                         clip = clean_summary if len(clean_summary) <= 650 else (clean_summary[:647] + "...")
                         if is_audio_card:
-                            card_lines.append(f'📝 *Transcript:* "{clip}"')
+                            if " | Delivery: " in clip:
+                                tr_part, del_part = clip.split(" | Delivery: ", 1)
+                                card_lines.append(f'📝 *Transcript:* "{tr_part}"')
+                                card_lines.append(f"🎭 *Vocal Delivery:* {del_part}")
+                            else:
+                                card_lines.append(f'📝 *Transcript:* "{clip}"')
                         elif is_video_card:
                             card_lines.append(f"🎬 *Video Analysis:* {clip}")
                         elif is_sticker_card:
@@ -4221,6 +4226,7 @@ class AIBrain:
         self,
         prompt_text,
         image_data=None,
+        audio_part=None,
         temperature=None,
         long_output: bool = False,
         deep_work: bool = False,
@@ -4229,8 +4235,8 @@ class AIBrain:
         """
         Tier-3 Final Emergency Lifeboat (gemini-3.5-flash-lite -> gemini-3.1-flash-lite,
         15 RPM free per key = 90 RPM across 6 keys each, sub-2s latency with thinking_level='MINIMAL').
-        Used for fast owner-media vision fallback (0 flagship burn) AND as emergency rescue if BOTH
-        Tier 1 (all Flagship Gemini models) AND Tier 2 (both Gemma 4 models) simultaneously fail/503/504.
+        Used for fast owner-media vision fallback (0 flagship burn), native audio emotion/cue analysis,
+        AND emergency rescue if Tier 1 + Tier 2 simultaneously fail/503/504.
         """
         if not Config.ALL_KEYS or genai is None or not self.emergency_lifeboat_models:
             return None
@@ -4258,6 +4264,9 @@ class AIBrain:
         elif long_output or clean_images:
             lb_timeout_ms = 18_000
             max_lifeboat_budget = 25.0
+        elif audio_part is not None:
+            lb_timeout_ms = 12_000
+            max_lifeboat_budget = 16.0
         else:
             lb_timeout_ms = 10_000
             max_lifeboat_budget = 20.0
@@ -4295,6 +4304,8 @@ class AIBrain:
                     contents = [prompt_text]
                     if clean_images:
                         contents.extend(clean_images)
+                    if audio_part is not None:
+                        contents.append(audio_part)
                     lb_cfg = self._build_generate_config(
                         lb_model,
                         use_search=False,
@@ -4323,6 +4334,7 @@ class AIBrain:
                         latency_ms=int((time.perf_counter() - t_call) * 1000),
                         category=category,
                         has_image=bool(clean_images),
+                        has_audio=bool(audio_part is not None),
                         content_summary=self._extract_media_summary_from_text(
                             txt, is_image=bool(clean_images)
                         ),
@@ -5356,44 +5368,69 @@ class AIBrain:
         return vocab[:98]
 
     @staticmethod
-    def _transcribe_rest_v1beta(api_key: str, model_name: str, audio_bytes: bytes, audio_mime: str, vocab: list = None, use_config: bool = True):
+    def _transcribe_rest_v1beta(
+        api_key: str,
+        model_name: str,
+        audio_bytes: bytes,
+        audio_mime: str,
+        vocab: list = None,
+        use_config: bool = True,
+        word_timestamps: bool = True,
+    ):
         """
-        Direct Gemini v1beta REST fallback for gemini-transcribe-1 / gemini-3.5-transcribe
-        in case the installed google-genai SDK lacks types.AudioTranscriptionConfig.
-        Returns (ok: bool, text_or_err: str, status_code: int, usage_meta: dict | None).
+        Direct Gemini v1beta REST client/fallback for gemini-transcribe-1 / gemini-3.5-transcribe.
+        Requests force-aligned word timestamps (`wordTimestamp: true`, 0 extra tokens) so local
+        PCM acoustic prosody can pinpoint exact pauses, whispers, shouts, and pace shifts.
+        Returns (ok: bool, text_or_err: str, status_code: int, usage_meta: dict | None, words: list).
         """
         import base64
         import requests
+        import audio_prosody
 
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
-        payload = {
-            "contents": [
-                {
-                    "parts": [
-                        {
-                            "inlineData": {
-                                "mimeType": audio_mime,
-                                "data": base64.b64encode(audio_bytes).decode("ascii"),
-                            }
-                        }
-                    ]
-                }
-            ]
-        }
-        if use_config:
-            atc = {"languageCodes": []}
-            if vocab:
-                atc["customVocabulary"] = list(vocab)
-            payload["generationConfig"] = {"audioTranscriptionConfig": atc}
 
-        resp = requests.post(
-            url,
-            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-            json=payload,
-            timeout=45,
-        )
+        def _post_once(with_cfg: bool, vocab_list, with_word_ts: bool):
+            payload = {
+                "contents": [
+                    {
+                        "parts": [
+                            {
+                                "inlineData": {
+                                    "mimeType": audio_mime,
+                                    "data": base64.b64encode(audio_bytes).decode("ascii"),
+                                }
+                            }
+                        ]
+                    }
+                ]
+            }
+            if with_cfg:
+                atc = {"languageCodes": []}
+                if vocab_list:
+                    atc["customVocabulary"] = list(vocab_list)
+                if with_word_ts:
+                    atc["wordTimestamp"] = True
+                payload["generationConfig"] = {"audioTranscriptionConfig": atc}
+
+            return requests.post(
+                url,
+                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                json=payload,
+                timeout=45,
+            )
+
+        # gemini-3.5-transcribe forbids combining customVocabulary + wordTimestamp; gemini-transcribe-1 supports both
+        is_v35 = "3.5-transcribe" in str(model_name or "").lower()
+        first_vocab = None if (is_v35 and word_timestamps) else vocab
+        resp = _post_once(use_config, first_vocab, word_timestamps)
+        if resp.status_code == 400 and use_config and word_timestamps and first_vocab:
+            # If the endpoint rejects combining customVocabulary + wordTimestamp, keep wordTimestamp cleanly
+            resp = _post_once(use_config, None, True)
+        if resp.status_code == 400 and use_config and word_timestamps:
+            # Zero-regression fallback without wordTimestamp
+            resp = _post_once(use_config, vocab, False)
         if resp.status_code != 200:
-            return False, f"{resp.status_code} {resp.text[:260]}", resp.status_code, None
+            return False, f"{resp.status_code} {resp.text[:260]}", resp.status_code, None, []
 
         data = resp.json() or {}
         pieces = []
@@ -5403,19 +5440,113 @@ class AIBrain:
                 t = part.get("text")
                 if t:
                     pieces.append(str(t))
-        return True, " ".join(pieces).strip(), 200, data.get("usageMetadata")
+        words = audio_prosody.extract_word_timestamps(data)
+        joined = " ".join(pieces).strip()
+        if not joined and words:
+            joined = " ".join(str(w.get("word") or "").strip() for w in words if w.get("word")).strip()
+        return True, joined, 200, data.get("usageMetadata"), words
+
+    def analyze_audio_cues_multimodal(
+        self,
+        audio_path: str,
+        raw_bytes: bytes = None,
+        audio_mime: str = "",
+        usage_ctx: dict = None,
+    ) -> dict:
+        """
+        Layer-2 Native Multimodal Vocal Emotion & Non-Speech Cue Listener.
+        Runs on free Flash-Lite (`gemini-3.5-flash-lite` -> `gemini-3.1-flash-lite`, 0 flagship burn)
+        in parallel alongside `gemini-transcribe-1`.
+        Does NOT re-transcribe words — ONLY extracts vocal emotion/sarcasm and timestamped non-speech
+        sound events (laughing, chuckling, sighing, sucking teeth, crying, gasps, background music/crowd)
+        as compact JSON for prosody fusion.
+        """
+        if usage_ctx and isinstance(usage_ctx, dict):
+            try:
+                self.set_usage_context(
+                    chat_name=usage_ctx.get("chat_name", ""),
+                    sender=usage_ctx.get("sender", ""),
+                    is_group=bool(usage_ctx.get("is_group", False)),
+                    media_info=usage_ctx.get("media_info", ""),
+                    is_owner_media=bool(usage_ctx.get("is_owner_media", False)),
+                )
+            except Exception:
+                pass
+
+        if types is None or not hasattr(types, "Part") or not hasattr(types.Part, "from_bytes"):
+            return {}
+        if raw_bytes is None:
+            if not audio_path or not os.path.exists(audio_path):
+                return {}
+            try:
+                with open(audio_path, "rb") as f:
+                    raw_bytes = f.read()
+            except Exception:
+                return {}
+        if not raw_bytes or len(raw_bytes) > 8 * 1024 * 1024:
+            return {}
+
+        mime = audio_mime or self._guess_audio_mime(audio_path)
+        try:
+            audio_part = types.Part.from_bytes(data=raw_bytes, mime_type=mime)
+        except Exception:
+            return {}
+
+        cue_prompt = (
+            "Listen carefully to this WhatsApp voice note ONLY for vocal delivery, emotion, and non-speech sounds.\n"
+            "Do NOT transcribe the spoken words.\n"
+            "Return STRICT compact JSON ONLY (no markdown, no explanation) with this exact schema:\n"
+            '{"overall_tone": "<1-2 words: casual, joking, sarcastic, excited, frustrated, angry, sad, tired, serious, secretive, hesitant, surprised>", '
+            '"delivery_summary": "<short 4-12 word plain note ONLY if vocal mood/delivery is notable, else empty string>", '
+            '"sound_events": ["<only clearly heard non-speech sounds/modes: laughing, chuckles, sighs, sucking teeth, crying, gasps, whispering, shouting, background music, noisy crowd>"], '
+            '"events": [{"at_sec": 3.5, "cue": "<short cue like laughing, chuckles, sighs, sucking teeth, crying, gasps, whispering, shouting, sarcastic>"}]}\n'
+            "STRICT ANTI-HALLUCINATION RULES:\n"
+            "- ONLY include cues/events you genuinely HEAR in the audio. If it is plain normal talking with no special emotion or sound effects, return {\"overall_tone\":\"casual\",\"delivery_summary\":\"\",\"sound_events\":[],\"events\":[]}.\n"
+            "- Keep `events` to at most 6 distinct moments with accurate `at_sec` timestamps.\n"
+            "- NEVER invent laughs, cries, whispers, or shouts on plain or silent audio."
+        )
+
+        try:
+            raw_out = self._generate_emergency_lifeboat(
+                cue_prompt,
+                audio_part=audio_part,
+                temperature=0.0,
+                category="audio_cues_emotion",
+            )
+            if not raw_out:
+                return {}
+            s = str(raw_out).strip()
+            s = re.sub(r"^```(?:json)?\s*", "", s, flags=re.IGNORECASE)
+            s = re.sub(r"\s*```$", "", s).strip()
+            m_obj = re.search(r"\{[\s\S]*\}", s)
+            if not m_obj:
+                return {}
+            parsed = json.loads(m_obj.group(0))
+            return parsed if isinstance(parsed, dict) else {}
+        except Exception as e:
+            print(f"   ⚠️ [Audio Cues L2] Skipped: {str(e)[:100]}")
+            return {}
 
     def transcribe_audio_dedicated(self, audio_path: str, recent_history: str = "", chat_name: str = "", sender: str = ""):
         """
-        Transcribes a WhatsApp voice note using Google's dedicated Gemini Transcribe 1 ASR lane
-        (gemini-transcribe-1 -> gemini-3.5-transcribe across all configured API keys, separate free-tier quota).
-        Uses VERBATIM mode + automatic multilingual code-switching + Nigerian/UNN custom_vocabulary.
+        Expressive Two-Layer Voice Note Transcriber:
+        - Layer 1 (ASR + Exact Acoustics): Dedicated `gemini-transcribe-1` -> `gemini-3.5-transcribe`
+          with VERBATIM mode + `word_timestamp=True` (0 extra tokens) fused with local FFmpeg/Python
+          PCM DSP (`audio_prosody.py`) to detect exact `[pause X.Xs]`, `[long pause X.Xs]`,
+          `[whispering]`, `[soft voice]`, `[raising voice]`, `[shouting]`, `[fast/rushed]`,
+          `[slow/drawn-out]`, and `[trailing off]`.
+        - Layer 2 (Native Multimodal Emotion & Sound Cues): Concurrent free Flash-Lite listener
+          (`gemini-3.5-flash-lite` -> `gemini-3.1-flash-lite`, 0 flagship burn) detecting vocal tone,
+          sarcasm, `[laughing]`, `[chuckles]`, `[sighs]`, `[sucking teeth]`, `[crying]`, and background
+          audio spliced directly into the exact timeline.
         Returns a structured audit dict on success, or None if all ASR slots are unavailable.
         """
         if not audio_path or not os.path.exists(audio_path) or os.path.getsize(audio_path) <= 0:
             return None
         if not Config.ALL_KEYS:
             return None
+
+        import audio_prosody
 
         with self._transcribe_lock:
             if not self.transcribe_client and Config.ALL_KEYS and genai is not None:
@@ -5444,6 +5575,25 @@ class AIBrain:
         if not found_slot:
             return None
 
+        # Launch Layer-2 native multimodal vocal-emotion & sound-cue listener concurrently
+        # so total wall-clock latency stays ~1.2-1.5s while keeping 0 flagship quota burn!
+        caller_usage_ctx = self._get_usage_context()
+        cue_holder = {}
+        cue_thread = None
+        if len(raw_bytes) <= 8 * 1024 * 1024 and types is not None:
+            def _run_l2_cues():
+                res = self.analyze_audio_cues_multimodal(
+                    audio_path,
+                    raw_bytes=raw_bytes,
+                    audio_mime=audio_mime,
+                    usage_ctx=caller_usage_ctx,
+                )
+                if isinstance(res, dict):
+                    cue_holder["data"] = res
+
+            cue_thread = threading.Thread(target=_run_l2_cues, daemon=True)
+            cue_thread.start()
+
         t0 = time.time()
         for _ in range(max_attempts):
             with self._transcribe_lock:
@@ -5461,8 +5611,9 @@ class AIBrain:
             if pair_cd >= 300.0:
                 return None
 
-            # Try inline bytes with custom_vocabulary first; on 400 fallback cleanly to Files API / plain config
+            # Try inline bytes with word_timestamp=True first; gracefully degrade on 400 so ASR never regresses
             asr_usage_obj = None
+            asr_words = []
             t_call = time.perf_counter()
             try:
                 transcript_text = None
@@ -5473,15 +5624,16 @@ class AIBrain:
                     and hasattr(types, "Part")
                     and hasattr(types.Part, "from_bytes")
                 )
+                is_v35 = "3.5-transcribe" in str(model_name or "").lower()
 
                 if sdk_has_atc:
                     try:
                         inline_part = types.Part.from_bytes(data=raw_bytes, mime_type=audio_mime)
+                        atc_kwargs = {"language_codes": [], "word_timestamp": True}
+                        if vocab and not is_v35:
+                            atc_kwargs["custom_vocabulary"] = vocab
                         cfg = types.GenerateContentConfig(
-                            audio_transcription_config=types.AudioTranscriptionConfig(
-                                language_codes=[],
-                                custom_vocabulary=vocab,
-                            )
+                            audio_transcription_config=types.AudioTranscriptionConfig(**atc_kwargs)
                         )
                         response = client.models.generate_content(
                             model=model_name,
@@ -5489,66 +5641,103 @@ class AIBrain:
                             config=cfg,
                         )
                         asr_usage_obj = response
+                        asr_words = audio_prosody.extract_word_timestamps(response)
                         transcript_text = (getattr(response, "text", None) or "").strip()
+                        if not transcript_text and asr_words:
+                            transcript_text = " ".join(w["word"] for w in asr_words).strip()
                     except (TypeError, AttributeError):
-                        # Older/mismatched SDK field signature -> use direct v1beta REST endpoint
-                        ok, rest_out, _, rest_usage = self._transcribe_rest_v1beta(
-                            api_key, model_name, raw_bytes, audio_mime, vocab=vocab, use_config=True
+                        # Older/mismatched SDK field signature -> use direct v1beta REST endpoint with wordTimestamp
+                        ok, rest_out, _, rest_usage, rest_words = self._transcribe_rest_v1beta(
+                            api_key, model_name, raw_bytes, audio_mime, vocab=vocab, use_config=True, word_timestamps=True
                         )
                         if not ok:
                             raise RuntimeError(rest_out)
                         asr_usage_obj = rest_usage
                         transcript_text = rest_out
+                        asr_words = rest_words
                 else:
-                    ok, rest_out, _, rest_usage = self._transcribe_rest_v1beta(
-                        api_key, model_name, raw_bytes, audio_mime, vocab=vocab, use_config=True
+                    ok, rest_out, _, rest_usage, rest_words = self._transcribe_rest_v1beta(
+                        api_key, model_name, raw_bytes, audio_mime, vocab=vocab, use_config=True, word_timestamps=True
                     )
                     if not ok:
                         raise RuntimeError(rest_out)
                     asr_usage_obj = rest_usage
                     transcript_text = rest_out
+                    asr_words = rest_words
 
             except Exception as e:
                 e_str = str(e).lower()
 
-                # If inline bytes or custom_vocabulary triggered a 400 on this file, try Files API upload or plain config once
+                # If combining custom_vocabulary + word_timestamp or inline bytes triggered a 400, recover smoothly
                 if "400" in e_str or "invalid_argument" in e_str:
                     recovered_text = None
+                    recovered_words = []
+                    # Recovery step A: retry inline keeping word_timestamp=True without custom_vocabulary (handles Developer API mutual exclusion)
                     try:
-                        if client is not None:
-                            up_file = client.files.upload(file=audio_path)
-                            try:
-                                if types is not None and hasattr(types, "AudioTranscriptionConfig"):
-                                    cfg_up = types.GenerateContentConfig(
-                                        audio_transcription_config=types.AudioTranscriptionConfig(
-                                            language_codes=[],
-                                            custom_vocabulary=vocab,
-                                        )
-                                    )
-                                    resp_up = client.models.generate_content(
-                                        model=model_name, contents=[up_file], config=cfg_up
-                                    )
-                                else:
-                                    resp_up = client.models.generate_content(model=model_name, contents=[up_file])
-                                asr_usage_obj = resp_up
-                                recovered_text = (getattr(resp_up, "text", None) or "").strip()
-                            except Exception:
-                                resp_plain = client.models.generate_content(model=model_name, contents=[up_file])
-                                asr_usage_obj = resp_plain
-                                recovered_text = (getattr(resp_plain, "text", None) or "").strip()
-                        else:
-                            ok_p, rest_p, _, rest_p_usage = self._transcribe_rest_v1beta(
-                                api_key, model_name, raw_bytes, audio_mime, vocab=None, use_config=False
+                        if sdk_has_atc and vocab and not is_v35:
+                            inline_part = types.Part.from_bytes(data=raw_bytes, mime_type=audio_mime)
+                            cfg_wt = types.GenerateContentConfig(
+                                audio_transcription_config=types.AudioTranscriptionConfig(
+                                    language_codes=[],
+                                    word_timestamp=True,
+                                )
                             )
-                            if ok_p:
-                                asr_usage_obj = rest_p_usage
-                                recovered_text = rest_p
-                    except Exception as retry_err:
-                        print(f"   ⚠️ [Voice Transcribe] {model_name} 400 recovery failed: {str(retry_err)[:120]}")
+                            resp_wt = client.models.generate_content(
+                                model=model_name,
+                                contents=[inline_part],
+                                config=cfg_wt,
+                            )
+                            asr_usage_obj = resp_wt
+                            recovered_words = audio_prosody.extract_word_timestamps(resp_wt)
+                            recovered_text = (getattr(resp_wt, "text", None) or "").strip()
+                            if not recovered_text and recovered_words:
+                                recovered_text = " ".join(w["word"] for w in recovered_words).strip()
+                    except Exception:
                         recovered_text = None
+
+                    # Recovery step B: Files API upload or plain config fallback
+                    if recovered_text is None:
+                        try:
+                            if client is not None:
+                                up_file = client.files.upload(file=audio_path)
+                                try:
+                                    if types is not None and hasattr(types, "AudioTranscriptionConfig"):
+                                        cfg_up = types.GenerateContentConfig(
+                                            audio_transcription_config=types.AudioTranscriptionConfig(
+                                                language_codes=[],
+                                                word_timestamp=True,
+                                            )
+                                        )
+                                        resp_up = client.models.generate_content(
+                                            model=model_name, contents=[up_file], config=cfg_up
+                                        )
+                                    else:
+                                        resp_up = client.models.generate_content(model=model_name, contents=[up_file])
+                                    asr_usage_obj = resp_up
+                                    recovered_words = audio_prosody.extract_word_timestamps(resp_up)
+                                    recovered_text = (getattr(resp_up, "text", None) or "").strip()
+                                    if not recovered_text and recovered_words:
+                                        recovered_text = " ".join(w["word"] for w in recovered_words).strip()
+                                except Exception:
+                                    resp_plain = client.models.generate_content(model=model_name, contents=[up_file])
+                                    asr_usage_obj = resp_plain
+                                    recovered_words = []
+                                    recovered_text = (getattr(resp_plain, "text", None) or "").strip()
+                            else:
+                                ok_p, rest_p, _, rest_p_usage, rest_p_words = self._transcribe_rest_v1beta(
+                                    api_key, model_name, raw_bytes, audio_mime, vocab=None, use_config=False, word_timestamps=False
+                                )
+                                if ok_p:
+                                    asr_usage_obj = rest_p_usage
+                                    recovered_text = rest_p
+                                    recovered_words = rest_p_words
+                        except Exception as retry_err:
+                            print(f"   ⚠️ [Voice Transcribe] {model_name} 400 recovery failed: {str(retry_err)[:120]}")
+                            recovered_text = None
 
                     if recovered_text is not None:
                         transcript_text = recovered_text
+                        asr_words = recovered_words
                     else:
                         exhausted_pairs.add((key_idx, model_idx))
                         found_next, _ = self._select_next_transcribe_slot(
@@ -5598,13 +5787,47 @@ class AIBrain:
                     print(f"   ⚠️ [Voice Transcribe] {model_name} error: {str(e)[:140]}")
                     return None
 
-            # Successful ASR response! Record exact token usage & clean transcript.
-            elapsed = time.time() - t0
+            # Successful ASR response! Wait briefly for concurrent Layer-2 vocal cues, then fuse with exact PCM prosody.
             call_ms = int((time.perf_counter() - t_call) * 1000)
             clean_txt = re.sub(r"\s+", " ", str(transcript_text or "")).strip()
+
+            if cue_thread is not None:
+                cue_thread.join(timeout=3.5)
+            emo_cues = cue_holder.get("data") or {}
+
+            prosody = {}
+            try:
+                prosody = audio_prosody.analyze_and_annotate_audio(
+                    audio_path,
+                    clean_txt,
+                    words=asr_words,
+                    emotion_cues=emo_cues,
+                )
+            except Exception as p_err:
+                print(f"   ⚠️ [Audio Prosody] Skipped: {str(p_err)[:100]}")
+                prosody = {}
+
+            annotated_txt = (prosody.get("annotated_transcript") or clean_txt).strip()
+            delivery_summary = str(prosody.get("delivery_summary") or "").strip()
+            final_tone = str(prosody.get("tone") or "casual").strip() or "casual"
+            acoustic_tags = list(prosody.get("acoustic_tags") or [])
+            sound_events = list(prosody.get("sound_events") or [])
+            pauses_count = int(prosody.get("pauses_count") or 0)
+            max_pause_sec = float(prosody.get("max_pause_sec") or 0.0)
+            used_word_ts = bool(prosody.get("used_word_timestamps"))
+
+            elapsed = time.time() - t0
             is_owner_vn = str(sender or "").strip().lower() in ("me", "you (manual)")
             ctx_now = self._get_usage_context()
             vn_media_info = str(ctx_now.get("media_info") or "").strip() or f"VN · {len(raw_bytes) / 1024.0:.1f} KB"
+
+            if annotated_txt:
+                card_summary = annotated_txt
+                if delivery_summary:
+                    card_summary = f"{annotated_txt} | Delivery: {delivery_summary}"
+            else:
+                card_summary = "[no clear speech detected]"
+
             self._record_token_usage(
                 asr_usage_obj,
                 model_name=model_name,
@@ -5616,14 +5839,22 @@ class AIBrain:
                 media_info=vn_media_info,
                 has_audio=True,
                 is_owner_media=is_owner_vn,
-                content_summary=clean_txt or "[no clear speech detected]",
+                content_summary=card_summary,
             )
 
             clear_words = re.findall(r"[a-zA-Z0-9']+", clean_txt)
-            if not clear_words:
+            has_expressive_nonspeech = bool(not clear_words and annotated_txt and annotated_txt.startswith("["))
+            if not clear_words and not has_expressive_nonspeech:
                 print(f"   🎙️ [{model_name} | Key #{key_idx + 1}] ({elapsed:.1f}s) -> UNCLEAR (silent/no speech)")
                 return {
                     "transcript": "",
+                    "raw_transcript": "",
+                    "delivery_summary": "",
+                    "acoustic_tags": [],
+                    "sound_events": [],
+                    "pauses_count": 0,
+                    "max_pause_sec": 0.0,
+                    "used_word_timestamps": False,
                     "gist": "",
                     "clarity": "UNCLEAR",
                     "uncertain_parts": "",
@@ -5635,18 +5866,26 @@ class AIBrain:
                 }
 
             print(
-                f"   🎙️ [{model_name} | Key #{key_idx + 1}] ({elapsed:.1f}s, {len(vocab)} vocab) "
-                f"transcript='{clean_txt[:160]}'"
+                f"   🎙️ [{model_name} | Key #{key_idx + 1}] ({elapsed:.1f}s, wt={len(asr_words)}, "
+                f"l2={'yes' if emo_cues else 'no'}) transcript='{annotated_txt[:160]}'"
+                + (f" | delivery='{delivery_summary[:90]}'" if delivery_summary else "")
             )
             return {
-                "transcript": clean_txt,
+                "transcript": annotated_txt,
+                "raw_transcript": clean_txt,
+                "delivery_summary": delivery_summary,
+                "acoustic_tags": acoustic_tags,
+                "sound_events": sound_events,
+                "pauses_count": pauses_count,
+                "max_pause_sec": max_pause_sec,
+                "used_word_timestamps": used_word_ts,
                 "gist": "",
                 "clarity": "CLEAR",
                 "uncertain_parts": "",
                 "minor_uncertain": "",
                 "missing_context": False,
                 "context_gap": "",
-                "tone": "casual",
+                "tone": final_tone,
                 "engine": model_name,
             }
 
@@ -5656,13 +5895,13 @@ class AIBrain:
         """
         Pass-1 Voice Note Transcriber:
         1. Priority #1: Dedicated Gemini Transcribe 1 ASR lane (`gemini-transcribe-1` -> `gemini-3.5-transcribe`)
-           with Nigerian Pidgin / UNN / chat custom_vocabulary (~1-2s latency, separate free-tier quota, 0 main-model burn).
+           with word-level timestamps + local PCM prosody + parallel free Flash-Lite emotion/cue fusion.
         2. Seamless Fallback: Multimodal full-context listener on main Gemini lane if all ASR slots fail.
         """
         if not audio_path or not os.path.exists(audio_path) or os.path.getsize(audio_path) <= 0:
             return None
 
-        # --- PRIORITY #1: GEMINI TRANSCRIBE 1 (DEDICATED SPEECH-TO-TEXT ASR) ---
+        # --- PRIORITY #1: GEMINI TRANSCRIBE 1 + ACOUSTIC PROSODY + L2 EMOTION CUES ---
         try:
             asr_result = self.transcribe_audio_dedicated(
                 audio_path,
@@ -5687,7 +5926,7 @@ class AIBrain:
             "   - Pay close attention to pronouns ('I dey make' vs 'wey dem make', 'my' vs 'their', 'I' vs 'he/e').\n"
             "   - Preserve the exact language/slang spoken — NEVER translate Pidgin into stiff textbook English.\n"
             "2. **USE FULL-SENTENCE & CHAT CONTEXT:** Listen to the whole voice note and check RECENT CHAT HISTORY below so later sentences and the ongoing topic help you decode fast or accented words cleanly. NEVER produce choppy phonetic guesswork when the intended word is obvious from context.\n"
-            "3. **CLEAN TRANSCRIPT (NO `(?)` SPAM):** Write clean, fluent text with ZERO `(?)` markers. Only write `[unintelligible]` if an actual chunk of speech is completely drowned out by noise or silence.\n"
+            "3. **EXPRESSIVE DELIVERY CUES (ONLY WHEN GENUINELY HEARD):** Keep the transcript fluent with ZERO `(?)` markers, and add short inline bracketed cues ONLY when genuinely audible: `[long pause]`, `[whispering]`, `[shouting]`, `[laughing]`, `[chuckles]`, `[sighs]`, `[sucking teeth]`, `[crying]`. Only write `[unintelligible]` if speech is genuinely drowned out.\n"
             "4. **REAL-HUMAN CLARITY RATING (CRITICAL):** Rate CLARITY strictly by whether a normal human listener understood the speaker's **main point**:\n"
             "   - `CLEAR` (default for almost all normal voice notes): You understood the speaker's main point/intent — **EVEN IF** 1–3 minor words, fillers, pronouns ('una'/'you'), plurals ('video'/'videos'), or fast phrases sounded slightly slurred or accented. Do NOT mark PARTIAL for minor word doubts!\n"
             "   - `PARTIAL`: ONLY use if a **short** voice note's core subject/question was genuinely drowned out by noise/mumbling so you literally CANNOT tell what the main point is.\n"
@@ -5695,13 +5934,13 @@ class AIBrain:
             "5. **MISSING CONTEXT CHECK (STRICT):** Set `MISSING_CONTEXT: YES` ONLY if this is a short out-of-nowhere voice note referencing an unexplained error/app/incident with ZERO clue in RECENT CHAT HISTORY (e.g., randomly saying 'it flagged as false positive'). If it responds to or continues the chat, set `MISSING_CONTEXT: NO`.\n\n"
             f"RECENT CHAT HISTORY:\n{history_snippet}\n\n"
             "Output EXACTLY these 7 lines and NOTHING else:\n"
-            "TRANSCRIPT: <clean, accurate word-for-word transcript with zero (?) markers; or [unintelligible] if silent/noisy>\n"
+            "TRANSCRIPT: <clean, accurate word-for-word transcript with inline vocal cues only when genuinely heard; or [unintelligible] if silent/noisy>\n"
             "GIST: <1 short plain-English sentence summarizing the speaker's actual main point/intent>\n"
             "CLARITY: <CLEAR | PARTIAL | UNCLEAR>\n"
             "UNCERTAIN_PARTS: <NONE unless CLARITY is PARTIAL/UNCLEAR, in which case briefly note what core point was drowned out>\n"
             "MISSING_CONTEXT: <YES | NO>\n"
             "CONTEXT_GAP: <NONE or brief note of missing background info>\n"
-            "TONE: <casual | joking | serious | feedback | frustrated | questioning>"
+            "TONE: <casual | joking | sarcastic | excited | serious | feedback | frustrated | angry | sad | whispering | questioning>"
         )
 
         try:
@@ -5714,9 +5953,28 @@ class AIBrain:
             if not raw:
                 return None
             audit = self._parse_audio_audit(raw)
+            try:
+                import audio_prosody
+                fb_txt = str(audit.get("transcript") or "").strip()
+                fb_raw = audio_prosody.strip_expressive_tags(fb_txt)
+                pros = audio_prosody.analyze_and_annotate_audio(
+                    audio_path,
+                    fb_raw,
+                    words=None,
+                    emotion_cues={"overall_tone": audit.get("tone") or "casual"},
+                )
+                audit["raw_transcript"] = fb_raw or fb_txt
+                audit["delivery_summary"] = pros.get("delivery_summary") or ""
+                if fb_txt and "[" not in fb_txt and pros.get("annotated_transcript"):
+                    audit["transcript"] = pros["annotated_transcript"]
+            except Exception:
+                audit.setdefault("raw_transcript", audit.get("transcript") or "")
+                audit.setdefault("delivery_summary", "")
+
             print(
                 f"   🎙️ [Audio Audit Fallback] clarity={audit['clarity']} | missing_context={audit['missing_context']} "
                 f"| transcript='{audit['transcript'][:150]}'"
+                + (f" | delivery='{audit.get('delivery_summary', '')[:70]}'" if audit.get("delivery_summary") else "")
                 + (f" | gist='{audit['gist'][:110]}'" if audit.get("gist") else "")
                 + (f" | uncertain='{audit['uncertain_parts'][:70]}'" if audit["uncertain_parts"] else "")
                 + (f" | gap='{audit['context_gap'][:70]}'" if audit["context_gap"] else "")
@@ -6571,11 +6829,13 @@ class AIBrain:
 
             if audio_audit:
                 t_clean = audio_audit.get("transcript") or ""
+                t_raw_only = audio_audit.get("raw_transcript") or re.sub(r"\[[^\]]{1,48}\]", " ", t_clean)
+                t_raw_only = re.sub(r"\s+", " ", t_raw_only).strip()
                 # Hard Financial VN Hold before Pass 2 even runs
-                if is_dm and not is_admin and t_clean:
+                if is_dm and not is_admin and (t_raw_only or t_clean):
                     try:
                         from personalities import is_financial_or_payment_request
-                        if is_financial_or_payment_request(t_clean):
+                        if is_financial_or_payment_request(t_raw_only or t_clean):
                             print("   🛡️ [Financial VN Hold] Voice note touched money/account — holding unread.")
                             return "[SILENT_ALARM]"
                     except Exception:
@@ -6589,10 +6849,13 @@ class AIBrain:
                         "that audio is too muffled, just type it",
                     ])
 
-                # Pass 1 already listened deterministically (temp=0.0): pass verified transcript & gist into Pass 2
+                # Pass 1 already listened deterministically (temp=0.0): pass expressive transcript, delivery & gist into Pass 2
                 pass2_audio_path = None
                 a_gist_inline = (audio_audit.get("gist") or "").strip()
+                a_deliv_inline = (audio_audit.get("delivery_summary") or "").strip()
                 final_context_msg += f"\n[VOICE NOTE HEARD]: {t_clean or '[unclear audio]'}\n"
+                if a_deliv_inline:
+                    final_context_msg += f"[VOICE NOTE DELIVERY]: {a_deliv_inline}\n"
                 if a_gist_inline:
                     final_context_msg += f"[VOICE NOTE MAIN POINT]: {a_gist_inline}\n"
             else:
@@ -6600,7 +6863,7 @@ class AIBrain:
                 final_context_msg += " [SYSTEM_NOTE: Voice Note/Audio attached directly. Listen carefully to the entire audio and reply naturally to their main point.]"
         elif cached_audio and re.search(
             r"\b(?:vn|voice\s*note|audio|transcrib\w*|transcript\w*|exact\s+words|word\s+for\s+word|"
-            r"the\s+one\s+i\s+sent|what\s+did\s+(?:i|he|she|they)\s+say|"
+            r"the\s+one\s+i\s+sent|what\s+did\s+(?:i|he|she|they)\s+say|how\s+did\s+(?:i|he|she|they)\s+sound|"
             r"what\s+(?:was|is)\s+(?:in|on)\s+(?:the|that)\s+(?:vn|voice\s*note|audio))\b",
             low_msg,
         ):
@@ -6608,10 +6871,18 @@ class AIBrain:
                 audio_audit = cached_audio["audit"]
             if cached_audio.get("transcript"):
                 final_context_msg += f"\n[RECENT VOICE NOTE TRANSCRIPT (FROM MEMORY)]:\n{cached_audio['transcript']}\n"
+                c_deliv = (audio_audit or {}).get("delivery_summary") or ""
+                if c_deliv:
+                    final_context_msg += f"[RECENT VOICE NOTE DELIVERY]: {c_deliv}\n"
 
-        # Use spoken VN transcript for mirroring ONLY on fresh VN turns (not English follow-ups like "What did I say in the voice note")
+        # Use spoken VN transcript (tag-free raw words) for mirroring ONLY on fresh VN turns
+        # (stripping bracketed English cues like [whispering] or [pause 2.1s] so they never skew Pidgin detection)
         msg_without_vn_tag = re.sub(r"\[(?:voice\s*note|audio[^\]]*)\]", "", clean_user_msg, flags=re.IGNORECASE).strip()
-        spoken_lang_transcript = ((audio_audit or {}).get("transcript") or "") if (audio_path and len(msg_without_vn_tag) < 4) else ""
+        _raw_lang_src = (
+            (audio_audit or {}).get("raw_transcript")
+            or re.sub(r"\[[^\]]{1,48}\]", " ", (audio_audit or {}).get("transcript") or "")
+        )
+        spoken_lang_transcript = re.sub(r"\s+", " ", _raw_lang_src).strip() if (audio_path and len(msg_without_vn_tag) < 4) else ""
 
         from personalities import resolve_turn_language_directive
         turn_lang_mode, turn_lang_directive = resolve_turn_language_directive(
@@ -6872,6 +7143,8 @@ class AIBrain:
         is_transcript_req = False
         if audio_audit:
             a_transcript = audio_audit.get("transcript") or ""
+            a_raw_transcript = audio_audit.get("raw_transcript") or a_transcript
+            a_delivery = (audio_audit.get("delivery_summary") or "").strip()
             a_gist = audio_audit.get("gist") or ""
             a_clarity = audio_audit.get("clarity") or "CLEAR"
             a_uncertain = audio_audit.get("uncertain_parts") or ""
@@ -6890,9 +7163,16 @@ class AIBrain:
                     or re.search(
                         r"\b(?:transcript\w*|transcrib\w*)\s+(?:of|for)\s+(?:this|the)\s+(?:voice\s*note|vn|audio|video)\b|"
                         r"\bgive\s+me\s+(?:the\s+)?(?:correct\s+|exact\s+)?transcript\b",
-                        a_transcript.lower(),
+                        a_raw_transcript.lower(),
                     )
                 )
+            )
+            delivery_line = f"- Vocal Delivery & Audio Cues: {a_delivery}\n" if a_delivery else ""
+            cue_reading_rule = (
+                "- **VOCAL CUES (YOU CAN ACTUALLY HEAR THEIR VOICE):** Bracketed markers like `[pause X.Xs]`, `[long pause X.Xs]`, `[hesitates X.Xs]`, "
+                "`[whispering]`, `[soft voice]`, `[raising voice]`, `[shouting]`, `[fast/rushed]`, `[slow/drawn-out]`, `[trailing off]`, `[laughing]`, "
+                "`[chuckles]`, `[sighs]`, `[sucking teeth]`, `[crying]`, or `[sarcastic]` are real measured cues from their audio. "
+                "Use them naturally to pick up on sarcasm, joking, urgency, whispers, shouting, or awkward pauses — react like a friend who genuinely heard their voice, WITHOUT robotically narrating the bracket tags aloud.\n"
             )
 
             if wants_full_detail or is_transcript_req:
@@ -6902,11 +7182,18 @@ class AIBrain:
                     if unc_info
                     else ""
                 )
+                plain_line = (
+                    f"- Plain Verbatim Words (no tags): \"{a_raw_transcript}\"\n"
+                    if (a_raw_transcript and a_raw_transcript != a_transcript)
+                    else ""
+                )
                 audio_instr = (
                     "**VOICE NOTE TRANSCRIPT REQUEST (HIGHEST PRIORITY — GIVE EXACT VERIFIED TEXT):**\n"
-                    f"- Verified Verbatim Transcript Heard: \"{a_transcript or '[unclear audio]'}\"\n"
+                    f"- Expressive Transcript Heard: \"{a_transcript or '[unclear audio]'}\"\n"
+                    f"{plain_line}"
+                    f"{delivery_line}"
                     f"- Audio Clarity: {a_clarity}\n"
-                    "- **ACTION:** Reply DIRECTLY with that exact verified transcript in plain chat text (preserving their exact words). "
+                    "- **ACTION:** Reply DIRECTLY with that exact verified transcript in plain chat text (keeping the expressive `[pause]`/`[whispering]`/`[shouting]`/`[laughing]` tags unless they explicitly asked for plain words only). "
                     "ONLY put it inside `[CREATE_PDF: ...]` if they explicitly asked for a PDF file — otherwise just send the transcript directly as normal text.\n"
                     f"- **STRICTLY FORBIDDEN:** NEVER say 'send the audio file over', NEVER say 'thought you sent a new one', NEVER write placeholders like '(Processing the provided audio...)', and NEVER break character with 'As an AI'.{uncertain_note}"
                 )
@@ -6915,6 +7202,7 @@ class AIBrain:
                     audio_instr = (
                         "**VOICE NOTE PARTIALLY DROWNED OUT (GROUP — BE HUMAN, ZERO AI SOUND):**\n"
                         f"- What came through: \"{a_transcript}\"\n"
+                        f"{delivery_line}"
                         f"- Core gap: {a_uncertain or 'key part cut off or muffled'}\n"
                         "- **STRICT RULE:** If you weren't directly tagged/addressed, output `[IGNORE]`. "
                         f"If directly addressed, drop ONE ultra-casual 3–6 word human reply {lang_style_hint} (like 'ur audio cut small' or 'that part broke up, type it'). "
@@ -6924,6 +7212,7 @@ class AIBrain:
                     audio_instr = (
                         "**VOICE NOTE PARTIALLY DROWNED OUT (DM — BE HUMAN, ZERO AI SOUND):**\n"
                         f"- What came through: \"{a_transcript}\"\n"
+                        f"{delivery_line}"
                         f"- Core gap: {a_uncertain or 'key part cut off or muffled'}\n"
                         f"- **ACTION:** Reply casually {lang_style_hint} in under 8 words like a real friend ('that part cut off a bit, type it' or 'ur audio broke up small'). "
                         "STRICTLY NEVER say 'did you say [word A] or [word B]?' or echo back what they said as a robotic confirmation quiz."
@@ -6932,9 +7221,11 @@ class AIBrain:
                 audio_instr = (
                     "**VOICE NOTE MISSING BACKGROUND CONTEXT (DM — NO GUESSING):**\n"
                     f"- What they said (tone: {a_tone}): \"{a_transcript}\"\n"
+                    f"{delivery_line}"
                     + (f"- Main point: {a_gist}\n" if a_gist else "")
                     + f"- Missing background: {a_ctx_gap or 'referenced something unexplained'}\n"
-                    "- **STRICT RULE:** Do NOT invent unstated technical causes, apps, or tools nobody mentioned (e.g. never guess 'windows defender').\n"
+                    + cue_reading_rule
+                    + "- **STRICT RULE:** Do NOT invent unstated technical causes, apps, or tools nobody mentioned (e.g. never guess 'windows defender').\n"
                     f"- **ACTION:** Ask casually in 3–6 words {lang_style_hint} ('wait, what happened?' or 'which one?')."
                 )
             else:
@@ -6946,7 +7237,9 @@ class AIBrain:
                 audio_instr = (
                     "**VOICE NOTE RECEIVED (CLEAR — REPLY LIKE A REAL HUMAN FRIEND):**\n"
                     f"- What they said (tone: {a_tone}): \"{a_transcript}\"\n"
+                    f"{delivery_line}"
                     + (f"- Main point: {a_gist}\n" if a_gist else "")
+                    + cue_reading_rule
                     + f"- **ACTION:** React or reply DIRECTLY and NATURALLY {lang_style_hint} to their **main point** — just like a real Nigerian friend who listened to the voice note.{group_vn_opt}\n"
                     "- **STRICTLY FORBIDDEN (ZERO AI SOUND):** NEVER ask 'did you say X or Y?', NEVER say 'didnt catch that clearly', NEVER say 'did you ask for...', NEVER echo back what they said as a confirmation question, and NEVER say 'I listened to your audio'. Also never invent unstated technical causes/tools that weren't mentioned."
                 )

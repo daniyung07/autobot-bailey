@@ -1230,8 +1230,9 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                     if audio_audit.get("clarity") in ("UNCLEAR", "PARTIAL") and not is_mentioned:
                         print(f"   🔇 [Group Audio] Voice note {audio_audit.get('clarity')} and not directly mentioned — staying silent.")
                         return None
-                    if t_clean and not is_mentioned and _is_obvious_group_noise(t_clean):
-                        print(f"   ⏭️ [Group Audio] Transcript was short noise/filler ('{t_clean[:30]}') — skipping Pass 2.")
+                    t_raw_noise = audio_audit.get("raw_transcript") or t_clean
+                    if t_raw_noise and not is_mentioned and _is_obvious_group_noise(t_raw_noise):
+                        print(f"   ⏭️ [Group Audio] Transcript was short noise/filler ('{t_raw_noise[:30]}') — skipping Pass 2.")
                         return None
                     if t_clean and not is_mentioned and any(b in t_clean.lower() for b in Config.BANNED_INPUTS):
                         print("   🚫 [Group Audio] Banned topic inside voice note — staying silent.")
