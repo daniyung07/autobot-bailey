@@ -811,6 +811,18 @@ class UdoBaileysProcessor:
                             self.brain.history.save_chat(caller_name, "Me", follow_text)
                         except Exception:
                             pass
+                        try:
+                            db.add_bot_reply(
+                                chat_name=caller_name,
+                                reply_text=follow_text,
+                                chat_jid=caller_jid,
+                                is_group=False,
+                                sender=caller_name,
+                                incoming_text="[Missed Voice/Video Call]",
+                                reply_kind="missed_call",
+                            )
+                        except Exception:
+                            pass
                         record_activity("out", caller_name, f"[Call Follow-Up] {follow_text}")
                 except Exception as fu_err:
                     print(f"   ⚠️ [Call Follow-Up] Note: {fu_err}")
@@ -2220,6 +2232,60 @@ class UdoBaileysProcessor:
                     [{"sender": "Me", "text": str(reply), "timestamp": datetime.now().strftime("[%d/%m/%y %H:%M]")}],
                 )
 
+            # Record ONLY genuine autonomous Udo replies to other people/groups (never admin self-chat, holds, or owner manual sends)
+            if reply and not is_admin_dm:
+                r_str = str(reply).strip()
+                logged_reply_text = ""
+                logged_kind = "text"
+                if not r_str.startswith(("[", "VOICENOTE::", "VIDEO::", "VIEWONCE::")):
+                    logged_reply_text = r_str
+                    if m.get("audio_path"):
+                        logged_kind = "voice_note"
+                    elif m.get("video_path"):
+                        logged_kind = "video"
+                    elif "[Sticker]" in str(m.get("text") or ""):
+                        logged_kind = "sticker"
+                    elif m.get("image_data") is not None:
+                        logged_kind = "image"
+                    elif m.get("document_path"):
+                        logged_kind = "document"
+                elif r_str.startswith("[PDF Sent:"):
+                    logged_reply_text = r_str
+                    logged_kind = "pdf"
+                elif r_str.startswith("[Reaction Sent:"):
+                    logged_reply_text = r_str
+                    logged_kind = "reaction"
+                elif r_str.startswith("VOICENOTE::"):
+                    logged_reply_text = "(Sent voice note busy/fallback reply)"
+                    logged_kind = "voice_note"
+                elif r_str == "[Document Notified]":
+                    logged_reply_text = "(Sent document fallback reply)"
+                    logged_kind = "document"
+
+                if logged_reply_text:
+                    in_preview = str(m.get("raw_text") or m.get("text") or "").strip()
+                    if m.get("audio_path"):
+                        try:
+                            cached_vn = self.brain.get_last_audio_cached(contact)
+                            vn_tr = str((cached_vn or {}).get("transcript") or "").strip()
+                            if vn_tr:
+                                in_preview = f'🎙️ "{vn_tr[:500]}"'
+                        except Exception:
+                            pass
+                    try:
+                        db.add_bot_reply(
+                            chat_name=contact,
+                            reply_text=logged_reply_text,
+                            chat_jid=resolved_chat_jid or chat_jid,
+                            is_group=bool(is_group),
+                            sender=m.get("sender") or contact,
+                            incoming_msg_id=str(m.get("id") or ""),
+                            incoming_text=in_preview[:600],
+                            reply_kind=logged_kind,
+                        )
+                    except Exception as br_err:
+                        print(f"   ⚠️ [Bot Replies Log] Note: {br_err}")
+
             check_for_alarms(reply, m["sender"], m["text"], self.bot)
 
         if pause_mode not in ("keyboard", "monitor"):
@@ -3129,6 +3195,29 @@ def _start_callback_and_monitor_server(
                     "alerts": alerts,
                 })
 
+            if path_only == "/api/bot-replies":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                scope_q = str((query_params.get("scope") or ["all"])[0] or "all").strip().lower()
+                search_q = str((query_params.get("q") or [""])[0] or "").strip()
+                today_q = str((query_params.get("today") or ["0"])[0] or "0").strip().lower() in ("1", "true", "yes")
+                try:
+                    lim = int((query_params.get("limit") or ["150"])[0] or 150)
+                except Exception:
+                    lim = 150
+                replies_list, counts = db.list_bot_replies(
+                    limit=lim,
+                    scope=scope_q,
+                    search=search_q,
+                    today_only=today_q,
+                )
+                return self._send_json(200, {
+                    "ok": True,
+                    "counts": counts,
+                    "replies": replies_list,
+                })
+
             if path_only.startswith("/api/alerts/media/"):
                 user = self._get_current_user()
                 if not user:
@@ -3447,6 +3536,7 @@ def _start_callback_and_monitor_server(
                     "pacer": pacer.get_stats(),
                     "activity": activity,
                     "token_usage": db.get_token_usage_summary(limit_recent=25),
+                    "bot_replies_summary": db.get_bot_replies_pulse(),
                 })
 
             if path_only == "/api/tokens":
@@ -4194,6 +4284,66 @@ def _start_callback_and_monitor_server(
                     return self._send_json(200, {"ok": True, "cleared": n, "message": f"Cleared {n} alert(s)."})
                 ok_del = db.delete_admin_alert(payload.get("id"))
                 return self._send_json(200, {"ok": bool(ok_del), "message": "Alert deleted." if ok_del else "Alert not found."})
+            if path_only == "/api/bot-replies/followup":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                row = db.get_bot_reply_by_id(payload.get("id"))
+                out_text = str(payload.get("text") or "").strip()
+                if not row:
+                    return self._send_json(404, {"ok": False, "error": "Bot reply entry not found."})
+                if not out_text:
+                    return self._send_json(400, {"ok": False, "error": "Type a follow-up or correction message first."})
+                src_chat = str(row.get("chat_name") or "").strip()
+                src_jid = str(row.get("chat_jid") or "").strip()
+                src_is_grp = bool(row.get("is_group", False)) or src_jid.endswith("@g.us")
+                src_msg_id = str(row.get("incoming_msg_id") or "").strip()
+                src_text = str(row.get("incoming_text") or "").strip()
+                src_sender = str(row.get("sender") or src_chat).strip()
+                use_quote = bool(payload.get("quote", src_is_grp))
+                ok_s, target_jid, canonical_name, send_err = bot.send_text_to_target(
+                    src_chat,
+                    out_text,
+                    target_jid_override=src_jid,
+                    reply_to_id=(src_msg_id if use_quote else ""),
+                    expected_quote_text=(src_text if use_quote else ""),
+                    is_group=src_is_grp,
+                    require_quote=False,
+                    allow_same_chat=True,
+                )
+                if not ok_s:
+                    return self._send_json(502, {"ok": False, "error": f"Send failed ({send_err or 'unknown'})."})
+                final_chat = canonical_name or src_chat
+                try:
+                    q_line = f"{src_sender}|{src_text[:120]}" if (use_quote and src_text) else None
+                    processor.brain.history.save_chat(final_chat, "Me", out_text, quote=q_line)
+                except Exception:
+                    pass
+                processor.record_dashboard_manual_send(target_jid or src_jid, is_group=src_is_grp)
+                db.mark_bot_reply_followed_up(int(row["id"]), out_text)
+                record_activity("out", f"Follow-Up -> {final_chat}", out_text)
+                return self._send_json(200, {
+                    "ok": True,
+                    "chat": final_chat,
+                    "followup_text": out_text,
+                    "followup_wat_time": datetime.now(WAT_TZ).strftime("%I:%M %p WAT"),
+                    "message": f"Sent follow-up to {final_chat}.",
+                })
+            if path_only == "/api/bot-replies/delete":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                if bool(payload.get("all")):
+                    n = db.clear_bot_replies()
+                    return self._send_json(200, {"ok": True, "cleared": n, "message": f"Cleared {n} bot reply entry(s)."})
+                ok_del = db.delete_bot_reply(payload.get("id"))
+                return self._send_json(200, {"ok": bool(ok_del), "message": "Entry removed." if ok_del else "Entry not found."})
             if path_only == "/api/inbox/send":
                 user = self._require_auth(require_owner=True)
                 if not user:
@@ -4772,6 +4922,19 @@ def main():
                                 if sent_sched:
                                     try:
                                         brain.history.save_chat(bot.current_contact or target, "Me", text)
+                                    except Exception:
+                                        pass
+                                    try:
+                                        sched_jid = getattr(bot, "current_jid", "") or ""
+                                        db.add_bot_reply(
+                                            chat_name=bot.current_contact or target,
+                                            reply_text=text,
+                                            chat_jid=sched_jid,
+                                            is_group=str(sched_jid).endswith("@g.us"),
+                                            sender=bot.current_contact or target,
+                                            incoming_text="[Scheduled Message]",
+                                            reply_kind="scheduled",
+                                        )
                                     except Exception:
                                         pass
                                 bot.close_chat()

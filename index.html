@@ -1245,6 +1245,85 @@
       line-height: 1.45;
       white-space: pre-wrap;
     }
+
+    .bot-reply-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.7rem;
+      margin-top: 0.75rem;
+      max-height: 520px;
+      overflow-y: auto;
+      padding-right: 0.15rem;
+    }
+
+    .bot-reply-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 13px;
+      padding: 0.85rem 0.95rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .br-msg-box {
+      border-radius: 9px;
+      padding: 0.5rem 0.7rem;
+      font-size: 0.83rem;
+      line-height: 1.42;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .br-msg-in {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+
+    .br-msg-out {
+      background: rgba(34, 197, 94, 0.09);
+      border: 1px solid rgba(34, 197, 94, 0.28);
+      border-left: 3px solid var(--green);
+      color: var(--text);
+    }
+
+    .br-msg-fu {
+      background: rgba(56, 189, 248, 0.09);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      border-left: 3px solid var(--accent);
+      color: var(--text);
+      font-size: 0.8rem;
+    }
+
+    .br-quote-chk {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      font-size: 0.74rem;
+      color: var(--muted);
+      cursor: pointer;
+      white-space: nowrap;
+      user-select: none;
+    }
+
+    .br-quote-chk input {
+      width: auto;
+      margin: 0;
+      accent-color: var(--accent);
+    }
+
+    .badge.dm {
+      background: rgba(56, 189, 248, 0.14);
+      border-color: rgba(56, 189, 248, 0.35);
+      color: #7dd3fc;
+    }
+
+    .badge.grp {
+      background: rgba(168, 85, 247, 0.16);
+      border-color: rgba(168, 85, 247, 0.38);
+      color: #d8b4fe;
+    }
   </style>
 </head>
 <body>
@@ -1325,7 +1404,7 @@
       <details class="guide-collapse">
         <summary>📖 Quick Guide — What each tab does</summary>
         <div class="guide-grid">
-          <div><strong>Live Monitor:</strong> WhatsApp link status, live GPS/location, &amp; real-time bot feed.</div>
+          <div><strong>Live Monitor:</strong> WhatsApp link status, <strong>Bot Replies Feed</strong> (who Udo replied + 1-tap Follow Up), &amp; live GPS/location.</div>
           <div><strong>Prompt &amp; Groups:</strong> Edit Udo&rsquo;s vibe, target groups, anti-delete, &amp; call catcher.</div>
           <div><strong>Contacts &amp; Memory:</strong> Per-person rules (Normal / Mute / VIP) &amp; saved memory facts.</div>
           <div><strong>Statuses:</strong> Silently view &amp; save contacts&rsquo; WhatsApp statuses.</div>
@@ -1339,6 +1418,7 @@
     <nav class="tabs" role="tablist" aria-label="Dashboard tabs">
       <button type="button" id="tab-btn-monitor" class="tab-btn active" role="tab" aria-selected="true" aria-controls="tab-monitor" onclick="switchTab('monitor')">
         <span>Live Monitor</span>
+        <span id="bot-replies-tab-pill" class="tab-pill">0</span>
       </button>
       <button type="button" id="tab-btn-settings" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-settings" onclick="switchTab('settings')">
         <span>Prompt &amp; Groups</span>
@@ -1371,9 +1451,10 @@
           <div class="kpi-val" id="phone">Not linked</div>
           <div id="device-mode-sub" class="sub" style="margin-top:0.2rem;font-size:0.74rem;">Mode: Web</div>
         </div>
-        <div class="card">
-          <div class="kpi-label">Replies (10m)</div>
-          <div class="kpi-val" id="rate">0 &middot; Unlimited</div>
+        <div class="card" style="cursor:pointer;" onclick="scrollToBotRepliesFeed()" title="Tap to view Bot Replies Feed">
+          <div class="kpi-label">Bot Replies (Today)</div>
+          <div class="kpi-val" id="bot-replies-today-kpi">0</div>
+          <div id="rate" class="sub" style="margin-top:0.2rem;font-size:0.74rem;">10m: 0 &middot; Tap to view</div>
         </div>
         <div class="card">
           <div class="kpi-label">Contacts / Groups</div>
@@ -1424,6 +1505,35 @@
             </div>
             <p class="sub">WhatsApp &rarr; Linked Devices &rarr; Link with phone number instead</p>
           </div>
+        </div>
+      </section>
+
+      <section id="bot-replies-card" class="card">
+        <div class="card-head">
+          <div>
+            <h2>🤖 Bot Replies Feed (Who Udo Replied)</h2>
+            <p class="sub" id="bot-replies-summary">Chronological log of <strong>only</strong> auto-replies sent by Udo (excludes your own manual messages &amp; <code>Nexus-prime</code>). Follow up or correct any reply in 1 click.</p>
+          </div>
+          <div style="display:flex;gap:0.45rem;flex-wrap:wrap;align-items:center;">
+            <span id="bot-replies-badge" class="badge ok">0 TODAY</span>
+            <button type="button" class="btn btn-sm" onclick="loadBotReplies(false)">Refresh</button>
+            <button type="button" class="btn btn-sm" onclick="clearAllBotReplies()">Clear</button>
+          </div>
+        </div>
+
+        <div class="input-row" style="margin-top:0.75rem;">
+          <input type="text" id="bot-replies-search" placeholder="Filter by contact, group, what they sent, or what Udo replied..." oninput="renderBotRepliesFeed()" />
+        </div>
+
+        <div style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-top:0.65rem;">
+          <button type="button" id="br-flt-all" class="btn btn-sm btn-primary" onclick="setBotReplyScope('all')">All (0)</button>
+          <button type="button" id="br-flt-today" class="btn btn-sm" onclick="setBotReplyScope('today')">Today (0)</button>
+          <button type="button" id="br-flt-dm" class="btn btn-sm" onclick="setBotReplyScope('dm')">DMs (0)</button>
+          <button type="button" id="br-flt-group" class="btn btn-sm" onclick="setBotReplyScope('group')">Groups (0)</button>
+        </div>
+
+        <div id="bot-replies-list" class="bot-reply-list">
+          <div class="empty-box">Loading bot replies...</div>
         </div>
       </section>
 
@@ -2420,6 +2530,7 @@
       loadContacts(true);
       loadStatuses(true);
       loadAlerts(true);
+      loadBotReplies(true);
       if (location.protocol !== 'file:' && localStorage.getItem('bailey_auto_gps') === '1' && navigator.geolocation && gpsWatchId === null) {
         toggleAutoGps();
       }
@@ -2602,6 +2713,8 @@
         loadInboxChats(false);
       } else if (activeTab === 'alerts') {
         loadAlerts(false);
+      } else if (activeTab === 'monitor') {
+        loadBotReplies(true);
       }
     }
 
@@ -4535,9 +4648,15 @@
         updateCompanionPairUi();
         const pacer = d.pacer || {};
         const isUnlim = Boolean(pacer.unlimited) || Number(pacer.max_replies_10m ?? 0) <= 0;
-        document.getElementById('rate').textContent = isUnlim
-          ? `${pacer.replies_last_10m ?? 0} · Unlimited`
-          : `${pacer.replies_last_10m ?? 0} / ${pacer.max_replies_10m}`;
+        const rateEl = document.getElementById('rate');
+        if (rateEl) {
+          rateEl.textContent = isUnlim
+            ? `10m: ${pacer.replies_last_10m ?? 0} · Tap to view`
+            : `10m: ${pacer.replies_last_10m ?? 0} / ${pacer.max_replies_10m} · Tap to view`;
+        }
+        if (d.bot_replies_summary && typeof syncBotRepliesPulse === 'function') {
+          syncBotRepliesPulse(d.bot_replies_summary);
+        }
         document.getElementById('dir').textContent = `${w.contacts_count || 0} / ${w.groups_count || 0}`;
 
         if (d.location) {
@@ -5588,6 +5707,294 @@
         showToast(d.message || 'Alerts cleared');
       } catch (e) {
         showToast('Network error clearing alerts');
+      }
+    }
+
+    // --- AUTONOMOUS BOT REPLIES FEED (BOT-ONLY REPLIES + 1-CLICK FOLLOW-UP / CORRECTION) ---
+    let botRepliesCache = [];
+    let botRepliesCounts = { total: 0, today: 0, dm: 0, group: 0, followed_up: 0, unique_chats_today: 0, latest_id: 0 };
+    let botReplyFilterScope = 'all';
+    let lastBotReplyPulseId = -1;
+    let botRepliesLoading = false;
+
+    function scrollToBotRepliesFeed() {
+      const card = document.getElementById('bot-replies-card');
+      if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    function syncBotRepliesPulse(pulse) {
+      if (!pulse || typeof pulse !== 'object') return;
+      const todayN = Number(pulse.today || 0);
+      const latestId = Number(pulse.latest_id || 0);
+      const kpi = document.getElementById('bot-replies-today-kpi');
+      const pill = document.getElementById('bot-replies-tab-pill');
+      const badge = document.getElementById('bot-replies-badge');
+      if (kpi) kpi.textContent = String(todayN);
+      if (pill) pill.textContent = String(todayN);
+      if (badge) badge.textContent = `${todayN} TODAY`;
+      if (lastBotReplyPulseId !== -1 && latestId !== lastBotReplyPulseId) {
+        loadBotReplies(true);
+      }
+      lastBotReplyPulseId = latestId;
+    }
+
+    async function loadBotReplies(silent = false) {
+      if (location.protocol === 'file:' || botRepliesLoading) return;
+      botRepliesLoading = true;
+      try {
+        const r = await apiFetch('/api/bot-replies?limit=150', { cache: 'no-store' });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          if (!silent) showToast(d.error || 'Could not load bot replies');
+          return;
+        }
+        botRepliesCache = Array.isArray(d.replies) ? d.replies : [];
+        botRepliesCounts = d.counts || { total: botRepliesCache.length, today: 0, dm: 0, group: 0, latest_id: 0 };
+        lastBotReplyPulseId = Number(botRepliesCounts.latest_id || 0);
+        const todayN = Number(botRepliesCounts.today || 0);
+        const kpi = document.getElementById('bot-replies-today-kpi');
+        const pill = document.getElementById('bot-replies-tab-pill');
+        const badge = document.getElementById('bot-replies-badge');
+        if (kpi) kpi.textContent = String(todayN);
+        if (pill) pill.textContent = String(todayN);
+        if (badge) badge.textContent = `${todayN} TODAY`;
+        renderBotRepliesFeed();
+      } catch (e) {
+        if (!silent) showToast('Could not reach backend');
+      } finally {
+        botRepliesLoading = false;
+      }
+    }
+
+    function setBotReplyScope(sc) {
+      botReplyFilterScope = sc || 'all';
+      for (const k of ['all', 'today', 'dm', 'group']) {
+        const btn = document.getElementById('br-flt-' + k);
+        if (btn) btn.classList.toggle('btn-primary', k === botReplyFilterScope);
+      }
+      renderBotRepliesFeed();
+    }
+
+    function renderBotRepliesFeed() {
+      const box = document.getElementById('bot-replies-list');
+      const sum = document.getElementById('bot-replies-summary');
+      if (!box) return;
+
+      // Snapshot any in-progress follow-up drafts so auto-refresh never wipes what Daniel is typing
+      const draftTexts = {};
+      const draftQuotes = {};
+      const activeEl = document.activeElement;
+      const focusedId = (activeEl && activeEl.id && activeEl.id.startsWith('br-fu-inp-')) ? activeEl.id : '';
+      const selStart = focusedId ? activeEl.selectionStart : null;
+      box.querySelectorAll('input[id^="br-fu-inp-"]').forEach(el => {
+        if (el.value) draftTexts[el.id] = el.value;
+      });
+      box.querySelectorAll('input[id^="br-fu-q-"]').forEach(el => {
+        draftQuotes[el.id] = Boolean(el.checked);
+      });
+
+      const c = botRepliesCounts || {};
+      const lbls = {
+        all: `All (${c.total || 0})`,
+        today: `Today (${c.today || 0})`,
+        dm: `DMs (${c.dm || 0})`,
+        group: `Groups (${c.group || 0})`,
+      };
+      for (const [k, txt] of Object.entries(lbls)) {
+        const btn = document.getElementById('br-flt-' + k);
+        if (btn) btn.textContent = txt;
+      }
+      if (sum) {
+        const chatsToday = Number(c.unique_chats_today || 0);
+        sum.innerHTML = `<strong>${c.today || 0}</strong> bot auto-repl${(c.today || 0) === 1 ? 'y' : 'ies'} today across <strong>${chatsToday}</strong> chat${chatsToday === 1 ? '' : 's'} &middot; ${c.dm || 0} DMs &middot; ${c.group || 0} Groups (excludes your manual messages &amp; <code>Nexus-prime</code>).`;
+      }
+
+      const q = (document.getElementById('bot-replies-search')?.value || '').trim().toLowerCase();
+      const filtered = botRepliesCache.filter(item => {
+        if (botReplyFilterScope === 'today' && !item.is_today) return false;
+        if (botReplyFilterScope === 'dm' && item.is_group) return false;
+        if (botReplyFilterScope === 'group' && !item.is_group) return false;
+        if (q) {
+          const hay = `${item.chat_name || ''} ${item.sender || ''} ${item.incoming_text || ''} ${item.reply_text || ''} ${item.followup_text || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      if (!filtered.length) {
+        box.innerHTML = botRepliesCache.length
+          ? '<div class="empty-box">No bot replies match your current filter.</div>'
+          : '<div class="empty-box">No autonomous bot replies logged yet. Whenever Udo replies to someone in a DM or Group, it appears right here with a 1-click Follow Up / Correct box.</div>';
+        return;
+      }
+
+      const kindPillMap = {
+        voice_note: '🎙️ VN',
+        image: '🖼️ Photo',
+        video: '🎬 Video',
+        sticker: '🎭 Sticker',
+        pdf: '📄 PDF',
+        document: '📄 Doc',
+        reaction: '👍 React',
+        missed_call: '📞 Missed Call',
+        scheduled: '⏰ Scheduled',
+      };
+
+      box.innerHTML = filtered.map(item => {
+        const id = Number(item.id);
+        const scopeCls = item.is_group ? 'grp' : 'dm';
+        const scopeLbl = item.is_group ? 'Group' : 'DM';
+        const kindTag = kindPillMap[item.reply_kind]
+          ? `<span class="badge" style="font-size:0.68rem;">${kindPillMap[item.reply_kind]}</span>`
+          : '';
+        const whoTitle = (item.is_group && item.sender && item.sender !== item.chat_name)
+          ? `${item.sender} in ${item.chat_name}`
+          : (item.chat_name || item.sender || 'Unknown');
+        const when = [item.wat_date, item.wat_time].filter(Boolean).join(' · ');
+        const fuBadge = item.followed_up
+          ? '<span class="badge ok" style="font-size:0.68rem;">✓ Followed Up</span>'
+          : '';
+
+        const inText = String(item.incoming_text || '').trim();
+        const inHtml = inText
+          ? `<div class="br-msg-box br-msg-in"><strong>${esc(item.sender || item.chat_name || 'Them')}:</strong> ${esc(inText)}</div>`
+          : '';
+        const outHtml = `<div class="br-msg-box br-msg-out"><strong>🤖 Udo sent:</strong> ${esc(item.reply_text || '')}</div>`;
+        const fuHtml = (item.followed_up && item.followup_text)
+          ? `<div class="br-msg-box br-msg-fu"><strong>✏️ You followed up${item.followup_wat_time ? ' (' + esc(item.followup_wat_time) + ')' : ''}:</strong> ${esc(item.followup_text)}</div>`
+          : '';
+
+        const qChecked = Object.prototype.hasOwnProperty.call(draftQuotes, 'br-fu-q-' + id)
+          ? draftQuotes['br-fu-q-' + id]
+          : Boolean(item.is_group && item.incoming_msg_id);
+        const showQuoteToggle = Boolean(item.incoming_msg_id);
+        const quoteToggleHtml = showQuoteToggle
+          ? `<label class="br-quote-chk" title="Quote-reply their original message"><input type="checkbox" id="br-fu-q-${id}" ${qChecked ? 'checked' : ''} />Quote</label>`
+          : '';
+
+        return `
+          <article class="bot-reply-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;min-width:0;">
+                <span class="badge ${scopeCls}" style="font-size:0.68rem;">${scopeLbl}</span>
+                ${kindTag}
+                <strong style="word-break:break-word;">${esc(whoTitle)}</strong>
+                <span class="sub" style="font-size:0.74rem;">${esc(when)}</span>
+                ${fuBadge}
+              </div>
+              <div style="display:flex;gap:0.35rem;flex-shrink:0;">
+                <button type="button" class="btn btn-sm" onclick="openBotReplyInInbox(${id})">Open Chat</button>
+                <button type="button" class="btn btn-sm" onclick="deleteBotReplyEntry(${id})" title="Remove from feed">&times;</button>
+              </div>
+            </div>
+            ${inHtml}
+            ${outHtml}
+            ${fuHtml}
+            <div class="input-row" style="margin-top:0.15rem;align-items:center;">
+              <input type="text" id="br-fu-inp-${id}" placeholder="Follow up or correct Udo in ${esc(item.chat_name || 'chat')}..." onkeydown="if (event.key === 'Enter') sendBotReplyFollowUp(${id})" />
+              ${quoteToggleHtml}
+              <button type="button" id="br-fu-btn-${id}" class="btn btn-primary btn-sm" onclick="sendBotReplyFollowUp(${id})">Send</button>
+            </div>
+          </article>
+        `;
+      }).join('');
+
+      // Restore preserved drafts & focus cleanly
+      for (const [inpId, val] of Object.entries(draftTexts)) {
+        const el = document.getElementById(inpId);
+        if (el) el.value = val;
+      }
+      if (focusedId) {
+        const el = document.getElementById(focusedId);
+        if (el) {
+          el.focus();
+          if (typeof selStart === 'number') {
+            try { el.setSelectionRange(selStart, selStart); } catch (e) {}
+          }
+        }
+      }
+    }
+
+    function openBotReplyInInbox(id) {
+      const item = botRepliesCache.find(x => Number(x.id) === Number(id));
+      if (!item) return;
+      jumpToInboxChat(item.chat_name || item.sender || '', item.chat_jid || '', Boolean(item.is_group));
+    }
+
+    async function sendBotReplyFollowUp(id) {
+      const inp = document.getElementById('br-fu-inp-' + id);
+      const btn = document.getElementById('br-fu-btn-' + id);
+      const qChk = document.getElementById('br-fu-q-' + id);
+      const text = (inp?.value || '').trim();
+      if (!text) return;
+      if (btn) { btn.disabled = true; btn.textContent = 'Sending...'; }
+      try {
+        const r = await apiFetch('/api/bot-replies/followup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id,
+            text,
+            quote: qChk ? Boolean(qChk.checked) : false,
+          }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showToast(d.error || 'Follow-up failed');
+          return;
+        }
+        if (inp) inp.value = '';
+        const hit = botRepliesCache.find(x => Number(x.id) === Number(id));
+        if (hit) {
+          hit.followed_up = true;
+          hit.followup_text = d.followup_text || text;
+          hit.followup_wat_time = d.followup_wat_time || '';
+        }
+        renderBotRepliesFeed();
+        showToast(d.message || 'Follow-up sent!');
+      } catch (e) {
+        showToast('Network error sending follow-up');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Send'; }
+      }
+    }
+
+    async function deleteBotReplyEntry(id) {
+      try {
+        const r = await apiFetch('/api/bot-replies/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showToast(d.error || 'Could not remove entry');
+          return;
+        }
+        await loadBotReplies(true);
+        showToast('Removed from Bot Replies Feed');
+      } catch (e) {
+        showToast('Network error removing entry');
+      }
+    }
+
+    async function clearAllBotReplies() {
+      if (!confirm('Clear all entries from the Bot Replies Feed? (Your actual WhatsApp chat logs stay untouched.)')) return;
+      try {
+        const r = await apiFetch('/api/bot-replies/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ all: true }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showToast(d.error || 'Could not clear feed');
+          return;
+        }
+        await loadBotReplies(true);
+        showToast(d.message || 'Bot Replies Feed cleared');
+      } catch (e) {
+        showToast('Network error clearing feed');
       }
     }
 

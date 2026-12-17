@@ -347,6 +347,27 @@ class UdoDB:
             c.execute('''CREATE INDEX IF NOT EXISTS idx_whatsapp_statuses_type
                          ON whatsapp_statuses(media_type, status_ts DESC)''')
 
+            # 20. Autonomous Bot Replies Feed (tracks ONLY replies sent by Udo — never owner manual texts)
+            c.execute('''CREATE TABLE IF NOT EXISTS bot_replies (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            created_at REAL NOT NULL,
+                            chat_name TEXT NOT NULL,
+                            chat_jid TEXT DEFAULT '',
+                            is_group INTEGER DEFAULT 0,
+                            sender TEXT DEFAULT '',
+                            incoming_msg_id TEXT DEFAULT '',
+                            incoming_text TEXT DEFAULT '',
+                            reply_text TEXT NOT NULL,
+                            reply_kind TEXT DEFAULT 'text',
+                            followed_up INTEGER DEFAULT 0,
+                            followup_text TEXT DEFAULT '',
+                            followed_up_at REAL DEFAULT 0
+                        )''')
+            c.execute('''CREATE INDEX IF NOT EXISTS idx_bot_replies_created
+                         ON bot_replies(created_at DESC, id DESC)''')
+            c.execute('''CREATE INDEX IF NOT EXISTS idx_bot_replies_scope
+                         ON bot_replies(is_group, created_at DESC)''')
+
             conn.commit()
         finally:
             conn.close()
@@ -3701,6 +3722,325 @@ class UdoDB:
             return self._execute_with_retry(op)
         except Exception:
             return []
+
+    # --- AUTONOMOUS BOT REPLIES FEED (STRICTLY BOT-ONLY REPLIES, SEPARATE FROM OWNER MANUAL TEXTS) ---
+    @staticmethod
+    def _bot_reply_row_to_dict(row):
+        if not row:
+            return None
+        wat_tz = timezone(timedelta(hours=1))
+        ts_val = float(row[1] or 0.0)
+        fu_ts = float(row[12] or 0.0)
+        try:
+            dt_wat = datetime.fromtimestamp(ts_val, wat_tz)
+            wat_time = dt_wat.strftime("%I:%M %p WAT")
+            wat_date = dt_wat.strftime("%d %b")
+            wat_day_key = dt_wat.strftime("%Y-%m-%d")
+        except Exception:
+            wat_time, wat_date, wat_day_key = "", "", ""
+        fu_wat = ""
+        if fu_ts > 0:
+            try:
+                fu_wat = datetime.fromtimestamp(fu_ts, wat_tz).strftime("%I:%M %p WAT")
+            except Exception:
+                fu_wat = ""
+        return {
+            "id": int(row[0]),
+            "created_at": ts_val,
+            "chat_name": str(row[2] or ""),
+            "chat_jid": str(row[3] or ""),
+            "is_group": bool(row[4]),
+            "sender": str(row[5] or ""),
+            "incoming_msg_id": str(row[6] or ""),
+            "incoming_text": str(row[7] or ""),
+            "reply_text": str(row[8] or ""),
+            "reply_kind": str(row[9] or "text"),
+            "followed_up": bool(row[10]),
+            "followup_text": str(row[11] or ""),
+            "followed_up_at": fu_ts,
+            "followup_wat_time": fu_wat,
+            "wat_time": wat_time,
+            "wat_date": wat_date,
+            "wat_day_key": wat_day_key,
+        }
+
+    def add_bot_reply(
+        self,
+        chat_name: str,
+        reply_text: str,
+        chat_jid: str = "",
+        is_group: bool = False,
+        sender: str = "",
+        incoming_msg_id: str = "",
+        incoming_text: str = "",
+        reply_kind: str = "text",
+        created_at: float = None,
+    ) -> int:
+        clean_chat = str(chat_name or "").strip()
+        clean_reply = str(reply_text or "").strip()
+        if not clean_chat or not clean_reply:
+            return 0
+        now_ts = float(created_at if created_at is not None else time.time())
+        clean_jid = str(chat_jid or "").strip()
+        grp_flag = 1 if (bool(is_group) or clean_jid.endswith("@g.us")) else 0
+        clean_sender = str(sender or clean_chat).strip()[:120]
+        clean_msg_id = str(incoming_msg_id or "").strip()[:160]
+        clean_in = str(incoming_text or "").strip()[:800]
+        clean_out = clean_reply[:1600]
+        clean_kind = str(reply_kind or "text").strip().lower()[:32] or "text"
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    INSERT INTO bot_replies (
+                        created_at, chat_name, chat_jid, is_group, sender,
+                        incoming_msg_id, incoming_text, reply_text, reply_kind,
+                        followed_up, followup_text, followed_up_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', 0)
+                    """,
+                    (
+                        now_ts, clean_chat[:140], clean_jid[:140], grp_flag, clean_sender,
+                        clean_msg_id, clean_in, clean_out, clean_kind,
+                    ),
+                )
+                rid = int(c.lastrowid or 0)
+                # Keep table compact (retain newest 600 autonomous replies)
+                c.execute(
+                    """
+                    DELETE FROM bot_replies
+                    WHERE id NOT IN (
+                        SELECT id FROM bot_replies ORDER BY created_at DESC, id DESC LIMIT 600
+                    )
+                    """
+                )
+                conn.commit()
+                return rid
+            finally:
+                conn.close()
+
+        try:
+            return int(self._execute_with_retry(op) or 0)
+        except Exception:
+            return 0
+
+    def get_bot_reply_by_id(self, reply_id):
+        try:
+            rid = int(reply_id)
+        except Exception:
+            return None
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    SELECT id, created_at, chat_name, chat_jid, is_group, sender,
+                           incoming_msg_id, incoming_text, reply_text, reply_kind,
+                           followed_up, followup_text, followed_up_at
+                    FROM bot_replies
+                    WHERE id = ?
+                    """,
+                    (rid,),
+                )
+                return self._bot_reply_row_to_dict(c.fetchone())
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return None
+
+    def get_bot_replies_pulse(self) -> dict:
+        """Fast lightweight summary for /api/monitor polling (detects new bot replies with minimal work)."""
+        wat_tz = timezone(timedelta(hours=1))
+        now_wat = datetime.now(wat_tz)
+        today_start = now_wat.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    SELECT
+                        COUNT(*) AS total,
+                        COALESCE(MAX(id), 0) AS latest_id,
+                        SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS today_total,
+                        SUM(CASE WHEN created_at >= ? AND is_group = 0 THEN 1 ELSE 0 END) AS today_dm,
+                        SUM(CASE WHEN created_at >= ? AND is_group = 1 THEN 1 ELSE 0 END) AS today_group
+                    FROM bot_replies
+                    """,
+                    (today_start, today_start, today_start),
+                )
+                r = c.fetchone() or (0, 0, 0, 0, 0)
+                return {
+                    "total": int(r[0] or 0),
+                    "latest_id": int(r[1] or 0),
+                    "today": int(r[2] or 0),
+                    "today_dm": int(r[3] or 0),
+                    "today_group": int(r[4] or 0),
+                }
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return {"total": 0, "latest_id": 0, "today": 0, "today_dm": 0, "today_group": 0}
+
+    def list_bot_replies(self, limit: int = 120, scope: str = "all", search: str = "", today_only: bool = False):
+        """Returns (replies_list, counts_dict) for the Dashboard Bot Replies Feed (newest first)."""
+        lim = max(1, min(300, int(limit or 120)))
+        sc = str(scope or "all").strip().lower()
+        q = str(search or "").strip().lower()
+        wat_tz = timezone(timedelta(hours=1))
+        today_key = datetime.now(wat_tz).strftime("%Y-%m-%d")
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    SELECT id, created_at, chat_name, chat_jid, is_group, sender,
+                           incoming_msg_id, incoming_text, reply_text, reply_kind,
+                           followed_up, followup_text, followed_up_at
+                    FROM bot_replies
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT 400
+                    """
+                )
+                all_rows = [self._bot_reply_row_to_dict(r) for r in c.fetchall()]
+                counts = {
+                    "total": 0,
+                    "today": 0,
+                    "dm": 0,
+                    "group": 0,
+                    "followed_up": 0,
+                    "unique_chats_today": 0,
+                    "latest_id": 0,
+                }
+                today_chats = set()
+                filtered = []
+                for item in all_rows:
+                    if not item:
+                        continue
+                    is_today = (item.get("wat_day_key") == today_key)
+                    item["is_today"] = is_today
+                    counts["total"] += 1
+                    if item["id"] > counts["latest_id"]:
+                        counts["latest_id"] = item["id"]
+                    if item["is_group"]:
+                        counts["group"] += 1
+                    else:
+                        counts["dm"] += 1
+                    if item["followed_up"]:
+                        counts["followed_up"] += 1
+                    if is_today:
+                        counts["today"] += 1
+                        today_chats.add(item["chat_name"].lower())
+
+                    if today_only and not is_today:
+                        continue
+                    if sc == "dm" and item["is_group"]:
+                        continue
+                    if sc == "group" and not item["is_group"]:
+                        continue
+                    if q:
+                        hay = (
+                            f"{item.get('chat_name') or ''} {item.get('sender') or ''} "
+                            f"{item.get('incoming_text') or ''} {item.get('reply_text') or ''} "
+                            f"{item.get('followup_text') or ''}"
+                        ).lower()
+                        if q not in hay:
+                            continue
+                    if len(filtered) < lim:
+                        filtered.append(item)
+                counts["unique_chats_today"] = len(today_chats)
+                return filtered, counts
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return [], {"total": 0, "today": 0, "dm": 0, "group": 0, "followed_up": 0, "unique_chats_today": 0, "latest_id": 0}
+
+    def mark_bot_reply_followed_up(self, reply_id, followup_text: str = "") -> bool:
+        try:
+            rid = int(reply_id)
+        except Exception:
+            return False
+        ft = str(followup_text or "").strip()[:800]
+        now_ts = time.time()
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    UPDATE bot_replies
+                    SET followed_up = 1, followup_text = ?, followed_up_at = ?
+                    WHERE id = ?
+                    """,
+                    (ft, now_ts, rid),
+                )
+                ok = c.rowcount > 0
+                conn.commit()
+                return ok
+            finally:
+                conn.close()
+
+        try:
+            return bool(self._execute_with_retry(op))
+        except Exception:
+            return False
+
+    def delete_bot_reply(self, reply_id) -> bool:
+        try:
+            rid = int(reply_id)
+        except Exception:
+            return False
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("DELETE FROM bot_replies WHERE id = ?", (rid,))
+                ok = c.rowcount > 0
+                conn.commit()
+                return ok
+            finally:
+                conn.close()
+
+        try:
+            return bool(self._execute_with_retry(op))
+        except Exception:
+            return False
+
+    def clear_bot_replies(self) -> int:
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("DELETE FROM bot_replies")
+                n = int(c.rowcount or 0)
+                conn.commit()
+                return n
+            finally:
+                conn.close()
+
+        try:
+            return int(self._execute_with_retry(op))
+        except Exception:
+            return 0
+
 
 
 
