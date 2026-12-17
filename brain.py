@@ -98,13 +98,20 @@ class AIBrain:
         self._transcribe_pair_cooldown_until = {}   # (key_idx, transcribe_model_idx) -> epoch seconds
         self._transcribe_model_overload_until = {}  # transcribe_model_idx -> epoch seconds
 
-        # Separate independent state for the "Decision Triage" lane (Gemini Decision 1 — 200 RPM / 10,000 RPD free/key!)
+        # Separate independent state for the "Decision Triage" lane
+        # (Gemini Decision 2 -> Gemini Decision 1: 200 RPM / 10,000 RPD FREE per model per project = 20,000 RPD/key!)
+        self.decision_models = [
+            "gemini-decision-2",
+            "gemini-decision-1",
+        ]
         self._decision_lock = threading.RLock()
-        self.decision_model_name = "gemini-decision-1"
+        self.decision_model_idx = 0
+        self.decision_model_name = self.decision_models[0]
         self.decision_key_index = 0
         self.decision_client = None
         self._decision_active_key_value = None
-        self._decision_key_cooldown_until = {}   # key_idx -> epoch seconds
+        self._decision_key_cooldown_until = {}   # (key_idx, model_idx) -> epoch seconds
+        self._decision_model_overload_until = {} # decision_model_idx -> epoch seconds
 
         # Separate independent state for the "Antigravity Agent" lane (antigravity-preview-09-2026 — 60 RPM free/key!)
         # Used for assignments, calculations/coding, exhaustive image analysis, document breakdowns & /agent commands.
@@ -2570,6 +2577,11 @@ class AIBrain:
                         self._make_genai_client(key, timeout_ms=t_ms)
                     except Exception:
                         pass
+                for t_ms in (60_000, 150_000):
+                    try:
+                        self._make_v1beta_client(key, timeout_ms=t_ms)
+                    except Exception:
+                        pass
 
         threading.Thread(target=_warm, daemon=True).start()
 
@@ -2688,30 +2700,37 @@ class AIBrain:
                 print(f"   ⚠️ [Voice Transcribe] Lane init failed: {e}")
 
     def _configure_decision_lane(self, reset_cooldowns: bool = False):
-        """Initializes the dedicated Gemini Decision 1 triage lane (200 RPM / 10,000 RPD free per key)."""
+        """Initializes the dedicated Gemini Decision triage lane (gemini-decision-2 -> gemini-decision-1; 200 RPM / 10,000 RPD free per model per project)."""
         with self._decision_lock:
             if reset_cooldowns:
                 self._decision_key_cooldown_until.clear()
-            if not Config.ALL_KEYS or genai is None:
+                self._decision_model_overload_until.clear()
+                self.decision_model_idx = 0
+                self.decision_model_name = self.decision_models[0]
+            if not Config.ALL_KEYS:
                 self.decision_client = None
                 self._decision_active_key_value = None
                 self.decision_key_index = 0
+                self.decision_model_idx = 0
+                self.decision_model_name = self.decision_models[0]
                 return
             # Spread across the key pool (Main=Key #1, Transcribe=Key #4, Decision=Key #5, Flash Analysis=Key #6)
             n_keys = len(Config.ALL_KEYS)
             target_idx = (n_keys - 2) if n_keys >= 3 else (n_keys - 1)
             if (
                 self._decision_active_key_value in Config.ALL_KEYS
-                and self.decision_client is not None
+                and (self.decision_client is not None or genai is None)
                 and not reset_cooldowns
             ):
                 self.decision_key_index = Config.ALL_KEYS.index(self._decision_active_key_value)
                 return
             api_key = Config.ALL_KEYS[target_idx]
             try:
-                self.decision_client = self._make_v1beta_client(api_key)
+                self.decision_client = self._make_v1beta_client(api_key) if genai is not None else None
                 self.decision_key_index = target_idx
                 self._decision_active_key_value = api_key
+                self.decision_model_idx = 0
+                self.decision_model_name = self.decision_models[0]
                 print(
                     f"   ⚡ [Decision Triage] Dedicated Decisions lane ready "
                     f"({self.decision_model_name} on Key #{self.decision_key_index + 1} of {n_keys})"
@@ -2931,6 +2950,7 @@ class AIBrain:
                 "transcribe_models": list(self.transcribe_models),
                 "decision_index": d_idx,
                 "decision_model": d_model,
+                "decision_models": list(self.decision_models),
                 "agent_index": ag_idx,
                 "agent_model": ag_model,
                 "gemma_index": g_idx,
@@ -3411,33 +3431,44 @@ class AIBrain:
 
         return None
 
-    def _switch_decision_key_locked(self, key_idx: int) -> bool:
-        """Switches the dedicated Decision 1 lane to key_idx. Caller holds self._decision_lock."""
+    def _switch_decision_key_locked(self, key_idx: int, model_idx: int = None) -> bool:
+        """Switches the dedicated Decision Triage lane to (key_idx, model_idx). Caller holds self._decision_lock."""
         if not Config.ALL_KEYS:
             return False
         k_idx = int(key_idx) % len(Config.ALL_KEYS)
+        m_idx = self.decision_model_idx if model_idx is None else int(model_idx) % len(self.decision_models)
         prev_key = self.decision_key_index
+        prev_model = self.decision_model_idx
         api_key = Config.ALL_KEYS[k_idx]
         try:
             if genai is not None and (self.decision_client is None or self._decision_active_key_value != api_key):
                 self.decision_client = self._make_v1beta_client(api_key)
             self._decision_active_key_value = api_key
             self.decision_key_index = k_idx
+            self.decision_model_idx = m_idx
+            self.decision_model_name = self.decision_models[m_idx]
             if k_idx != prev_key:
                 print(
                     f"   ⚡ [Decision Triage] Rotated to Key #{k_idx + 1} of {len(Config.ALL_KEYS)} "
                     f"({self.decision_model_name})"
+                )
+            elif m_idx != prev_model:
+                print(
+                    f"   ⚡ [Decision Triage] Switched model on Key #{k_idx + 1} -> {self.decision_model_name}"
                 )
             return k_idx != prev_key
         except Exception as e:
             print(f"   ⚠️ [Decision Triage] Switch failed for Key #{k_idx + 1}: {e}")
             return False
 
-    def _decision_key_cooldown_remaining(self, key_idx: int, now=None) -> float:
+    def _decision_key_cooldown_remaining(self, key_idx: int, model_idx: int = None, now=None) -> float:
         t = time.time() if now is None else now
-        return max(0.0, float(self._decision_key_cooldown_until.get(key_idx, 0.0)) - t)
+        m_idx = self.decision_model_idx if model_idx is None else int(model_idx) % len(self.decision_models)
+        pair_cd = max(0.0, float(self._decision_key_cooldown_until.get((key_idx, m_idx), 0.0)) - t)
+        model_cd = max(0.0, float(self._decision_model_overload_until.get(m_idx, 0.0)) - t)
+        return max(pair_cd, model_cd)
 
-    def _mark_decision_cooldown(self, key_idx: int, err_msg: str = ""):
+    def _mark_decision_cooldown(self, key_idx: int, err_msg: str = "", model_idx: int = None):
         now = time.time()
         low = str(err_msg or "").lower()
         retry_sec = 0
@@ -3449,62 +3480,93 @@ class AIBrain:
                 retry_sec = 0
 
         with self._decision_lock:
-            if "429" in low or "resource_exhausted" in low or "quota" in low or "rate limit" in low:
+            m_idx = self.decision_model_idx if model_idx is None else int(model_idx) % len(self.decision_models)
+            if (
+                "api_key_invalid" in low or "api key not valid" in low or "unauthenticated" in low
+                or "access_token_type_unsupported" in low or "api_key_service_blocked" in low
+                or "'code': 401" in low or '"code": 401' in low or "http 401" in low or "status: 401" in low
+                or bool(re.search(r"\b401\s+unauthenticated\b", low))
+            ):
+                for m in range(len(self.decision_models)):
+                    self._decision_key_cooldown_until[(key_idx, m)] = now + 3600.0
+            elif "429" in low or "resource_exhausted" in low or "quota" in low or "rate_limit" in low or "rate limit" in low or "too_many_requests" in low:
                 if "perday" in low or "per_day" in low or "daily" in low or retry_sec > 300:
                     cd = min(max(retry_sec or 1800, 1800), 21600)
                 else:
                     cd = max(retry_sec or 45, 30)
-                self._decision_key_cooldown_until[key_idx] = now + cd
+                self._decision_key_cooldown_until[(key_idx, m_idx)] = now + cd
             elif "503" in low or "unavailable" in low or "overloaded" in low:
-                self._decision_key_cooldown_until[key_idx] = now + 20.0
+                self._decision_model_overload_until[m_idx] = now + 20.0
+                self._decision_key_cooldown_until[(key_idx, m_idx)] = now + 20.0
             elif "404" in low or "not found" in low or "deprecated" in low or "no longer available" in low:
-                self._decision_key_cooldown_until[key_idx] = now + 3600.0
+                self._decision_model_overload_until[m_idx] = now + 3600.0
+                self._decision_key_cooldown_until[(key_idx, m_idx)] = now + 3600.0
             elif "403" in low or "permission_denied" in low:
-                self._decision_key_cooldown_until[key_idx] = now + 3600.0
+                self._decision_key_cooldown_until[(key_idx, m_idx)] = now + 3600.0
+            elif "504" in low or "timed out" in low or "timeout" in low or "deadline_exceeded" in low or "readtimeout" in low:
+                self._decision_key_cooldown_until[(key_idx, m_idx)] = now + 30.0
+            else:
+                self._decision_key_cooldown_until[(key_idx, m_idx)] = now + 25.0
 
-    def _select_next_decision_key(self, excluded_keys=None, invalid_keys=None, include_current=False):
+    def _select_next_decision_key(self, excluded_pairs=None, invalid_keys=None, include_current=False, excluded_keys=None):
         """
-        Finds the next healthy API key for the Decision 1 lane, stepping backward across keys
-        so it stays decoupled from Main Reply Brain's forward rotation.
+        Finds the next healthy (key_idx, model_idx) slot for the Decision Triage lane
+        (gemini-decision-2 across all keys first, then gemini-decision-1 across all keys),
+        stepping backward across keys so it stays decoupled from Main Reply Brain's forward rotation.
         """
-        excl = excluded_keys or set()
+        excl_pairs = excluded_pairs or set()
+        excl_keys = excluded_keys or set()
         bad_keys = invalid_keys or set()
         now = time.time()
 
         with self._decision_lock:
             n_keys = max(1, len(Config.ALL_KEYS))
+            n_models = len(self.decision_models)
             cur_k = self.decision_key_index % n_keys
+            cur_m = self.decision_model_idx % n_models
+
+            key_order = [cur_k] + [(cur_k - k_off) % n_keys for k_off in range(1, n_keys)]
             ordered = []
-            if include_current:
-                ordered.append(cur_k)
-            for k_off in range(1, n_keys):
-                ordered.append((cur_k - k_off) % n_keys)
+            for m in range(n_models):
+                for k in key_order:
+                    if not include_current and k == cur_k and m == cur_m:
+                        continue
+                    ordered.append((k, m))
 
-            # Pass 1: completely healthy key
-            for k in ordered:
-                if k in bad_keys or k in excl:
+            # Pass 1: completely healthy (key, model) slot
+            for k, m in ordered:
+                if k in bad_keys or k in excl_keys or (k, m) in excl_pairs:
                     continue
-                if self._decision_key_cooldown_remaining(k, now=now) <= 0.0:
-                    if k == cur_k and self._decision_active_key_value == Config.ALL_KEYS[k] and (self.decision_client is not None or genai is None):
+                if self._decision_key_cooldown_remaining(k, m, now=now) <= 0.0:
+                    if (
+                        k == cur_k and m == cur_m
+                        and self._decision_active_key_value == Config.ALL_KEYS[k]
+                        and (self.decision_client is not None or genai is None)
+                    ):
                         return True, False
-                    return True, self._switch_decision_key_locked(k)
+                    return True, self._switch_decision_key_locked(k, m)
 
-            # Pass 2: brief transient cooldown (<300s) — never retry daily-429/403/404 keys
-            best_k = None
+            # Pass 2: brief transient cooldown (<300s) — never retry daily-429/403/404 slots
+            best_pair = None
             best_rem = float("inf")
-            for k in ordered:
-                if k in bad_keys or k in excl:
+            for k, m in ordered:
+                if k in bad_keys or k in excl_keys or (k, m) in excl_pairs:
                     continue
-                rem = self._decision_key_cooldown_remaining(k, now=now)
+                rem = self._decision_key_cooldown_remaining(k, m, now=now)
                 if rem >= 300.0:
                     continue
                 if rem < best_rem:
                     best_rem = rem
-                    best_k = k
-            if best_k is not None:
-                if best_k == cur_k and self._decision_active_key_value == Config.ALL_KEYS[best_k] and (self.decision_client is not None or genai is None):
+                    best_pair = (k, m)
+            if best_pair is not None:
+                best_k, best_m = best_pair
+                if (
+                    best_k == cur_k and best_m == cur_m
+                    and self._decision_active_key_value == Config.ALL_KEYS[best_k]
+                    and (self.decision_client is not None or genai is None)
+                ):
                     return True, False
-                return True, self._switch_decision_key_locked(best_k)
+                return True, self._switch_decision_key_locked(best_k, best_m)
 
             return False, False
 
@@ -3564,11 +3626,11 @@ class AIBrain:
             "probabilities": probs,
         }
 
-    def _call_decision_rest(self, api_key: str, text_input: str, instructions: str, criteria: dict, timeout: float = 8.0):
-        """Direct REST fallback for POST /v1beta/decisions with gemini-decision-1."""
+    def _call_decision_rest(self, api_key: str, text_input: str, instructions: str, criteria: dict, model_name: str = None, timeout: float = 8.0):
+        """Direct REST fallback for POST /v1beta/decisions (gemini-decision-2 / gemini-decision-1)."""
         import requests
         payload = {
-            "model": self.decision_model_name,
+            "model": model_name or self.decision_model_name,
             "input": text_input,
             "questions": {
                 "decision": {
@@ -3593,8 +3655,9 @@ class AIBrain:
 
     def decide_choice(self, text_input: str, instructions: str, criteria: dict, task_label: str = "Decision Triage"):
         """
-        Runs a fast, calibrated single-select choice decision on Gemini Decision 1
-        (200 RPM / 10,000 RPD free per key, ~325ms, 0 output tokens) on its own independent key lane.
+        Runs a fast, calibrated single-select choice decision on Gemini Decision 2 -> Decision 1
+        (200 RPM / 10,000 RPD free per model per project = 20,000 RPD/key, ~120-170ms, 0 output tokens)
+        on its own independent key/model lane with instant <1ms failover on any error.
         Returns {'choice', 'confidence', 'probabilities', 'key_num', 'model', 'latency_ms'} or None
         so callers can seamlessly fall back to analyze_message_flash().
         """
@@ -3611,29 +3674,30 @@ class AIBrain:
             if self.decision_client is None and genai is not None:
                 self._configure_decision_lane(reset_cooldowns=False)
 
-        exhausted_keys = set()
+        exhausted_pairs = set()
         invalid_keys = set()
-        max_attempts = max(3, len(Config.ALL_KEYS) + 1)
+        max_attempts = max(4, len(Config.ALL_KEYS) * len(self.decision_models) + 1)
 
         found_slot, _ = self._select_next_decision_key(
-            excluded_keys=exhausted_keys,
+            excluded_pairs=exhausted_pairs,
             invalid_keys=invalid_keys,
             include_current=True,
         )
         if not found_slot:
-            print(f"   ⚠️ [{task_label}] All Decision 1 keys currently on quota cooldown.")
+            print(f"   ⚠️ [{task_label}] All Decision models/keys currently on quota cooldown.")
             return None
 
         for _ in range(max_attempts):
             with self._decision_lock:
                 client = self.decision_client
                 key_idx = self.decision_key_index % len(Config.ALL_KEYS)
+                model_idx = self.decision_model_idx % len(self.decision_models)
                 api_key = self._decision_active_key_value or Config.ALL_KEYS[key_idx]
                 model_name = self.decision_model_name
 
-            if key_idx in invalid_keys or key_idx in exhausted_keys:
+            if key_idx in invalid_keys or (key_idx, model_idx) in exhausted_pairs:
                 return None
-            if self._decision_key_cooldown_remaining(key_idx) >= 300.0:
+            if self._decision_key_cooldown_remaining(key_idx, model_idx) >= 300.0:
                 return None
 
             t0 = time.time()
@@ -3654,9 +3718,13 @@ class AIBrain:
                             },
                         )
                     except (AttributeError, TypeError):
-                        raw_result = self._call_decision_rest(api_key, clean_input, clean_instr, clean_criteria)
+                        raw_result = self._call_decision_rest(
+                            api_key, clean_input, clean_instr, clean_criteria, model_name=model_name
+                        )
                 else:
-                    raw_result = self._call_decision_rest(api_key, clean_input, clean_instr, clean_criteria)
+                    raw_result = self._call_decision_rest(
+                        api_key, clean_input, clean_instr, clean_criteria, model_name=model_name
+                    )
 
                 parsed = self._parse_decision_choice_answer(
                     raw_result,
@@ -3668,19 +3736,36 @@ class AIBrain:
                     parsed["model"] = model_name
                     parsed["latency_ms"] = int((time.time() - t0) * 1000)
                     return parsed
-                return None
+
+                # Empty/unparseable response -> rotate immediately to next healthy Decision slot
+                exhausted_pairs.add((key_idx, model_idx))
+                self._mark_decision_cooldown(key_idx, "empty decision response", model_idx=model_idx)
+                found_next, _ = self._select_next_decision_key(
+                    excluded_pairs=exhausted_pairs,
+                    invalid_keys=invalid_keys,
+                    include_current=False,
+                )
+                if not found_next:
+                    return None
+                continue
             except Exception as e:
                 e_str = str(e).lower()
-                exhausted_keys.add(key_idx)
+                exhausted_pairs.add((key_idx, model_idx))
 
-                if ("api_key_invalid" in e_str or "api key not valid" in e_str or
-                        "access_token_type_unsupported" in e_str or "api_key_service_blocked" in e_str or
-                        "401" in e_str or "unauthenticated" in e_str):
+                is_auth_err = (
+                    "api_key_invalid" in e_str or "api key not valid" in e_str or
+                    "access_token_type_unsupported" in e_str or "api_key_service_blocked" in e_str or
+                    "unauthenticated" in e_str or "'code': 401" in e_str or '"code": 401' in e_str or
+                    "http 401" in e_str or "status: 401" in e_str or
+                    bool(re.search(r"\b401\s+unauthenticated\b", e_str))
+                )
+                if is_auth_err:
                     invalid_keys.add(key_idx)
+                    self._mark_decision_cooldown(key_idx, e_str, model_idx=model_idx)
                     if len(invalid_keys) >= max(1, len(Config.ALL_KEYS)):
                         return None
                     found_next, _ = self._select_next_decision_key(
-                        excluded_keys=exhausted_keys,
+                        excluded_pairs=exhausted_pairs,
                         invalid_keys=invalid_keys,
                         include_current=False,
                     )
@@ -3688,24 +3773,27 @@ class AIBrain:
                         return None
                     continue
 
-                if ("429" in e_str or "resource_exhausted" in e_str or "quota" in e_str or
-                        "rate limit" in e_str or "exhausted" in e_str or
-                        "403" in e_str or "permission_denied" in e_str or
-                        "503" in e_str or "unavailable" in e_str or "overloaded" in e_str or
-                        "404" in e_str or "not found" in e_str or "deprecated" in e_str or
-                        "no longer available" in e_str):
-                    self._mark_decision_cooldown(key_idx, e_str)
-                    found_next, rotated_key = self._select_next_decision_key(
-                        excluded_keys=exhausted_keys,
-                        invalid_keys=invalid_keys,
-                        include_current=False,
-                    )
-                    if not found_next:
-                        return None
-                    continue
+                is_known_transient = (
+                    "429" in e_str or "resource_exhausted" in e_str or "quota" in e_str or
+                    "rate limit" in e_str or "rate_limit" in e_str or "too_many_requests" in e_str or "exhausted" in e_str or
+                    "403" in e_str or "permission_denied" in e_str or
+                    "503" in e_str or "unavailable" in e_str or "overloaded" in e_str or
+                    "504" in e_str or "timed out" in e_str or "timeout" in e_str or "deadline_exceeded" in e_str or "readtimeout" in e_str or
+                    "404" in e_str or "not found" in e_str or "deprecated" in e_str or
+                    "no longer available" in e_str
+                )
+                if not is_known_transient:
+                    print(f"   ⚠️ [{task_label}] {model_name} error on Key #{key_idx + 1}: {str(e)[:120]} — rotating immediately")
 
-                print(f"   ⚠️ [{task_label}] Decision 1 error on Key #{key_idx + 1}: {str(e)[:120]}")
-                return None
+                self._mark_decision_cooldown(key_idx, e_str, model_idx=model_idx)
+                found_next, _ = self._select_next_decision_key(
+                    excluded_pairs=exhausted_pairs,
+                    invalid_keys=invalid_keys,
+                    include_current=False,
+                )
+                if not found_next:
+                    return None
+                continue
 
         return None
 

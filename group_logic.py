@@ -323,8 +323,9 @@ def _decide_group_media_curiosity(
         p_skip = float(d_probs.get("SKIP", 0.0))
         d_key = int(dec_res.get("key_num") or 1)
         d_ms = int(dec_res.get("latency_ms") or 0)
+        d_lbl = "Decision 2" if "decision-2" in str(dec_res.get("model") or "").lower() else "Decision 1"
         print(
-            f"   ⚡ [Decision 1 | Key #{d_key} | {d_ms}ms | conf={d_conf:.2f}] "
+            f"   ⚡ [{d_lbl} | Key #{d_key} | {d_ms}ms | conf={d_conf:.2f}] "
             f"Media '{group_name}' -> {d_choice} (p_skip={p_skip:.2f})"
         )
         if d_choice == "MUST" and d_conf >= 0.65 and p_skip < 0.30:
@@ -555,16 +556,17 @@ def get_ai_intent(brain, group_name, message, sender, quote_text=None):
                 p_irr = float(d_probs.get("IRRELEVANT", 0.0))
                 d_key = int(dec_res.get("key_num") or 1)
                 d_ms = int(dec_res.get("latency_ms") or 0)
+                d_lbl = "Decision 2" if "decision-2" in str(dec_res.get("model") or "").lower() else "Decision 1"
 
                 if d_choice == "IRRELEVANT":
                     final_intent = "IRRELEVANT"
-                    tag = f"⚡ [Decision 1 | Key #{d_key} | {d_ms}ms | conf={d_conf:.2f}]"
+                    tag = f"⚡ [{d_lbl} | Key #{d_key} | {d_ms}ms | conf={d_conf:.2f}]"
                 elif d_conf < 0.60 or p_irr >= 0.38:
                     final_intent = "IRRELEVANT"
-                    tag = f"⚡ [Decision 1 | Key #{d_key} | {d_ms}ms | gated {d_choice} conf={d_conf:.2f} p_irr={p_irr:.2f}]"
+                    tag = f"⚡ [{d_lbl} | Key #{d_key} | {d_ms}ms | gated {d_choice} conf={d_conf:.2f} p_irr={p_irr:.2f}]"
                 else:
                     final_intent = d_choice
-                    tag = f"⚡ [Decision 1 | Key #{d_key} | {d_ms}ms | conf={d_conf:.2f}]"
+                    tag = f"⚡ [{d_lbl} | Key #{d_key} | {d_ms}ms | conf={d_conf:.2f}]"
                 try:
                     brain._last_intent_source = tag
                 except Exception:
@@ -712,13 +714,16 @@ def _should_reply_to_quote_of_me(brain, group_name, sender, message, quote_text=
                 d_conf = float(dec_res.get("confidence") or 0.0)
                 d_key = int(dec_res.get("key_num") or 1)
                 d_ms = int(dec_res.get("latency_ms") or 0)
+                is_d2 = "decision-2" in str(dec_res.get("model") or "").lower()
+                d_lbl = "Decision 2" if is_d2 else "Decision 1"
+                d_tag = "decision2" if is_d2 else "decision1"
                 print(
-                    f"   ⚡ [Decision 1 | Key #{d_key} | {d_ms}ms | conf={d_conf:.2f}] "
+                    f"   ⚡ [{d_lbl} | Key #{d_key} | {d_ms}ms | conf={d_conf:.2f}] "
                     f"Quote-Reply '{group_name}' -> {d_choice}"
                 )
                 if d_choice == "NEEDS_REPLY" and d_conf >= 0.62:
-                    return True, f"decision1_needs_reply_{d_conf:.2f}"
-                return False, f"decision1_closer_skip_{d_conf:.2f}"
+                    return True, f"{d_tag}_needs_reply_{d_conf:.2f}"
+                return False, f"{d_tag}_closer_skip_{d_conf:.2f}"
     except Exception:
         pass
 
