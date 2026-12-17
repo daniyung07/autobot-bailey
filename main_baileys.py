@@ -1030,9 +1030,13 @@ class UdoBaileysProcessor:
                     analysis_text = res_vid.strip()
             else:
                 analysis_kind = "Visual Analysis"
-                from PIL import Image as _PILImage
-                with _PILImage.open(media_fp) as _im:
-                    _pil_copy = _im.copy()
+                _pil_copy = None
+                if ext_l == ".webp" and hasattr(self.brain, "prepare_visual_image"):
+                    _pil_copy = self.brain.prepare_visual_image(media_fp, max_frame_side=1024)
+                if _pil_copy is None:
+                    from PIL import Image as _PILImage
+                    with _PILImage.open(media_fp) as _im:
+                        _pil_copy = _im.copy()
                 analysis_text = str(
                     self.brain.describe_owner_image(_pil_copy, caption=src_cap, chat_name=src_chat) or ""
                 ).strip()

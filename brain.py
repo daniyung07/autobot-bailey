@@ -2545,11 +2545,15 @@ class AIBrain:
 
     def _make_genai_client(self, api_key: str, timeout_ms: int = 45_000, api_version: str = None):
         """
-        Returns a cached google-genai Client with an explicit millisecond HTTP timeout.
+        Returns a cached google-genai Client with an explicit millisecond HTTP timeout
+        and ZERO SDK-level retries (HttpRetryOptions(attempts=1)).
         Caching per (api_key, timeout_ms, api_version) makes key/model rotations <1ms
         with warm TLS pools instead of reconstructing httpx clients on every switch.
-        CRITICAL: google-genai defaults HttpOptions.timeout to None (overriding httpx timeout
-        to infinite wait), so omitting timeout can freeze the bot indefinitely on stalled sockets.
+        CRITICAL:
+        1) google-genai defaults HttpOptions.timeout to None (infinite wait on stalled sockets).
+        2) google-genai's Interactions client defaults to attempts=5 (4 hidden retries!) with
+           backoff and unbounded Retry-After sleeps on 429s (up to hours on daily quota resets)
+           and ~115s stalls on slow models unless HttpRetryOptions(attempts=1) is explicitly set.
         """
         if genai is None:
             return None
@@ -2565,14 +2569,37 @@ class AIBrain:
         opts = {"timeout": int(timeout_ms)}
         if api_version:
             opts["api_version"] = api_version
-        try:
-            http_opt = types.HttpOptions(**opts) if (types is not None and hasattr(types, "HttpOptions")) else opts
-            cli = genai.Client(api_key=api_key, http_options=http_opt)
-        except Exception:
+        retry_opt = None
+        if types is not None and hasattr(types, "HttpRetryOptions"):
             try:
-                cli = genai.Client(api_key=api_key, http_options=opts)
+                retry_opt = types.HttpRetryOptions(attempts=1)
             except Exception:
-                cli = genai.Client(api_key=api_key)
+                retry_opt = None
+
+        opts_with_retry = dict(opts)
+        if retry_opt is not None:
+            opts_with_retry["retry_options"] = retry_opt
+        else:
+            opts_with_retry["retry_options"] = {"attempts": 1}
+
+        cli = None
+        for candidate_opts in (opts_with_retry, opts):
+            try:
+                http_opt = (
+                    types.HttpOptions(**candidate_opts)
+                    if (types is not None and hasattr(types, "HttpOptions"))
+                    else candidate_opts
+                )
+                cli = genai.Client(api_key=api_key, http_options=http_opt)
+                break
+            except Exception:
+                try:
+                    cli = genai.Client(api_key=api_key, http_options=candidate_opts)
+                    break
+                except Exception:
+                    cli = None
+        if cli is None:
+            cli = genai.Client(api_key=api_key)
 
         if cache is not None and cache_lock is not None and cli is not None:
             with cache_lock:
@@ -2587,7 +2614,7 @@ class AIBrain:
 
         def _warm():
             for key in keys_snapshot:
-                for t_ms in (12_000, 20_000, 32_000, 45_000, 55_000, 120_000, 10_000):
+                for t_ms in (10_000, 11_000, 12_000, 18_000, 20_000, 32_000, 45_000, 55_000, 120_000):
                     try:
                         self._make_genai_client(key, timeout_ms=t_ms)
                     except Exception:
@@ -2780,12 +2807,15 @@ class AIBrain:
         fallback_contents=None,
         fallback_gc_config=None,
         store: bool = False,
+        timeout_s: float = None,
     ):
         """
         Primary Gemini Interactions API caller (`client.interactions.create`) with seamless fallback to
         `generate_content` ONLY when a model/feature isn't supported on Interactions (e.g., Gemma 4
         or YouTube URI edge cases). Quota, auth, 503/504, and timeout errors propagate immediately
         so callers rotate keys/models in <1ms without double-calling.
+        Passing numeric `timeout_s` activates google-genai's `CallDeadline` wall-clock budget across
+        all continuation hops instead of relying only on per-phase httpx timeouts.
         Returns (raw_response_obj, extracted_text_or_None).
         """
         if client is None:
@@ -2825,16 +2855,30 @@ class AIBrain:
                 ix_kwargs["generation_config"] = generation_config
             if use_search and not str(model_name or "").lower().startswith("gemma-"):
                 ix_kwargs["tools"] = [{"type": "google_search"}]
+            if timeout_s is not None and float(timeout_s) > 0:
+                ix_kwargs["timeout"] = float(timeout_s)
+
+            def _invoke_create(kw: dict):
+                try:
+                    return interactions_api.create(**kw)
+                except TypeError as te:
+                    if "timeout" in kw and "timeout" in str(te).lower():
+                        kw_no_to = {k: v for k, v in kw.items() if k != "timeout"}
+                        return interactions_api.create(**kw_no_to)
+                    raise
+
             try:
                 try:
-                    ix_resp = interactions_api.create(**ix_kwargs)
+                    ix_resp = _invoke_create(ix_kwargs)
                 except Exception as cfg_err:
                     cfg_low = str(cfg_err).lower()
                     if any(tok in cfg_low for tok in ("thinking", "temperature", "store", "tool", "google_search")) and any(
                         tok in cfg_low for tok in ("400", "invalid_argument", "unsupported", "unexpected keyword")
                     ):
                         minimal_ix = {"model": model_name, "input": input_payload}
-                        ix_resp = interactions_api.create(**minimal_ix)
+                        if "timeout" in ix_kwargs:
+                            minimal_ix["timeout"] = ix_kwargs["timeout"]
+                        ix_resp = _invoke_create(minimal_ix)
                     else:
                         raise
                 final_txt, ix_status, ix_err = self._extract_interaction_output_text(ix_resp)
@@ -2856,6 +2900,7 @@ class AIBrain:
                         "401", "api_key_invalid", "api key not valid", "unauthenticated", "access_token_type_unsupported",
                         "api_key_service_blocked", "403", "permission_denied",
                         "503", "504", "unavailable", "overloaded", "deadline_exceeded", "readtimeout", "timed out", "timeout",
+                        "continuationinterrupted",
                     )
                 )
                 if is_rotatable or not hasattr(getattr(client, "models", None), "generate_content"):
@@ -3595,6 +3640,7 @@ class AIBrain:
                     fallback_contents=[prompt],
                     fallback_gc_config=a_cfg,
                     store=False,
+                    timeout_s=15.0,
                 )
                 self._record_token_usage(
                     response,
@@ -4429,10 +4475,18 @@ class AIBrain:
                                 "type": "antigravity",
                                 "max_total_tokens": str(int(max_total_tokens)),
                             },
+                            "timeout": float(eff_timeout_s),
                         }
                         if clean_sys:
                             sdk_kwargs["system_instruction"] = clean_sys
-                        raw_result = interactions_api.create(**sdk_kwargs)
+                        try:
+                            raw_result = interactions_api.create(**sdk_kwargs)
+                        except TypeError as te:
+                            if "timeout" in str(te).lower():
+                                sdk_kwargs.pop("timeout", None)
+                                raw_result = interactions_api.create(**sdk_kwargs)
+                            else:
+                                raise
                     except (AttributeError, TypeError):
                         raw_result = self._call_antigravity_rest(
                             api_key,
@@ -4681,11 +4735,20 @@ class AIBrain:
                     used_rest = False
                     if interactions_api is not None and hasattr(interactions_api, "create"):
                         try:
-                            raw_result = interactions_api.create(
-                                agent=self.research_agent_name,
-                                input=query_text,
-                                background=True,
-                            )
+                            dr_kwargs = {
+                                "agent": self.research_agent_name,
+                                "input": query_text,
+                                "background": True,
+                                "timeout": 30.0,
+                            }
+                            try:
+                                raw_result = interactions_api.create(**dr_kwargs)
+                            except TypeError as te:
+                                if "timeout" in str(te).lower():
+                                    dr_kwargs.pop("timeout", None)
+                                    raw_result = interactions_api.create(**dr_kwargs)
+                                else:
+                                    raise
                         except (AttributeError, TypeError):
                             used_rest = True
                             raw_result = self._call_deep_research_rest(api_key, query_text, timeout=30.0)
@@ -4710,7 +4773,13 @@ class AIBrain:
                         try:
                             if not used_rest and interactions_api is not None and hasattr(interactions_api, "get"):
                                 try:
-                                    raw_result = interactions_api.get(interaction_id)
+                                    try:
+                                        raw_result = interactions_api.get(interaction_id, timeout=30.0)
+                                    except TypeError as te:
+                                        if "timeout" in str(te).lower():
+                                            raw_result = interactions_api.get(interaction_id)
+                                        else:
+                                            raise
                                 except (AttributeError, TypeError):
                                     used_rest = True
                                     raw_result = self._get_deep_research_rest(api_key, str(interaction_id), timeout=30.0)
@@ -4856,8 +4925,8 @@ class AIBrain:
             gemma_timeout_ms = 14_000
             max_gemma_budget = 22.0
         elif clean_images:
-            gemma_timeout_ms = 11_000
-            max_gemma_budget = 16.0
+            gemma_timeout_ms = 10_000
+            max_gemma_budget = 13.0
         else:
             gemma_timeout_ms = 10_000
             max_gemma_budget = 16.0
@@ -4866,14 +4935,19 @@ class AIBrain:
         g_clients = {}
         lane_tag = f"Gemma 4 Offload:{reason}" if reason else "Gemma 4 Safety Net"
 
-        for m_idx, g_model in enumerate(self.gemma_fallback_models):
+        # For image/vision calls, prioritize fast 26B A4B MoE (~5-7s) ahead of dense 31B while keeping canonical m_idx keys
+        indexed_models = list(enumerate(self.gemma_fallback_models))
+        if clean_images and len(indexed_models) > 1:
+            indexed_models.sort(key=lambda pair: (0 if "26b" in str(pair[1]).lower() else 1, pair[0]))
+
+        for step_pos, (m_idx, g_model) in enumerate(indexed_models):
             if m_idx in overloaded_gemma_models:
                 continue
             if (time.time() - gemma_start) >= max_gemma_budget:
                 print(f"   ⏱️ [{lane_tag}] Reached {int(time.time() - gemma_start)}s budget — stepping to next lane...")
                 break
 
-            base_k = start_k if m_idx == 0 else home_k
+            base_k = start_k if step_pos == 0 else home_k
             g_cfg = self._build_generate_config(
                 g_model, use_search=False, temperature=temperature, deep_thinking=False, deep_work=deep_work
             )
@@ -4923,6 +4997,7 @@ class AIBrain:
                         fallback_contents=fallback_contents,
                         fallback_gc_config=g_cfg,
                         store=False,
+                        timeout_s=gemma_timeout_ms / 1000.0,
                     )
                     self._record_token_usage(
                         response,
@@ -5117,6 +5192,7 @@ class AIBrain:
                         fallback_contents=fallback_contents,
                         fallback_gc_config=lb_cfg,
                         store=False,
+                        timeout_s=lb_timeout_ms / 1000.0,
                     )
                     self._record_token_usage(
                         response,
@@ -5462,12 +5538,21 @@ class AIBrain:
                             used_gc = False
                             if can_try_ix:
                                 try:
-                                    response = interactions_api.create(
-                                        model=img_model,
-                                        input=clean_prompt,
-                                        response_modalities=["text", "image"],
-                                        store=False,
-                                    )
+                                    img_ix_kwargs = {
+                                        "model": img_model,
+                                        "input": clean_prompt,
+                                        "response_modalities": ["text", "image"],
+                                        "store": False,
+                                        "timeout": 55.0,
+                                    }
+                                    try:
+                                        response = interactions_api.create(**img_ix_kwargs)
+                                    except TypeError as te:
+                                        if "timeout" in str(te).lower():
+                                            img_ix_kwargs.pop("timeout", None)
+                                            response = interactions_api.create(**img_ix_kwargs)
+                                        else:
+                                            raise
                                 except (AttributeError, TypeError) as sig_err:
                                     models_api = getattr(img_client, "models", None)
                                     if models_api is None or not hasattr(models_api, "generate_content"):
@@ -5855,6 +5940,7 @@ class AIBrain:
                     fallback_contents=contents,
                     fallback_gc_config=model_config,
                     store=False,
+                    timeout_s=call_timeout_ms / 1000.0,
                 )
                 self._record_token_usage(
                     response,

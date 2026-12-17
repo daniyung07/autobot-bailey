@@ -384,6 +384,17 @@ class BaileysBot:
         res = self._get(f"/typing?jid={q}", timeout=2.0)
         return bool(res and res.get("is_typing"))
 
+    def send_presence(self, presence_type: str = "composing", jid: str = None) -> bool:
+        target = jid or self.current_jid
+        if not target:
+            return False
+        res = self._post(
+            "/presence",
+            {"type": str(presence_type or "composing"), "jid": target},
+            timeout=2.5,
+        )
+        return bool(res and res.get("ok"))
+
     def mark_read(self, msg_ids=None, jid: str = None) -> bool:
         target = jid or self.current_jid
         if not target:

@@ -859,7 +859,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         clean_admin_cmd = re.sub(r"[^a-z0-9\s]", "", msg_lower).strip()
         admin_words = clean_admin_cmd.split()
         is_analyze_cmd = (
-            1 <= len(admin_words) <= 8
+            1 <= len(admin_words) <= 15
             and (
                 clean_admin_cmd in (
                     "analyze", "analyse", "analyze this", "analyse this", "analyze it", "analyse it",
@@ -897,6 +897,13 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                     src_is_grp = bool(target_alert.get("is_group", False))
                     src_cap = str(target_alert.get("source_text") or "").strip()
                     print(f"   🔍 [On-Demand Admin Analysis] Analyzing {m_type or ext_l} from {src_sender} ({src_chat})...")
+
+                    # Immediate typing indicator so Admin knows swipe-analyze triggered right away
+                    if hasattr(bot, "send_presence"):
+                        try:
+                            bot.send_presence("composing")
+                        except Exception:
+                            pass
 
                     analysis_text = ""
                     analysis_kind = "Media"
@@ -941,14 +948,23 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                                 analysis_text = res_vid.strip()
                         else:
                             analysis_kind = "Visual Analysis"
-                            from PIL import Image as _PILImage
-                            with _PILImage.open(media_fp) as _im:
-                                _pil_copy = _im.copy()
+                            _pil_copy = None
+                            if ext_l == ".webp" and hasattr(brain, "prepare_visual_image"):
+                                _pil_copy = brain.prepare_visual_image(media_fp, max_frame_side=1024)
+                            if _pil_copy is None:
+                                from PIL import Image as _PILImage
+                                with _PILImage.open(media_fp) as _im:
+                                    _pil_copy = _im.copy()
                             analysis_text = str(
                                 brain.describe_owner_image(_pil_copy, caption=src_cap, chat_name=src_chat) or ""
                             ).strip()
                     finally:
                         brain.clear_usage_context()
+                        if hasattr(bot, "send_presence"):
+                            try:
+                                bot.send_presence("paused")
+                            except Exception:
+                                pass
 
                     if analysis_text:
                         scope_tag = "Group" if src_is_grp else "DM"
