@@ -3747,7 +3747,14 @@ class AIBrain:
                 retry_sec = 0
 
         with self._agent_lock:
-            if "429" in low or "resource_exhausted" in low or "quota" in low or "rate_limit" in low or "rate limit" in low or "too_many_requests" in low:
+            if (
+                "api_key_invalid" in low or "api key not valid" in low or "unauthenticated" in low
+                or "access_token_type_unsupported" in low or "api_key_service_blocked" in low
+                or "'code': 401" in low or '"code": 401' in low or "http 401" in low or "status: 401" in low
+                or bool(re.search(r"\b401\s+unauthenticated\b", low))
+            ):
+                self._agent_key_cooldown_until[key_idx] = now + 3600.0
+            elif "429" in low or "resource_exhausted" in low or "quota" in low or "rate_limit" in low or "rate limit" in low or "too_many_requests" in low:
                 if "perday" in low or "per_day" in low or "daily" in low or retry_sec > 300:
                     cd = min(max(retry_sec or 1800, 1800), 21600)
                 else:
@@ -3761,6 +3768,8 @@ class AIBrain:
                 self._agent_key_cooldown_until[key_idx] = now + 3600.0
             elif "403" in low or "permission_denied" in low:
                 self._agent_key_cooldown_until[key_idx] = now + 3600.0
+            else:
+                self._agent_key_cooldown_until[key_idx] = now + 25.0
 
     def _select_next_agent_key(self, excluded_keys=None, invalid_keys=None, include_current=False):
         """Finds the next healthy API key for the Antigravity Managed Agent lane."""
@@ -3960,18 +3969,32 @@ class AIBrain:
         task_label: str = "Antigravity Agent",
         timeout: float = 150.0,
         category: str = "",
+        abort_check=None,
     ):
         """
         Runs heavy-duty assignments, calculations/coding, exhaustive image analysis, document
         breakdowns, and /agent requests on Google's Antigravity Managed Agent
         (antigravity-preview-09-2026 — 60 RPM free/key, isolated Linux Python/Bash sandbox +
         Google Search + URL fetch + Vision).
-        Returns clean text on success, or None so callers seamlessly fall back to Main Reply Brain.
+        Automatically rotates across ALL available API keys (<10ms) if any key fails, times out,
+        hits rate limits, or returns an empty/failed interaction.
+        Returns clean text on success, or None so callers seamlessly fall back to Gemma 4 / Main Brain.
         """
         clean_prompt = str(prompt_text or "").strip()
         if not clean_prompt or not Config.ALL_KEYS:
             return None
         clean_sys = str(system_instruction or "").strip() or None
+
+        def _aborted() -> bool:
+            if callable(abort_check):
+                try:
+                    return bool(abort_check())
+                except Exception:
+                    return False
+            return False
+
+        if _aborted():
+            return None
 
         # Flatten and base64-encode up to 4 images (Antigravity supports inline base64 images + text)
         raw_imgs = []
@@ -4002,7 +4025,8 @@ class AIBrain:
 
         exhausted_keys = set()
         invalid_keys = set()
-        max_attempts = max(2, min(len(Config.ALL_KEYS), 4))
+        total_keys = len(Config.ALL_KEYS)
+        max_attempts = max(1, total_keys)
 
         found_slot, _ = self._select_next_agent_key(
             excluded_keys=exhausted_keys,
@@ -4010,29 +4034,69 @@ class AIBrain:
             include_current=True,
         )
         if not found_slot:
-            print(f"   ⚠️ [{task_label}] All Antigravity Agent keys on cooldown — falling back to Main Brain.")
+            print(f"   ⚠️ [{task_label}] All Antigravity Agent keys on cooldown — falling back to next lane.")
             return None
 
-        # Global short circuit breaker when Antigravity remote sandbox just timed out
+        # Short circuit breaker ONLY when 2+ different keys consecutively timed out recently
         ag_timeout_until = float(getattr(self, "_agent_timeout_until", 0.0) or 0.0)
         if ag_timeout_until > time.time():
             rem_s = int(max(1.0, ag_timeout_until - time.time()))
-            print(f"   ⏭️ [{task_label}] Antigravity sandbox cooling down ({rem_s}s left after recent timeout) — stepping to next lane.")
+            print(f"   ⏭️ [{task_label}] Antigravity sandbox cooling down ({rem_s}s left after multi-key timeout) — stepping to next lane.")
             return None
 
+        base_timeout_s = max(10.0, float(timeout or 60.0))
+        # Allow rotating through at least 2 keys on timeouts (and all keys on fast errors) without hanging indefinitely
+        total_wall_budget_s = max(base_timeout_s * 2.15, 130.0)
+        turn_t0 = time.time()
+        timeout_hits = 0
+
+        def _rotate_after_failure(failed_idx: int, reason_label: str, is_auth_err: bool = False) -> bool:
+            t_rot = time.perf_counter()
+            exhausted_keys.add(failed_idx)
+            if is_auth_err:
+                invalid_keys.add(failed_idx)
+            found_next, _ = self._select_next_agent_key(
+                excluded_keys=exhausted_keys,
+                invalid_keys=invalid_keys,
+                include_current=False,
+            )
+            rot_ms = (time.perf_counter() - t_rot) * 1000.0
+            if found_next:
+                with self._agent_lock:
+                    next_num = (self.agent_key_index % total_keys) + 1
+                print(
+                    f"   ⚡ [{task_label}] Key #{failed_idx + 1} failed ({reason_label}) — "
+                    f"rotated to Key #{next_num} in {rot_ms:.2f}ms"
+                )
+                return True
+            print(f"   ⚠️ [{task_label}] Key #{failed_idx + 1} failed ({reason_label}) — all {total_keys} Antigravity keys exhausted.")
+            return False
+
         for _ in range(max_attempts):
+            if _aborted():
+                print(f"   ✋ [{task_label}] Owner replied manually — cancelling Antigravity key retry.")
+                return None
+
             with self._agent_lock:
                 client = self.agent_client
-                key_idx = self.agent_key_index % len(Config.ALL_KEYS)
+                key_idx = self.agent_key_index % total_keys
                 api_key = self._agent_active_key_value or Config.ALL_KEYS[key_idx]
                 model_name = self.agent_model_name
 
             if key_idx in invalid_keys or key_idx in exhausted_keys:
                 return None
             if self._agent_key_cooldown_remaining(key_idx) >= 300.0:
+                if not _rotate_after_failure(key_idx, "cooldown active"):
+                    return None
+                continue
+
+            elapsed_wall = time.time() - turn_t0
+            remaining_wall = total_wall_budget_s - elapsed_wall
+            if timeout_hits > 0 and remaining_wall < 20.0:
+                print(f"   ⏱️ [{task_label}] Reached Antigravity wall budget ({elapsed_wall:.1f}s) — stepping to next lane.")
                 return None
 
-            eff_timeout_s = max(10.0, float(timeout or 60.0))
+            eff_timeout_s = min(base_timeout_s, max(20.0, remaining_wall)) if timeout_hits > 0 else base_timeout_s
             eff_timeout_ms = int(eff_timeout_s * 1000)
             call_client = self._make_v1beta_client(api_key, timeout_ms=eff_timeout_ms) if (genai is not None and api_key) else client
             if call_client is None:
@@ -4104,51 +4168,53 @@ class AIBrain:
                         f"{task_label} succeeded ({len(final_text)} chars)"
                     )
                     return final_text
-                return None
+
+                # Empty output -> cool down this key briefly and rotate to next key
+                self._mark_agent_cooldown(key_idx, f"empty output status={status}")
+                if not _rotate_after_failure(key_idx, f"empty output, status={status or 'unknown'}"):
+                    return None
+                continue
+
             except Exception as e:
                 e_str = str(e).lower()
-                exhausted_keys.add(key_idx)
+                is_auth_err = (
+                    "api_key_invalid" in e_str or "api key not valid" in e_str
+                    or "access_token_type_unsupported" in e_str or "api_key_service_blocked" in e_str
+                    or "unauthenticated" in e_str or "'code': 401" in e_str or '"code": 401' in e_str
+                    or "http 401" in e_str or "status: 401" in e_str
+                    or bool(re.search(r"\b401\s+unauthenticated\b", e_str))
+                )
+                is_timeout_err = any(
+                    tok in e_str for tok in ("timed out", "timeout", "readtimeout", "deadline_exceeded", "504")
+                )
 
-                if ("api_key_invalid" in e_str or "api key not valid" in e_str or
-                        "access_token_type_unsupported" in e_str or "api_key_service_blocked" in e_str or
-                        "401" in e_str or "unauthenticated" in e_str):
-                    invalid_keys.add(key_idx)
-                    found_next, _ = self._select_next_agent_key(
-                        excluded_keys=exhausted_keys,
-                        invalid_keys=invalid_keys,
-                        include_current=False,
-                    )
-                    if not found_next:
+                self._mark_agent_cooldown(key_idx, e_str)
+
+                if is_auth_err:
+                    if not _rotate_after_failure(key_idx, f"auth error: {str(e)[:80]}", is_auth_err=True):
                         return None
                     continue
 
-                if ("timed out" in e_str or "timeout" in e_str or "readtimeout" in e_str or
-                        "deadline_exceeded" in e_str or "504" in e_str):
-                    self._mark_agent_cooldown(key_idx, e_str)
-                    self._agent_timeout_until = time.time() + 90.0
-                    print(
-                        f"   ⏱️ [{task_label}] Antigravity timed out on Key #{key_idx + 1} after {time.time() - t0:.1f}s — "
-                        f"cooling Antigravity for 90s and stepping to next lane."
-                    )
+                if is_timeout_err:
+                    timeout_hits += 1
+                    elapsed_key = time.time() - t0
+                    # Rotate to another key on first timeout; only trip short global breaker if 2+ keys consecutively time out
+                    if timeout_hits >= 2:
+                        self._agent_timeout_until = time.time() + 60.0
+                        print(
+                            f"   ⏱️ [{task_label}] Antigravity timed out on Key #{key_idx + 1} after {elapsed_key:.1f}s "
+                            f"({timeout_hits} consecutive key timeouts) — cooling Antigravity for 60s and stepping to next lane."
+                        )
+                        return None
+                    if not _rotate_after_failure(key_idx, f"timed out after {elapsed_key:.1f}s"):
+                        self._agent_timeout_until = time.time() + 60.0
+                        return None
+                    continue
+
+                # Any other error (429, 403, 404, 503, 500, Interaction failed, connection drop, etc.) -> rotate immediately!
+                if not _rotate_after_failure(key_idx, str(e)[:110]):
                     return None
-
-                if ("429" in e_str or "resource_exhausted" in e_str or "quota" in e_str or
-                        "rate_limit" in e_str or "rate limit" in e_str or "too_many_requests" in e_str or
-                        "403" in e_str or "permission_denied" in e_str or
-                        "503" in e_str or "unavailable" in e_str or "overloaded" in e_str or
-                        "404" in e_str or "not found" in e_str or "deprecated" in e_str):
-                    self._mark_agent_cooldown(key_idx, e_str)
-                    found_next, rotated_key = self._select_next_agent_key(
-                        excluded_keys=exhausted_keys,
-                        invalid_keys=invalid_keys,
-                        include_current=False,
-                    )
-                    if not found_next:
-                        return None
-                    continue
-
-                print(f"   ⚠️ [{task_label}] Antigravity error on Key #{key_idx + 1}: {str(e)[:150]} — falling back to Main Brain.")
-                return None
+                continue
 
         return None
 
@@ -7588,6 +7654,7 @@ class AIBrain:
                 task_label=f"Antigravity:{agent_reason}",
                 timeout=ag_timeout_a,
                 category=call_category,
+                abort_check=abort_check,
             )
             if not reply_text:
                 if _owner_aborted():
@@ -7627,6 +7694,7 @@ class AIBrain:
                     task_label=f"Antigravity:{offload_reason}",
                     timeout=ag_timeout_b,
                     category=call_category,
+                    abort_check=abort_check,
                 )
 
         # --- LANE C: NORMAL FAST TEXT CHAT (OR LAST-RESORT FALLBACK IF BOTH ANTIGRAVITY & GEMMA 4 FAILED) ---
