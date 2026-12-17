@@ -2,10 +2,12 @@ import threading
 import os
 import time
 import re
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 import pandas as pd
 from config import Config
 from database import UdoDB
+
+WAT_TZ = timezone(timedelta(hours=1))
 
 # Initialize DB once
 db = UdoDB()
@@ -51,7 +53,7 @@ class MoodManager:
         msg_lower = message_text.lower()
 
         # --- Aggressive Date & Time Injection ---
-        now = datetime.now()
+        now = datetime.now(WAT_TZ)
         current_date_str = now.strftime("%A, %B %d, %Y")
         time_context = f"(Today is {current_date_str})"
 
@@ -872,7 +874,7 @@ class HistoryManager:
         self.ensure_logs_dir()
         filename = f"{self._sanitize_filename(chat_name)}.txt"
         filepath = os.path.join(Config.LOGS_DIR, filename)
-        final_time = timestamp if timestamp else datetime.now().strftime("[%Y-%m-%d %H:%M]")
+        final_time = timestamp if timestamp else datetime.now(WAT_TZ).strftime("[%Y-%m-%d %H:%M]")
         clean_msg = message.replace('\n', ' | ')
 
         if quote:
@@ -910,7 +912,7 @@ class HistoryManager:
         new_entries = []
         for m in messages_list:
             sender, text, quote, msg_time = m['sender'], m['text'], m.get('quote'), m.get('timestamp')
-            if not msg_time: msg_time = datetime.now().strftime("[%d/%m/%y %H:%M]")
+            if not msg_time: msg_time = datetime.now(WAT_TZ).strftime("[%d/%m/%y %H:%M]")
             if not text or text == "[Content Not Read]": continue
             clean_text = text.replace('\n', ' | ')
             if quote:

@@ -922,6 +922,11 @@ class AIBrain:
             else "NOTE: This is a static WhatsApp sticker."
         )
         quote_line = f'Replying to message: "{quote_text}"\n' if quote_text else ""
+        admin_note = (
+            "- NOTE: This is a direct test DM from Daniel (the admin) — prefer `react`, `reply`, or `react_and_reply` over `ignore` unless the image is completely blank/corrupted.\n"
+            if is_admin
+            else ""
+        )
         prompt = (
             "You are Daniel (a chill Nigerian university guy) on WhatsApp.\n"
             f"Chat: {chat_name} ({'Group' if is_group else 'DM'}) | Sender: {sender}\n"
@@ -935,6 +940,7 @@ class AIBrain:
             "  * `reply` — send a super short casual reply (2–10 words) when the sticker has text/a joke/question/roast/dramatic banter worth answering.\n"
             "  * `react_and_reply` — BOTH react with a matching emoji AND send a short 2–8 word banter reply (great for funny/dramatic clapback stickers!).\n"
             "  * `ignore` — stay silent if it's just a dead-end closing sticker and replying would feel forced.\n"
+            f"{admin_note}"
             "- **EMOJI RULES (CRITICAL!):**\n"
             "  * **NEVER** put ❤️ on a crying, screaming, angry, roasting, dramatic, sarcastic, side-eye, shocked, or meme sticker! ❤️ is ONLY for genuinely affectionate/love/wholesome/thank-you stickers.\n"
             "  * Match the real vibe: dramatic crying/funny/roast -> 😂 or 😭 or 💀; side-eye/skeptical/shade -> 🤨 or 👀 or 😂; shocked -> 😳 or 💀; thanks/respect -> 🙏 or 👍; sweet/wholesome -> ❤️.\n"
@@ -948,19 +954,32 @@ class AIBrain:
 
         raw = ""
         try:
+            # 1. Gemma 4 Vision (0 flagship Gemini burn)
             raw = self._generate_gemma_fallback(
                 prompt,
                 image_data=clean_img,
                 long_output=False,
                 deep_work=False,
                 category="sticker_analysis",
+                reason="sticker",
             )
+            # 2. Fast Flash-Lite Lifeboat (~1-3s, 90 RPM free across 6 keys, 0 flagship burn — never stall 45s in remote sandbox!)
             if not raw:
-                raw = self.run_antigravity_agent(
-                    prompt_text=prompt,
+                raw = self._generate_emergency_lifeboat(
+                    prompt,
                     image_data=clean_img,
-                    task_label="Antigravity:sticker_analysis",
-                    timeout=45.0,
+                    long_output=False,
+                    deep_work=False,
+                    category="sticker_analysis",
+                )
+            # 3. Last resort: main fast Flash lane
+            if not raw:
+                raw = self._safe_generate(
+                    prompt,
+                    image_data=clean_img,
+                    use_search=False,
+                    long_output=False,
+                    deep_work=False,
                     category="sticker_analysis",
                 )
         except Exception as e:
@@ -970,13 +989,30 @@ class AIBrain:
             return fallback
 
         txt = str(raw).strip()
+        # Strip optional markdown JSON code fences
+        txt_unfenced = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt, flags=re.IGNORECASE).strip()
         parsed = None
-        try:
-            m_json = re.search(r"\{.*\}", txt, re.DOTALL)
-            if m_json:
-                parsed = _json.loads(m_json.group(0))
-        except Exception:
-            parsed = None
+        for candidate in (txt_unfenced, txt):
+            if parsed is not None:
+                break
+            try:
+                parsed = _json.loads(candidate)
+                if isinstance(parsed, dict):
+                    break
+                parsed = None
+            except Exception:
+                pass
+            for pat in (r"\{[^{}]*\}", r"\{.*\}"):
+                m_json = re.search(pat, candidate, re.DOTALL)
+                if not m_json:
+                    continue
+                try:
+                    obj = _json.loads(m_json.group(0))
+                    if isinstance(obj, dict):
+                        parsed = obj
+                        break
+                except Exception:
+                    continue
 
         if not isinstance(parsed, dict):
             return fallback
@@ -1001,6 +1037,8 @@ class AIBrain:
         if emoji in ("❤️", "❤", "♥️", "😍", "🥰") and bad_heart_mood:
             emoji = "😂"
 
+        if is_admin and desc and action == "ignore":
+            action = "react"
         if action in ("react", "react_and_reply") and not emoji:
             emoji = "😂" if bad_heart_mood else "👍"
         if action == "reply" and not reply:
@@ -1326,13 +1364,23 @@ class AIBrain:
                     long_output=True,
                     deep_work=False,
                     category=cat_name,
+                    reason="video",
                 )
                 if not vis_desc:
-                    vis_desc = self.run_antigravity_agent(
-                        prompt_text=prompt,
+                    vis_desc = self._generate_emergency_lifeboat(
+                        prompt,
                         image_data=storyboard,
-                        task_label=f"Antigravity:{cat_name}",
-                        timeout=75.0,
+                        long_output=True,
+                        deep_work=False,
+                        category=cat_name,
+                    )
+                if not vis_desc:
+                    vis_desc = self._safe_generate(
+                        prompt,
+                        image_data=storyboard,
+                        use_search=False,
+                        long_output=True,
+                        deep_work=False,
                         category=cat_name,
                     )
             except Exception as vis_err:
@@ -4056,9 +4104,12 @@ class AIBrain:
         if deep_work:
             gemma_timeout_ms = 45_000
             max_gemma_budget = 55.0
-        elif long_output or clean_images:
+        elif long_output:
             gemma_timeout_ms = 14_000
             max_gemma_budget = 22.0
+        elif clean_images:
+            gemma_timeout_ms = 11_000
+            max_gemma_budget = 16.0
         else:
             gemma_timeout_ms = 10_000
             max_gemma_budget = 16.0
