@@ -2250,6 +2250,7 @@ class UdoDB:
                 "prompt_tokens": 0,
                 "text_tokens": 0,
                 "image_tokens": 0,
+                "video_tokens": 0,
                 "audio_tokens": 0,
                 "thoughts_tokens": 0,
                 "output_tokens": 0,
@@ -2272,7 +2273,7 @@ class UdoDB:
                             COUNT(*),
                             COALESCE(SUM(prompt_tokens), 0),
                             COALESCE(SUM(text_tokens), 0),
-                            COALESCE(SUM(image_tokens), 0),
+                            COALESCE(SUM(CASE WHEN category NOT IN ('video_analysis', 'owner_video_analysis') THEN image_tokens ELSE 0 END), 0),
                             COALESCE(SUM(audio_tokens), 0),
                             COALESCE(SUM(thoughts_tokens), 0),
                             COALESCE(SUM(output_tokens), 0),
@@ -2282,7 +2283,8 @@ class UdoDB:
                             COALESCE(SUM(CASE WHEN category NOT IN ('video_analysis', 'owner_video_analysis') AND (category IN ('image_analysis', 'owner_image_analysis', 'sticker_analysis', 'owner_sticker_analysis') OR image_tokens > 0) THEN total_tokens ELSE 0 END), 0),
                             COALESCE(SUM(CASE WHEN category IN ('audio_analysis', 'owner_audio_analysis') OR audio_tokens > 0 THEN total_tokens ELSE 0 END), 0),
                             COALESCE(SUM(CASE WHEN category IN ('video_analysis', 'owner_video_analysis') THEN 1 ELSE 0 END), 0),
-                            COALESCE(SUM(CASE WHEN category IN ('video_analysis', 'owner_video_analysis') THEN total_tokens ELSE 0 END), 0)
+                            COALESCE(SUM(CASE WHEN category IN ('video_analysis', 'owner_video_analysis') THEN total_tokens ELSE 0 END), 0),
+                            COALESCE(SUM(CASE WHEN category IN ('video_analysis', 'owner_video_analysis') THEN image_tokens ELSE 0 END), 0)
                         FROM token_usage_logs
                         WHERE created_at >= ?
                         """,
@@ -2304,6 +2306,7 @@ class UdoDB:
                         b["audio_analysis_total_tokens"] = int(r[11] or 0)
                         b["video_calls"] = int(r[12] or 0)
                         b["video_analysis_total_tokens"] = int(r[13] or 0)
+                        b["video_tokens"] = int(r[14] or 0)
                         b["text_calls"] = max(0, b["calls"] - b["image_calls"] - b["audio_calls"] - b["video_calls"])
                     return b
 
@@ -2431,7 +2434,7 @@ class UdoDB:
             f"- Total AI Calls Today: {t['calls']:,} (Images: {t['image_calls']:,} | Audio/VNs: {t['audio_calls']:,} | Videos: {t.get('video_calls', 0):,} | Text/Other: {t['text_calls']:,})",
             f"- Image Analysis Tokens (Exact Image Modality): {t['image_tokens']:,} tokens (Full Image Call Total incl. prompt/reply: {t['image_analysis_total_tokens']:,})",
             f"- Audio/VN Analysis Tokens (Exact Audio Modality): {t['audio_tokens']:,} tokens (Full Audio Call Total incl. prompt/reply: {t['audio_analysis_total_tokens']:,})",
-            f"- Video Analysis Calls Today: {t.get('video_calls', 0):,} (Full Video Calls Total: {t.get('video_analysis_total_tokens', 0):,} tokens)",
+            f"- Video Analysis Calls Today: {t.get('video_calls', 0):,} (Frame Tokens: {t.get('video_tokens', 0):,} | Full Video Calls Total: {t.get('video_analysis_total_tokens', 0):,} tokens)",
             f"- Text/Prompt Input Tokens: {t['text_tokens']:,}",
             f"- Thinking/Reasoning Tokens: {t['thoughts_tokens']:,}",
             f"- Output Reply Tokens: {t['output_tokens']:,}",
@@ -2441,7 +2444,7 @@ class UdoDB:
             f"- Total AI Calls: {a['calls']:,} (Images: {a['image_calls']:,} | Audio/VNs: {a['audio_calls']:,} | Videos: {a.get('video_calls', 0):,} | Text/Other: {a['text_calls']:,})",
             f"- All-Time Image Modality Tokens: {a['image_tokens']:,} (Full Image Calls Total: {a['image_analysis_total_tokens']:,})",
             f"- All-Time Audio Modality Tokens: {a['audio_tokens']:,} (Full Audio Calls Total: {a['audio_analysis_total_tokens']:,})",
-            f"- All-Time Video Analysis Calls: {a.get('video_calls', 0):,} (Full Video Calls Total: {a.get('video_analysis_total_tokens', 0):,} tokens)",
+            f"- All-Time Video Analysis Calls: {a.get('video_calls', 0):,} (Frame Tokens: {a.get('video_tokens', 0):,} | Full Video Calls Total: {a.get('video_analysis_total_tokens', 0):,} tokens)",
             f"- All-Time Text Input Tokens: {a['text_tokens']:,} | Thinking: {a['thoughts_tokens']:,} | Output: {a['output_tokens']:,}",
             f"- GRAND TOTAL ALL-TIME: {a['total_tokens']:,} tokens",
             "",

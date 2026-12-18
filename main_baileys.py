@@ -301,10 +301,13 @@ def _create_token_usage_pdf(title: str = "Project Udo Token Usage Audit", limit_
     summary = db.get_token_usage_summary(limit_recent=limit_recent)
     t = summary.get("today") or {}
     a = summary.get("all_time") or {}
+    vid_calls_t = int(t.get('video_calls', 0) or 0)
+    vid_tok_t = int(t.get('video_tokens', 0) or 0) or int(t.get('video_analysis_total_tokens', 0) or 0)
+    vid_part = f" | Vid {vid_tok_t:,} ({vid_calls_t}x)" if vid_calls_t > 0 else ""
     caption = (
         f"📊 *Token Usage Audit PDF* ({summary.get('generated_at_wat', '')})\n"
         f"• *Today:* Img {t.get('image_tokens', 0):,} ({t.get('image_calls', 0)}x) | "
-        f"Audio {t.get('audio_tokens', 0):,} ({t.get('audio_calls', 0)}x) | "
+        f"Audio {t.get('audio_tokens', 0):,} ({t.get('audio_calls', 0)}x){vid_part} | "
         f"Total *{t.get('total_tokens', 0):,}*\n"
         f"• *All-Time:* {a.get('total_tokens', 0):,} tokens across {a.get('calls', 0):,} AI calls"
     )

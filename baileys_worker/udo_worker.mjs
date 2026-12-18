@@ -1425,6 +1425,88 @@ async function handleViewOnce(sock, msg, outDir = VIEWONCE_DIR) {
   };
 }
 
+const IGNORED_ASSOCIATION_TYPES = new Set([
+  3, "EVENT_COVER_IMAGE",
+  5, "HD_VIDEO_DUAL_UPLOAD",
+  7, "MEDIA_POLL",
+  10, "HD_IMAGE_DUAL_UPLOAD",
+  11, "STICKER_ANNOTATION",
+  12, "MOTION_PHOTO",
+  19, "HEVC_VIDEO_DUAL_UPLOAD",
+  20, "POLL_ADD_OPTION",
+  21, "AV1_VIDEO_DUAL_UPLOAD",
+  22, "STREAMED_HD_VIDEO_DUAL_UPLOAD",
+  23, "ORIGINAL_VIDEO_DUAL_UPLOAD",
+  24, "ORIGINAL_IMAGE_DUAL_UPLOAD",
+  25, "STREAMED_HEVC_VIDEO_DUAL_UPLOAD",
+]);
+
+function isMediaAlbumAssociation(assocType) {
+  if (assocType === 1) return true;
+  if (assocType === null || assocType === undefined) return false;
+  const s = String(assocType).trim().toUpperCase();
+  return s === "1" || s === "MEDIA_ALBUM";
+}
+
+function extractMessageAssociation(rawMsgObj) {
+  if (!rawMsgObj || typeof rawMsgObj !== "object") {
+    return { associationType: null, parentMessageKey: null, viaAssociatedChildWrapper: false };
+  }
+  let cur = rawMsgObj;
+  let associationType = null;
+  let parentMessageKey = null;
+  let viaAssociatedChildWrapper = false;
+  for (let i = 0; i < 8; i++) {
+    if (!cur || typeof cur !== "object") break;
+    const assoc = cur.messageContextInfo?.messageAssociation;
+    if (assoc && typeof assoc === "object") {
+      if (associationType === null && assoc.associationType !== undefined && assoc.associationType !== null) {
+        associationType = assoc.associationType;
+      }
+      if (!parentMessageKey && assoc.parentMessageKey) {
+        parentMessageKey = assoc.parentMessageKey;
+      }
+    }
+    if (cur.ephemeralMessage?.message) cur = cur.ephemeralMessage.message;
+    else if (cur.documentWithCaptionMessage?.message) cur = cur.documentWithCaptionMessage.message;
+    else if (cur.deviceSentMessage?.message) cur = cur.deviceSentMessage.message;
+    else if (cur.associatedChildMessage?.message) {
+      viaAssociatedChildWrapper = true;
+      cur = cur.associatedChildMessage.message;
+    } else if (cur.viewOnceMessage?.message) cur = cur.viewOnceMessage.message;
+    else if (cur.viewOnceMessageV2?.message) cur = cur.viewOnceMessageV2.message;
+    else if (cur.viewOnceMessageV2Extension?.message) cur = cur.viewOnceMessageV2Extension.message;
+    else break;
+  }
+  return { associationType, parentMessageKey, viaAssociatedChildWrapper };
+}
+
+function getIgnoredCompanionAssociation(rawMsgObj) {
+  const info = extractMessageAssociation(rawMsgObj);
+  const { associationType, viaAssociatedChildWrapper } = info;
+  if (associationType !== null && associationType !== undefined) {
+    if (isMediaAlbumAssociation(associationType)) return null;
+    const rawStr = String(associationType).trim();
+    const upper = rawStr.toUpperCase();
+    const num = rawStr === "" ? NaN : Number(rawStr);
+    if (
+      IGNORED_ASSOCIATION_TYPES.has(associationType) ||
+      IGNORED_ASSOCIATION_TYPES.has(upper) ||
+      (Number.isFinite(num) && IGNORED_ASSOCIATION_TYPES.has(num)) ||
+      upper.includes("DUAL_UPLOAD")
+    ) {
+      return info;
+    }
+  }
+  if (viaAssociatedChildWrapper && !isMediaAlbumAssociation(associationType)) {
+    return {
+      ...info,
+      associationType: associationType ?? "ASSOCIATED_CHILD_NON_ALBUM",
+    };
+  }
+  return null;
+}
+
 function unwrapNormalMessage(msgObj) {
   if (!msgObj || typeof msgObj !== "object") return {};
   let cur = msgObj;
@@ -3313,6 +3395,18 @@ async function startSocket() {
           stubParam0.toLowerCase().includes("view_once")
         );
         if ((!msg?.message && !isStubViewOnce) || !msg?.key?.remoteJid) continue;
+        const ignoredCompanion = msg?.message ? getIgnoredCompanionAssociation(msg.message) : null;
+        if (ignoredCompanion) {
+          log(
+            "Skipping WhatsApp companion media (type=%s, parent=%s, fromMe=%s) in %s",
+            String(ignoredCompanion.associationType),
+            String(ignoredCompanion.parentMessageKey?.id || "none"),
+            Boolean(msg.key.fromMe),
+            msg.key.remoteJid
+          );
+          if (rawMsgId) markViewOnceHandled(rawMsgId);
+          continue;
+        }
         const remoteJid = msg.key.remoteJid;
         if (remoteJid === "status@broadcast") {
           if (statusConfig.enabled && msg?.message && !msg?.key?.fromMe) {
@@ -3426,7 +3520,7 @@ async function startSocket() {
 
           if (isSelfChat) {
             if (outLoc) {
-              log("Owner shared WhatsApp %slocation pin in self-chat (%.5f, %.5f).", outLoc.is_live ? "live " : "", outLoc.lat, outLoc.lon);
+              log("Owner shared WhatsApp %slocation pin in self-chat (%s, %s).", outLoc.is_live ? "live " : "", Number(outLoc.lat || 0).toFixed(5), Number(outLoc.lon || 0).toFixed(5));
               await postToPython("/owner-location", {
                 ...outLoc,
                 chat_jid: chatJid,
@@ -3913,7 +4007,7 @@ async function startSocket() {
               if (mediaSeconds > MAX_VIDEO_SECONDS) {
                 log("Skipping DM video download (%ds > %ds limit).", mediaSeconds, MAX_VIDEO_SECONDS);
               } else if (mediaBytes > MAX_VIDEO_BYTES) {
-                log("Skipping DM video download (%.1f MB > %.1f MB limit).", mediaBytes / (1024 * 1024), MAX_VIDEO_BYTES / (1024 * 1024));
+                log("Skipping DM video download (%s MB > %s MB limit).", (mediaBytes / (1024 * 1024)).toFixed(1), (MAX_VIDEO_BYTES / (1024 * 1024)).toFixed(1));
               } else {
                 try {
                   const dl = await downloadMessageMediaToDisk(sock, msg, "video");
@@ -3921,10 +4015,10 @@ async function startSocket() {
                     videoPath = dl.file_path;
                     mediaBytes = dl.bytes || mediaBytes;
                     log(
-                      "Downloaded DM %s (%ds, %.2f MB): %s",
+                      "Downloaded DM %s (%ds, %s MB): %s",
                       mediaIsAnimated ? "GIF video" : "video",
                       mediaSeconds,
-                      (dl.bytes || 0) / (1024 * 1024),
+                      ((dl.bytes || 0) / (1024 * 1024)).toFixed(2),
                       path.basename(videoPath)
                     );
                   }

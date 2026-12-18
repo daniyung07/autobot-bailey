@@ -718,7 +718,8 @@ class AIBrain:
                     tok_bits = []
                     combined_shown = False
                     if u["image_tokens"] > 0:
-                        tok_bits.append(f"• Image Tokens: *{u['image_tokens']:,}*")
+                        tok_label = "Video Frame Tokens" if is_video_card else "Image Tokens"
+                        tok_bits.append(f"• {tok_label}: *{u['image_tokens']:,}*")
                     elif ("image" in final_cat or "sticker" in final_cat) and u["prompt_tokens"] > 0:
                         tok_bits.append(f"• Prompt Tokens (Visual+Text): *{u['prompt_tokens']:,}*")
                         combined_shown = True
@@ -742,7 +743,9 @@ class AIBrain:
                         today_t = db_ref.get_token_usage_summary(limit_recent=1).get("today") or {}
                         img_today_disp = int(today_t.get("image_tokens", 0) or 0) or int(today_t.get("image_analysis_total_tokens", 0) or 0)
                         aud_today_disp = int(today_t.get("audio_tokens", 0) or 0) or int(today_t.get("audio_analysis_total_tokens", 0) or 0)
-                        vid_part = f" | Vid {today_t.get('video_calls', 0)}x" if today_t.get("video_calls", 0) > 0 else ""
+                        vid_calls_today = int(today_t.get("video_calls", 0) or 0)
+                        vid_tok_today = int(today_t.get("video_tokens", 0) or 0) or int(today_t.get("video_analysis_total_tokens", 0) or 0)
+                        vid_part = f" | Vid {vid_tok_today:,} ({vid_calls_today}x)" if vid_calls_today > 0 else ""
                         card_lines.append(
                             f"📈 *Today (WAT):* Img {img_today_disp:,} ({today_t.get('image_calls', 0)}x) | "
                             f"Audio {aud_today_disp:,} ({today_t.get('audio_calls', 0)}x){vid_part} | "
