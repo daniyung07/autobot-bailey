@@ -66,11 +66,11 @@ jobs:
           if gh release view v1.0.0 >/dev/null 2>&1; then
             gh release upload v1.0.0 ProjectUdo.apk ProjectBailey-Udo.apk --clobber
             gh release edit v1.0.0 \
-              --title "Project Udo Android App v1.3.0 (Nano Banana 2.5D Parallax)" \
-              --notes "Native Android companion app v1.3.0 for Project Udo: Light Daylight & Dark Nocturne theme flow with native Nano Banana 2.5D parallax (scroll + tilt), dedicated Settings tab, clean 3-tab bottom navigation, zero-duplicate-header embedded Bot Dashboard, bi-directional WebView theme sync, 24/7 lock-screen GPS sync, and dynamic per-user branding."
+              --title "Project Udo Android App v1.3.1 (Nano Banana 2.5D Parallax)" \
+              --notes "Native Android companion app v1.3.1 for Project Udo: Light Daylight & Dark Nocturne theme flow with native Nano Banana 2.5D parallax (scroll + tilt), dedicated Settings tab, clean 3-tab bottom navigation, zero-duplicate-header embedded Bot Dashboard, bi-directional WebView theme sync, 24/7 lock-screen GPS sync, and dynamic per-user branding."
           else
             gh release create v1.0.0 ProjectUdo.apk ProjectBailey-Udo.apk \
               --target main \
-              --title "Project Udo Android App v1.3.0 (Nano Banana 2.5D Parallax)" \
-              --notes "Native Android companion app v1.3.0 for Project Udo: Light Daylight & Dark Nocturne theme flow with native Nano Banana 2.5D parallax (scroll + tilt), dedicated Settings tab, clean 3-tab bottom navigation, zero-duplicate-header embedded Bot Dashboard, bi-directional WebView theme sync, 24/7 lock-screen GPS sync, and dynamic per-user branding."
+              --title "Project Udo Android App v1.3.1 (Nano Banana 2.5D Parallax)" \
+              --notes "Native Android companion app v1.3.1 for Project Udo: Light Daylight & Dark Nocturne theme flow with native Nano Banana 2.5D parallax (scroll + tilt), dedicated Settings tab, clean 3-tab bottom navigation, zero-duplicate-header embedded Bot Dashboard, bi-directional WebView theme sync, 24/7 lock-screen GPS sync, and dynamic per-user branding."
           fi

@@ -22,11 +22,12 @@ public class ParallaxHeroView extends FrameLayout {
     private final View scrimView;
     private final LinearLayout contentContainer;
     private final int cornerRadiusPx;
-    private boolean isDark = true;
+    private final int minHeightPx;
 
     public ParallaxHeroView(Context context, int paddingDp, int cornerRadiusDp) {
         super(context);
         this.cornerRadiusPx = ThemePalette.dp(context, cornerRadiusDp);
+        this.minHeightPx = ThemePalette.dp(context, 118);
 
         setClipToOutline(true);
         setOutlineProvider(new ViewOutlineProvider() {
@@ -65,6 +66,37 @@ public class ParallaxHeroView extends FrameLayout {
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
     }
 
+    @Override
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        int widthSize = MeasureSpec.getSize(widthMeasureSpec);
+        int widthMode = MeasureSpec.getMode(widthMeasureSpec);
+        int contentWidthSpec = MeasureSpec.makeMeasureSpec(
+                Math.max(0, widthSize - getPaddingLeft() - getPaddingRight()),
+                widthMode == MeasureSpec.UNSPECIFIED ? MeasureSpec.UNSPECIFIED : MeasureSpec.EXACTLY
+        );
+        int contentHeightSpec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+        contentContainer.measure(contentWidthSpec, contentHeightSpec);
+
+        int desiredW = widthMode == MeasureSpec.EXACTLY
+                ? widthSize
+                : Math.max(widthSize, contentContainer.getMeasuredWidth() + getPaddingLeft() + getPaddingRight());
+        int desiredH = Math.max(
+                minHeightPx,
+                contentContainer.getMeasuredHeight() + getPaddingTop() + getPaddingBottom()
+        );
+        if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) {
+            desiredH = MeasureSpec.getSize(heightMeasureSpec);
+        }
+
+        int exactW = MeasureSpec.makeMeasureSpec(desiredW, MeasureSpec.EXACTLY);
+        int exactH = MeasureSpec.makeMeasureSpec(desiredH, MeasureSpec.EXACTLY);
+        lightStack.measure(exactW, exactH);
+        darkStack.measure(exactW, exactH);
+        scrimView.measure(exactW, exactH);
+        contentContainer.measure(exactW, MeasureSpec.makeMeasureSpec(desiredH, MeasureSpec.AT_MOST));
+        setMeasuredDimension(desiredW, desiredH);
+    }
+
     private LayoutParams matchParent() {
         return new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
     }
@@ -85,7 +117,6 @@ public class ParallaxHeroView extends FrameLayout {
     }
 
     public void setDarkTheme(boolean dark, boolean animate) {
-        this.isDark = dark;
         ThemePalette p = ThemePalette.of(dark);
         setBackground(ThemePalette.rounded(getContext(), dark ? 0xFF060D11 : 0xFFE9EEEC, p.border, 16));
 

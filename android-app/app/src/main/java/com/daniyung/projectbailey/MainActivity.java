@@ -67,7 +67,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     private static final String APK_DOWNLOAD_URL =
             "https://github.com/daniyung07/autobot-bailey/releases/latest/download/ProjectUdo.apk";
-    private static final String APP_VERSION_LABEL = "v1.3.0";
+    private static final String APP_VERSION_LABEL = "v1.3.1";
 
     private static final int REQ_LOC = 1001;
     private static final int REQ_BG_LOC = 1002;
