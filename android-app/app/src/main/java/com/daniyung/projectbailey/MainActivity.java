@@ -1186,21 +1186,21 @@ public class MainActivity extends Activity implements SensorEventListener {
         reloadWebBtn.setVisibility(index == TAB_DASHBOARD ? View.VISIBLE : View.GONE);
         updateBottomNavStyles();
 
-        View target = index == TAB_HUB ? hubTabView
+        View activeTabView = index == TAB_HUB ? hubTabView
                 : (index == TAB_DASHBOARD ? dashboardTabView : settingsTabView);
-        if (target != null) {
-            target.animate().cancel();
+        if (activeTabView != null) {
+            activeTabView.animate().cancel();
             if (slideDir != 0) {
-                target.setTranslationX(slideDir > 0 ? dp(24) : -dp(24));
-                target.setAlpha(0.65f);
-                target.animate()
+                activeTabView.setTranslationX(slideDir > 0 ? dp(24) : -dp(24));
+                activeTabView.setAlpha(0.65f);
+                activeTabView.animate()
                         .translationX(0f)
                         .alpha(1f)
                         .setDuration(180)
                         .start();
             } else {
-                target.setTranslationX(0f);
-                target.setAlpha(1f);
+                activeTabView.setTranslationX(0f);
+                activeTabView.setAlpha(1f);
             }
         }
 
