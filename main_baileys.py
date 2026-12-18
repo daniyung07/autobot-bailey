@@ -3067,7 +3067,9 @@ def _start_callback_and_monitor_server(
             parsed = urllib.parse.urlparse(self.path or "/")
             path_only = parsed.path
             query_params = urllib.parse.parse_qs(parsed.query)
-            if path_only in ("/", "/index.html", "/monitor") or _is_dynamic_project_path(path_only):
+            clean_path = path_only.rstrip("/") or "/"
+            is_settings_sub = clean_path.endswith("/settings") and _is_dynamic_project_path(clean_path[:-len("/settings")])
+            if clean_path in ("/", "/index.html", "/monitor", "/settings") or _is_dynamic_project_path(clean_path) or is_settings_sub:
                 if os.path.exists(index_path):
                     raw_html = open(index_path, "r", encoding="utf-8").read()
                 else:
@@ -3076,7 +3078,8 @@ def _start_callback_and_monitor_server(
                 if session_user:
                     page_app_name = _project_name_for_user(session_user)
                 else:
-                    page_app_name = _project_name_from_path(path_only) or "Project Udo"
+                    base_p = clean_path[:-len("/settings")] if is_settings_sub else clean_path
+                    page_app_name = _project_name_from_path(base_p) or "Project Udo"
                 body = _render_branded_index_html(raw_html, page_app_name)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -3986,6 +3989,33 @@ def _start_callback_and_monitor_server(
                     "bot_replies_today": int((br_counts or {}).get("today", 0) or 0),
                     "alerts_total": int((al_counts or {}).get("total", 0) or 0),
                 })
+
+            if path_only.startswith("/assets/parallax/"):
+                fname = os.path.basename(urllib.parse.unquote(path_only[len("/assets/parallax/"):]))
+                if (
+                    fname
+                    and re.match(r"^[a-zA-Z0-9._-]+$", fname)
+                    and fname.lower().endswith((".webp", ".png", ".jpg", ".jpeg"))
+                ):
+                    asset_path = os.path.join(bot.project_dir, "assets", "parallax", fname)
+                    if os.path.isfile(asset_path):
+                        data = open(asset_path, "rb").read()
+                        ext_l = os.path.splitext(fname)[1].lower()
+                        ctype = (
+                            "image/webp" if ext_l == ".webp"
+                            else ("image/png" if ext_l == ".png" else "image/jpeg")
+                        )
+                        self.send_response(200)
+                        self.send_header("Content-Type", ctype)
+                        self.send_header("Cache-Control", "public, max-age=86400")
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
+                        if self.command != "HEAD":
+                            self.wfile.write(data)
+                        return
+                self.send_response(404)
+                self.end_headers()
+                return
 
             if path_only == "/qr.png":
                 user = self._require_auth(require_owner=True)

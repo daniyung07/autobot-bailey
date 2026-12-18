@@ -354,23 +354,29 @@
 
     .tabs {
       display: flex;
-      gap: 0.4rem;
-      flex-wrap: wrap;
+      gap: 0.38rem;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
       padding: 0.35rem;
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 0.75rem;
+      border-radius: 0.85rem;
     }
 
+    .tabs::-webkit-scrollbar { display: none; }
+
     .tab-btn {
-      flex: 1 1 105px;
+      flex: 0 0 auto;
+      white-space: nowrap;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 0.4rem;
-      padding: 0.52rem 0.65rem;
+      padding: 0.5rem 0.8rem;
       border: 1px solid transparent;
-      border-radius: 0.55rem;
+      border-radius: 0.6rem;
       background: transparent;
       color: var(--muted);
       font-size: 0.82rem;
@@ -1341,6 +1347,192 @@
       border-color: rgba(168, 85, 247, 0.38);
       color: #d8b4fe;
     }
+
+    /* --- NANO BANANA 2.5D MULTI-PLANE PARALLAX STAGE --- */
+    .parallax-hero {
+      position: relative;
+      overflow: hidden;
+      border-radius: 1.05rem;
+      min-height: 168px;
+      background: #060d11;
+      border: 1px solid rgba(16, 185, 129, 0.24);
+      padding: 1.25rem;
+      display: flex;
+      align-items: center;
+      box-shadow: 0 12px 30px rgba(2, 6, 12, 0.22);
+    }
+
+    @media (min-width: 720px) {
+      .parallax-hero { min-height: 196px; padding: 1.5rem; }
+    }
+
+    .parallax-hero.parallax-compact {
+      min-height: 118px;
+      padding: 1.1rem 1.25rem;
+    }
+
+    .parallax-layer {
+      position: absolute;
+      inset: -14% -8%;
+      width: 116%;
+      height: 128%;
+      object-fit: cover;
+      pointer-events: none;
+      will-change: transform;
+      user-select: none;
+      transition: transform 0.08s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .parallax-bg { z-index: 1; opacity: 0.94; }
+    .parallax-mid { z-index: 2; mix-blend-mode: screen; opacity: 0.78; }
+    .parallax-fg { z-index: 3; mix-blend-mode: screen; opacity: 0.62; }
+
+    .parallax-scrim {
+      position: absolute;
+      inset: 0;
+      z-index: 4;
+      pointer-events: none;
+      background: linear-gradient(100deg, rgba(5, 11, 15, 0.92) 0%, rgba(5, 11, 15, 0.72) 52%, rgba(5, 11, 15, 0.28) 100%);
+    }
+
+    .parallax-content {
+      position: relative;
+      z-index: 5;
+      width: 100%;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.9rem;
+      flex-wrap: wrap;
+      color: #f8fafc;
+    }
+
+    .parallax-content h1 {
+      color: #ffffff;
+      font-size: 1.38rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      line-height: 1.2;
+      margin: 0;
+    }
+
+    .parallax-kicker {
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #34d399;
+      margin-bottom: 0.22rem;
+    }
+
+    .parallax-sub {
+      color: rgba(226, 232, 240, 0.86);
+      font-size: 0.84rem;
+      margin-top: 0.25rem;
+    }
+
+    .btn-glass {
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      background: rgba(15, 23, 42, 0.56);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      color: #f8fafc;
+      padding: 0.45rem 0.85rem;
+      border-radius: 0.55rem;
+      font-size: 0.8125rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+    }
+
+    .btn-glass:hover {
+      border-color: #34d399;
+      color: #6ee7b7;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .parallax-layer {
+        transform: none !important;
+        transition: none !important;
+      }
+    }
+
+    /* --- DEDICATED SETTINGS SUB-PAGE NAV & LAYOUT --- */
+    .settings-subnav {
+      display: flex;
+      gap: 0.4rem;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      padding: 0.35rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 0.85rem;
+    }
+
+    .settings-subnav::-webkit-scrollbar { display: none; }
+
+    .settings-subbtn {
+      flex: 0 0 auto;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.38rem;
+      padding: 0.48rem 0.82rem;
+      border: 1px solid transparent;
+      border-radius: 0.55rem;
+      background: transparent;
+      color: var(--muted);
+      font-size: 0.8rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .settings-subbtn:hover {
+      color: var(--text);
+      background: var(--surface-alt);
+    }
+
+    .settings-subbtn.active {
+      background: var(--blue-soft);
+      border-color: var(--blue-border);
+      color: var(--blue);
+    }
+
+    .settings-subpanel {
+      display: none;
+      flex-direction: column;
+      gap: 1.25rem;
+    }
+
+    .settings-subpanel.active {
+      display: flex;
+    }
+
+    .setting-action-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.55rem;
+      margin-top: 0.75rem;
+    }
+
+    .nav-settings-btn.active {
+      background: var(--green-soft);
+      border-color: var(--green-border);
+      color: var(--green);
+    }
+
+    .banner-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
   </style>
 </head>
 <body>
@@ -1349,12 +1541,11 @@
       <div class="brand">
         <span class="dot" aria-hidden="true"></span>
         <span id="brand-title">Project Udo</span>
+        <span id="status-badge" class="badge" style="display:none;">CONNECTING</span>
       </div>
       <div class="nav-right">
-        <button type="button" id="user-badge" class="badge ok" style="display:none;border:0;cursor:pointer;" title="Click to change your name (renames app to Project <Name>)" onclick="promptRenameUser()">@user ✎</button>
-        <span id="status-badge" class="badge" style="display:none;">CONNECTING</span>
         <button type="button" id="btn-toggle" class="btn btn-primary" style="display:none;" onclick="togglePause()">Pause Bot</button>
-        <button type="button" id="btn-logout" class="btn" style="display:none;" onclick="logout()">Sign Out</button>
+        <button type="button" id="btn-nav-settings" class="btn nav-settings-btn" style="display:none;" onclick="toggleHeaderSettings()">Settings</button>
         <button type="button" id="themeBtn" class="btn" onclick="toggleTheme()">Dark Mode</button>
       </div>
     </div>
@@ -1395,73 +1586,65 @@
   </section>
 
   <main id="app-shell" style="display:none;">
-    <section class="card">
-      <div class="hero-top">
-        <div>
-          <h1 id="hero-title">Project Udo Live Monitor</h1>
-          <p class="sub">Direct Baileys WebSocket engine &middot; Unlimited replies &middot; Unique user accounts &middot; Dynamic per-user naming &amp; link.</p>
-          <div style="margin-top:0.45rem;display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
-            <button type="button" id="app-link-pill" class="badge ok" style="cursor:pointer;" title="Click to copy your dynamic app link" onclick="copyDynamicLink()">/project-udo &middot; Copy Link</button>
-          </div>
-        </div>
-        <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
-          <a class="btn btn-blue" style="text-decoration:none;" href="https://github.com/daniyung07/autobot-bailey/releases/latest/download/ProjectUdo.apk">Android APK</a>
-          <button type="button" class="btn" onclick="promptRenameUser()">Rename App</button>
-          <button type="button" class="btn" onclick="refreshMonitor()">Refresh</button>
-          <button type="button" id="btn-relink-android" class="btn btn-primary" onclick="relinkAndroidCompanion()">Relink Android (View-Once)</button>
-          <button type="button" id="btn-reset-session" class="btn" onclick="resetSession()">New QR / Reset</button>
-        </div>
+    <div id="api-key-notice" class="notice">
+      <div class="banner-row">
+        <span>No Gemini API keys configured. Add one or more keys in <strong>Settings &rarr; API Keys</strong> (or set <code>GEMINI_API_KEYS</code> on Railway) to enable AI replies.</span>
+        <button type="button" class="btn btn-blue btn-sm" onclick="switchTab('settings', 'keys')">Open API Keys</button>
       </div>
-      <div id="api-key-notice" class="notice" style="margin-top:0.85rem;">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;">
-          <span>No Gemini API keys configured. Add one or more keys in the <strong>API Keys</strong> tab (or set <code>GEMINI_API_KEYS</code> on Railway) to enable AI replies.</span>
-          <button type="button" class="btn btn-blue btn-sm" onclick="switchTab('keys')">Open API Keys</button>
-        </div>
+    </div>
+
+    <div id="disconnected-link-banner" class="notice err" style="display:none;">
+      <div class="banner-row">
+        <span>WhatsApp is currently disconnected. Open <strong>Settings &rarr; App &amp; Device</strong> to scan a QR code or enter a pairing code.</span>
+        <button type="button" class="btn btn-primary btn-sm" onclick="switchTab('settings', 'device')">Open Device Pairing</button>
       </div>
-      <details class="guide-collapse">
-        <summary>📖 Quick Guide — What each tab does</summary>
-        <div class="guide-grid">
-          <div><strong>Live Monitor:</strong> WhatsApp link status, <strong>Bot Replies Feed</strong> (who Udo replied + 1-tap Follow Up), &amp; live GPS/location.</div>
-          <div><strong>Prompt &amp; Groups:</strong> Edit Udo&rsquo;s vibe, target groups, anti-delete, &amp; call catcher.</div>
-          <div><strong>Contacts &amp; Memory:</strong> Per-person rules (Normal / Mute / VIP) &amp; saved memory facts.</div>
-          <div><strong>Statuses:</strong> Silently view &amp; save contacts&rsquo; WhatsApp statuses.</div>
-          <div><strong>Inbox &amp; Search:</strong> Read saved chats, search keywords, &amp; reply as yourself.</div>
-          <div><strong>Alerts Vault:</strong> Deleted/edited msgs, View Once vault, &amp; 1-tap Token Card mute.</div>
-          <div><strong>API Keys:</strong> Add/manage your free Gemini API keys &amp; live token usage.</div>
-        </div>
-      </details>
-    </section>
+    </div>
 
     <nav class="tabs" role="tablist" aria-label="Dashboard tabs">
       <button type="button" id="tab-btn-monitor" class="tab-btn active" role="tab" aria-selected="true" aria-controls="tab-monitor" onclick="switchTab('monitor')">
-        <span>Live Monitor</span>
+        <span>Monitor</span>
         <span id="bot-replies-tab-pill" class="tab-pill">0</span>
       </button>
-      <button type="button" id="tab-btn-settings" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-settings" onclick="switchTab('settings')">
-        <span>Prompt &amp; Groups</span>
-      </button>
-      <button type="button" id="tab-btn-contacts" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-contacts" onclick="switchTab('contacts')">
-        <span>Contacts &amp; Memory</span>
-        <span id="contacts-tab-pill" class="tab-pill">0</span>
+      <button type="button" id="tab-btn-inbox" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-inbox" onclick="switchTab('inbox')">
+        <span>Inbox</span>
       </button>
       <button type="button" id="tab-btn-statuses" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-statuses" onclick="switchTab('statuses')">
         <span>Statuses</span>
         <span id="statuses-tab-pill" class="tab-pill">OFF</span>
       </button>
-      <button type="button" id="tab-btn-inbox" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-inbox" onclick="switchTab('inbox')">
-        <span>Inbox &amp; Search</span>
-      </button>
       <button type="button" id="tab-btn-alerts" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-alerts" onclick="switchTab('alerts')">
-        <span>Alerts Vault</span>
+        <span>Alerts</span>
         <span id="alerts-tab-pill" class="tab-pill">0</span>
       </button>
-      <button type="button" id="tab-btn-keys" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-keys" onclick="switchTab('keys')">
-        <span>API Keys</span>
+      <button type="button" id="tab-btn-contacts" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-contacts" onclick="switchTab('contacts')">
+        <span>Contacts</span>
+        <span id="contacts-tab-pill" class="tab-pill">0</span>
+      </button>
+      <button type="button" id="tab-btn-settings" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-settings" onclick="switchTab('settings')">
+        <span>Settings</span>
         <span id="keys-tab-pill" class="tab-pill">0</span>
       </button>
     </nav>
 
     <div id="tab-monitor" class="tab-panel active" role="tabpanel" aria-labelledby="tab-btn-monitor">
+      <section class="parallax-hero" data-parallax-stage="monitor">
+        <img class="parallax-layer parallax-bg" data-depth="0.16" src="/assets/parallax/udo_bg.webp" alt="" aria-hidden="true" loading="eager" decoding="async" />
+        <img class="parallax-layer parallax-mid" data-depth="0.34" src="/assets/parallax/udo_mid.webp" alt="" aria-hidden="true" loading="eager" decoding="async" />
+        <img class="parallax-layer parallax-fg" data-depth="0.56" src="/assets/parallax/udo_fg.webp" alt="" aria-hidden="true" loading="eager" decoding="async" />
+        <div class="parallax-scrim" aria-hidden="true"></div>
+        <div class="parallax-content">
+          <div>
+            <div class="parallax-kicker">Nano Banana Studio &middot; 2.5D Parallax</div>
+            <h1 id="hero-title">Project Udo Live Monitor</h1>
+            <p id="hero-status-sub" class="parallax-sub">Direct Baileys WebSocket engine &middot; Unlimited replies &middot; Live activity monitor.</p>
+          </div>
+          <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+            <button type="button" class="btn-glass" onclick="refreshMonitor()">Refresh</button>
+            <button type="button" class="btn-glass" onclick="switchTab('settings', 'device')">Settings</button>
+          </div>
+        </div>
+      </section>
+
       <section class="kpi-grid">
         <div class="card">
           <div class="kpi-label">WhatsApp Line</div>
@@ -1480,48 +1663,6 @@
         <div class="card">
           <div class="kpi-label">Bot State</div>
           <div class="kpi-val" id="pause-state">Starting</div>
-        </div>
-      </section>
-
-      <section id="pair-section" class="card">
-        <h2>Link WhatsApp Device (QR or 8-Digit Code)</h2>
-        <p class="sub">Scan the QR on desktop or enter your phone number for an 8-digit WhatsApp pairing code.</p>
-        <div style="margin:0.65rem 0 0.9rem;display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;padding:0.65rem 0.8rem;border:1px solid rgba(255,255,255,0.1);border-radius:10px;background:rgba(255,255,255,0.02);">
-          <label for="companion-mode-select" style="font-size:0.84rem;font-weight:600;">Companion Mode:</label>
-          <select id="companion-mode-select" style="padding:0.35rem 0.55rem;border-radius:8px;background:#0d1117;color:#e6edf3;border:1px solid #30363d;">
-            <option value="web">Standard Web (Chrome &middot; Most Reliable)</option>
-            <option value="android">Android Companion (Experimental &middot; Try View-Once Capture)</option>
-          </select>
-          <button type="button" class="btn btn-sm" onclick="applyCompanionModeReset()">Apply &amp; Refresh QR</button>
-          <span class="sub" style="font-size:0.76rem;flex-basis:100%;margin:0;">WhatsApp blocks View Once media on Standard Web sessions (Udo still detects &amp; alerts Admin). Android Companion tries View Once extraction on personal accounts (<strong>QR Code scan only</strong> &mdash; WhatsApp rejects 8-digit pairing codes in Android mode with <code>400 bad-request</code>; switch back to Standard Web if linking hits 401/516).</span>
-        </div>
-        <div class="pair-grid">
-          <div class="pair-box qr-wrap">
-            <div class="kpi-label">Option 1 &middot; Scan QR Code</div>
-            <div id="qr-mode-badge" class="badge" style="margin:0.45rem auto 0.55rem;display:inline-block;font-size:0.76rem;">Active QR: Standard Web</div>
-            <img id="qr-img" src="" alt="WhatsApp QR Code" style="display:none;margin:0 auto;" />
-            <p id="qr-empty" class="sub">Waiting for QR image from Baileys worker...</p>
-            <p class="sub">WhatsApp &rarr; Linked Devices &rarr; Link a Device</p>
-          </div>
-
-          <div class="pair-box">
-            <div class="kpi-label">Option 2 &middot; 8-Digit Phone Code (Standard Web Only)</div>
-            <p id="pair-code-hint" class="sub">No second screen needed. Enter your number with country code (e.g. <code>2348012345678</code>).</p>
-            <div class="input-row">
-              <input type="text" id="pair-phone-input" placeholder="2348012345678" aria-label="WhatsApp phone number" />
-              <button type="button" id="btn-pair" class="btn btn-blue" onclick="requestPairingCode()">Get 8-Digit Code</button>
-            </div>
-            <div id="pair-status" class="notice"></div>
-            <div id="pair-error" class="notice err"></div>
-            <div id="pair-code-wrap" style="display:none;">
-              <div id="pair-code" class="code-box"></div>
-              <p id="pair-meta" class="sub" style="text-align:center;margin-top:0.4rem;"></p>
-              <div style="text-align:center;margin-top:0.45rem;">
-                <button type="button" class="btn" onclick="copyText(document.getElementById('pair-code').textContent)">Copy 8-Digit Code</button>
-              </div>
-            </div>
-            <p class="sub">WhatsApp &rarr; Linked Devices &rarr; Link with phone number instead</p>
-          </div>
         </div>
       </section>
 
@@ -1675,57 +1816,182 @@
           <div class="sub">Waiting for live events from Baileys worker...</div>
         </div>
       </section>
-
-      <section class="card">
-        <div class="card-head">
-          <div>
-            <h2>Quick Admin Commands &amp; Manual Reply Guard</h2>
-            <p id="cooldown-guard-desc" class="sub">Send from your admin chat or <strong>Message Yourself</strong> anytime once connected. When you reply manually, Udo cancels any duplicate reply and steps back briefly (15s in groups, 35s in DMs) &mdash; direct @mentions still get answered, and chatting in a group teaches Udo you engage there.</p>
-          </div>
-          <button type="button" class="btn btn-sm" onclick="switchTab('settings')">Customize Prompt &amp; Groups</button>
-        </div>
-        <div class="cmd-list">
-          <div class="cmd-row">
-            <code>udo summary it settings</code>
-            <span class="sub" style="flex:1 1 200px;">Grounded bullet catch-up of any group (add <code>12h</code> or <code>48h</code>, or just <code>udo summary</code> for all active groups).</span>
-            <button type="button" class="btn" onclick="copyText('udo summary it settings')">Copy</button>
-          </div>
-          <div class="cmd-row">
-            <code>udo promises</code>
-            <span class="sub" style="flex:1 1 200px;">View open promises &amp; reminders (add via <code>udo remind &lt;what&gt; &lt;when&gt;</code>, check off via <code>udo done #1</code>).</span>
-            <button type="button" class="btn" onclick="copyText('udo promises')">Copy</button>
-          </div>
-          <div class="cmd-row">
-            <code>udo tokens</code>
-            <span class="sub" style="flex:1 1 200px;">Generate &amp; send full Image, Audio/VN &amp; AI Token Usage Audit PDF directly to Admin.</span>
-            <button type="button" class="btn" onclick="copyText('udo tokens')">Copy</button>
-          </div>
-          <div class="cmd-row">
-            <code>udo ai news</code>
-            <span class="sub" style="flex:1 1 200px;">Fetch &amp; send a crisp bullet-point summary of the latest Google AI news right to Admin (or <code>udo ai news all</code> for Google + OpenAI + TechCrunch).</span>
-            <button type="button" class="btn" onclick="copyText('udo ai news')">Copy</button>
-          </div>
-          <div class="cmd-row">
-            <code>udo stop running</code>
-            <span class="sub" style="flex:1 1 200px;">Soft-sleep mode (keeps monitoring &amp; forwards alerts).</span>
-            <button type="button" class="btn" onclick="copyText('udo stop running')">Copy</button>
-          </div>
-          <div class="cmd-row">
-            <code>udo wake up</code>
-            <span class="sub" style="flex:1 1 200px;">Resume autonomous replies with natural typing animation.</span>
-            <button type="button" class="btn" onclick="copyText('udo wake up')">Copy</button>
-          </div>
-          <div class="cmd-row">
-            <code>udo i dey &lt;place&gt;</code>
-            <span class="sub" style="flex:1 1 200px;">Set a simple place (e.g. <code>udo i dey home</code>, <code>udo i dey lodge</code>, <code>udo i dey hilltop</code>).</span>
-            <button type="button" class="btn" onclick="copyText('udo i dey home')">Copy</button>
-          </div>
-        </div>
-      </section>
     </div>
 
     <div id="tab-settings" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-settings">
-      <section class="card">
+      <section class="parallax-hero parallax-compact" data-parallax-stage="settings">
+        <img class="parallax-layer parallax-bg" data-depth="0.14" src="/assets/parallax/udo_bg.webp" alt="" aria-hidden="true" loading="lazy" decoding="async" />
+        <img class="parallax-layer parallax-mid" data-depth="0.28" src="/assets/parallax/udo_mid.webp" alt="" aria-hidden="true" loading="lazy" decoding="async" />
+        <img class="parallax-layer parallax-fg" data-depth="0.46" src="/assets/parallax/udo_fg.webp" alt="" aria-hidden="true" loading="lazy" decoding="async" />
+        <div class="parallax-scrim" aria-hidden="true"></div>
+        <div class="parallax-content">
+          <div>
+            <div class="parallax-kicker">Project Udo Configuration</div>
+            <h2 style="color:#ffffff;font-size:1.28rem;font-weight:800;letter-spacing:-0.02em;line-height:1.2;margin:0;">Settings &amp; Setup</h2>
+            <p class="parallax-sub">Manage your linked device, bot persona, Gemini API keys, and built-in automations.</p>
+          </div>
+          <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+            <button type="button" class="btn-glass" onclick="switchTab('monitor')">&larr; Back to Monitor</button>
+          </div>
+        </div>
+      </section>
+
+      <nav class="settings-subnav" role="tablist" aria-label="Settings sections">
+        <button type="button" id="set-subbtn-device" class="settings-subbtn active" role="tab" aria-selected="true" aria-controls="set-sub-device" onclick="switchSettingsSection('device')">
+          <span>App &amp; Device</span>
+        </button>
+        <button type="button" id="set-subbtn-bot" class="settings-subbtn" role="tab" aria-selected="false" aria-controls="set-sub-bot" onclick="switchSettingsSection('bot')">
+          <span>Bot &amp; Prompt</span>
+        </button>
+        <button type="button" id="set-subbtn-keys" class="settings-subbtn" role="tab" aria-selected="false" aria-controls="set-sub-keys" onclick="switchSettingsSection('keys')">
+          <span>API Keys</span>
+          <span id="keys-sub-pill" class="tab-pill">0</span>
+        </button>
+        <button type="button" id="set-subbtn-automations" class="settings-subbtn" role="tab" aria-selected="false" aria-controls="set-sub-automations" onclick="switchSettingsSection('automations')">
+          <span>Automations</span>
+        </button>
+      </nav>
+
+      <div id="set-sub-device" class="settings-subpanel active" role="tabpanel" aria-labelledby="set-subbtn-device">
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h2>App &amp; Account</h2>
+              <p class="sub">Your personal Project workspace URL, Android APK companion, app name, and session controls.</p>
+            </div>
+            <button type="button" id="user-badge" class="badge ok" style="display:none;border:0;cursor:pointer;" title="Click to change your name (renames app to Project &lt;Name&gt;)" onclick="promptRenameUser()">@user &#9998;</button>
+          </div>
+          <div style="margin-top:0.55rem;display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+            <button type="button" id="app-link-pill" class="badge ok" style="cursor:pointer;border:0;" title="Click to copy your dynamic app link" onclick="copyDynamicLink()">/project-udo &middot; Copy Link</button>
+          </div>
+          <div class="setting-action-grid">
+            <a class="btn btn-blue" style="text-decoration:none;" href="https://github.com/daniyung07/autobot-bailey/releases/latest/download/ProjectUdo.apk">Android APK</a>
+            <button type="button" class="btn" onclick="promptRenameUser()">Rename App</button>
+            <button type="button" class="btn" onclick="refreshMonitor()">Refresh Status</button>
+            <button type="button" id="btn-logout" class="btn" style="display:none;" onclick="logout()">Sign Out</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h2>WhatsApp Connection &amp; Mode</h2>
+              <p id="settings-device-status" class="sub">Checking WhatsApp link status...</p>
+            </div>
+          </div>
+          <div class="setting-action-grid">
+            <button type="button" id="btn-relink-android" class="btn btn-primary" onclick="relinkAndroidCompanion()">Relink Android (View-Once)</button>
+            <button type="button" id="btn-reset-session" class="btn" onclick="resetSession()">New QR / Reset</button>
+            <button type="button" id="btn-toggle-pair-box" class="btn btn-blue" onclick="togglePairBoxInSettings()">Show QR / Pairing Code</button>
+          </div>
+        </section>
+
+        <section id="pair-section" class="card">
+          <h2>Link WhatsApp Device (QR or 8-Digit Code)</h2>
+          <p class="sub">Scan the QR on desktop or enter your phone number for an 8-digit WhatsApp pairing code.</p>
+          <div style="margin:0.65rem 0 0.9rem;display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;padding:0.65rem 0.8rem;border:1px solid rgba(255,255,255,0.1);border-radius:10px;background:rgba(255,255,255,0.02);">
+            <label for="companion-mode-select" style="font-size:0.84rem;font-weight:600;">Companion Mode:</label>
+            <select id="companion-mode-select" style="padding:0.35rem 0.55rem;border-radius:8px;background:#0d1117;color:#e6edf3;border:1px solid #30363d;">
+              <option value="web">Standard Web (Chrome &middot; Most Reliable)</option>
+              <option value="android">Android Companion (Experimental &middot; Try View-Once Capture)</option>
+            </select>
+            <button type="button" class="btn btn-sm" onclick="applyCompanionModeReset()">Apply &amp; Refresh QR</button>
+            <span class="sub" style="font-size:0.76rem;flex-basis:100%;margin:0;">WhatsApp blocks View Once media on Standard Web sessions (Udo still detects &amp; alerts Admin). Android Companion tries View Once extraction on personal accounts (<strong>QR Code scan only</strong> &mdash; WhatsApp rejects 8-digit pairing codes in Android mode with <code>400 bad-request</code>; switch back to Standard Web if linking hits 401/516).</span>
+          </div>
+          <div class="pair-grid">
+            <div class="pair-box qr-wrap">
+              <div class="kpi-label">Option 1 &middot; Scan QR Code</div>
+              <div id="qr-mode-badge" class="badge" style="margin:0.45rem auto 0.55rem;display:inline-block;font-size:0.76rem;">Active QR: Standard Web</div>
+              <img id="qr-img" src="" alt="WhatsApp QR Code" style="display:none;margin:0 auto;" />
+              <p id="qr-empty" class="sub">Waiting for QR image from Baileys worker...</p>
+              <p class="sub">WhatsApp &rarr; Linked Devices &rarr; Link a Device</p>
+            </div>
+
+            <div class="pair-box">
+              <div class="kpi-label">Option 2 &middot; 8-Digit Phone Code (Standard Web Only)</div>
+              <p id="pair-code-hint" class="sub">No second screen needed. Enter your number with country code (e.g. <code>2348012345678</code>).</p>
+              <div class="input-row">
+                <input type="text" id="pair-phone-input" placeholder="2348012345678" aria-label="WhatsApp phone number" />
+                <button type="button" id="btn-pair" class="btn btn-blue" onclick="requestPairingCode()">Get 8-Digit Code</button>
+              </div>
+              <div id="pair-status" class="notice"></div>
+              <div id="pair-error" class="notice err"></div>
+              <div id="pair-code-wrap" style="display:none;">
+                <div id="pair-code" class="code-box"></div>
+                <p id="pair-meta" class="sub" style="text-align:center;margin-top:0.4rem;"></p>
+                <div style="text-align:center;margin-top:0.45rem;">
+                  <button type="button" class="btn" onclick="copyText(document.getElementById('pair-code').textContent)">Copy 8-Digit Code</button>
+                </div>
+              </div>
+              <p class="sub">WhatsApp &rarr; Linked Devices &rarr; Link with phone number instead</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h2>Quick Admin Commands &amp; Manual Reply Guard</h2>
+              <p id="cooldown-guard-desc" class="sub">Send from your admin chat or <strong>Message Yourself</strong> anytime once connected. When you reply manually, Udo cancels any duplicate reply and steps back briefly (15s in groups, 35s in DMs) &mdash; direct @mentions still get answered, and chatting in a group teaches Udo you engage there.</p>
+            </div>
+            <button type="button" class="btn btn-sm" onclick="switchTab('settings', 'bot')">Customize Prompt &amp; Groups</button>
+          </div>
+          <div class="cmd-list">
+            <div class="cmd-row">
+              <code>udo summary it settings</code>
+              <span class="sub" style="flex:1 1 200px;">Grounded bullet catch-up of any group (add <code>12h</code> or <code>48h</code>, or just <code>udo summary</code> for all active groups).</span>
+              <button type="button" class="btn" onclick="copyText('udo summary it settings')">Copy</button>
+            </div>
+            <div class="cmd-row">
+              <code>udo promises</code>
+              <span class="sub" style="flex:1 1 200px;">View open promises &amp; reminders (add via <code>udo remind &lt;what&gt; &lt;when&gt;</code>, check off via <code>udo done #1</code>).</span>
+              <button type="button" class="btn" onclick="copyText('udo promises')">Copy</button>
+            </div>
+            <div class="cmd-row">
+              <code>udo tokens</code>
+              <span class="sub" style="flex:1 1 200px;">Generate &amp; send full Image, Audio/VN &amp; AI Token Usage Audit PDF directly to Admin.</span>
+              <button type="button" class="btn" onclick="copyText('udo tokens')">Copy</button>
+            </div>
+            <div class="cmd-row">
+              <code>udo ai news</code>
+              <span class="sub" style="flex:1 1 200px;">Fetch &amp; send a crisp bullet-point summary of the latest Google AI news right to Admin (or <code>udo ai news all</code> for Google + OpenAI + TechCrunch).</span>
+              <button type="button" class="btn" onclick="copyText('udo ai news')">Copy</button>
+            </div>
+            <div class="cmd-row">
+              <code>udo stop running</code>
+              <span class="sub" style="flex:1 1 200px;">Soft-sleep mode (keeps monitoring &amp; forwards alerts).</span>
+              <button type="button" class="btn" onclick="copyText('udo stop running')">Copy</button>
+            </div>
+            <div class="cmd-row">
+              <code>udo wake up</code>
+              <span class="sub" style="flex:1 1 200px;">Resume autonomous replies with natural typing animation.</span>
+              <button type="button" class="btn" onclick="copyText('udo wake up')">Copy</button>
+            </div>
+            <div class="cmd-row">
+              <code>udo i dey &lt;place&gt;</code>
+              <span class="sub" style="flex:1 1 200px;">Set a simple place (e.g. <code>udo i dey home</code>, <code>udo i dey lodge</code>, <code>udo i dey hilltop</code>).</span>
+              <button type="button" class="btn" onclick="copyText('udo i dey home')">Copy</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <details class="guide-collapse" open style="margin-top:0;">
+            <summary>📖 Quick Guide &mdash; What each tab does</summary>
+            <div class="guide-grid">
+              <div><strong>Monitor:</strong> WhatsApp link status, <strong>Bot Replies Feed</strong> (who Udo replied + 1-tap Follow Up), &amp; live GPS/location.</div>
+              <div><strong>Inbox:</strong> Read saved chats, search keywords, &amp; reply as yourself.</div>
+              <div><strong>Statuses:</strong> Silently view &amp; save contacts&rsquo; WhatsApp statuses.</div>
+              <div><strong>Alerts:</strong> Deleted/edited msgs, View Once vault, &amp; 1-tap Token Card mute.</div>
+              <div><strong>Contacts:</strong> Per-person rules (Normal / Mute / VIP) &amp; saved memory facts.</div>
+              <div><strong>Settings:</strong> App &amp; Device, Bot &amp; Prompt, API Keys, and Automations.</div>
+            </div>
+          </details>
+        </section>
+      </div>
+
+      <div id="set-sub-bot" class="settings-subpanel" role="tabpanel" aria-labelledby="set-subbtn-bot">
+        <section class="card">
         <div class="card-head">
           <div>
             <h2>Prompt &amp; Reply Settings</h2>
@@ -1913,6 +2179,94 @@
       <section class="card">
         <div class="card-head">
           <div>
+            <h2>Learned Groups &amp; Overrides</h2>
+            <p class="sub">Groups where you chat get marked <strong>Learned Active</strong> automatically; groups where you stay quiet stay <strong>Passive (Mentions Only)</strong>. Override any group below.</p>
+          </div>
+          <button type="button" class="btn btn-sm" onclick="loadGroups()">Refresh Groups</button>
+        </div>
+
+        <div class="input-row" style="margin-top:0.8rem;">
+          <input type="text" id="group-search" placeholder="Search groups by name..." aria-label="Search groups" oninput="renderGroups()" />
+        </div>
+        <div id="groups-summary" class="sub" style="margin-top:0.55rem;">Loading WhatsApp groups...</div>
+        <div id="groups-feedback" class="notice ok" style="margin-top:0.55rem;"></div>
+        <div id="groups-error" class="notice err" style="margin-top:0.55rem;"></div>
+        <div id="groups-list" class="group-list">
+          <div class="empty-box">Loading learned group engagement...</div>
+        </div>
+      </section>
+      </div>
+
+      <div id="set-sub-keys" class="settings-subpanel" role="tabpanel" aria-labelledby="set-subbtn-keys">
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h2>Add Gemini API Keys</h2>
+              <p class="sub">Paste one or multiple keys (one per line or comma-separated). They activate immediately with auto-rotation &mdash; no restart or re-pair needed.</p>
+            </div>
+            <span id="keys-pool-badge" class="badge err">0 ACTIVE</span>
+          </div>
+
+          <div class="key-form">
+            <div class="field-group">
+              <label class="field-label" for="keys-input">Gemini API Key(s) <span>&mdash; paste 1 or more (AQ.&hellip; or AIza&hellip;), one per line or comma-separated</span></label>
+              <textarea
+                id="keys-input"
+                rows="4"
+                placeholder="AQ.Ab8RN...&#10;AIzaSy..."
+                aria-label="Gemini API keys"
+                autocomplete="off"
+                spellcheck="false"
+                autocapitalize="off"
+              ></textarea>
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="keys-label">Label <span>(optional &mdash; e.g. Main, Backup)</span></label>
+              <input
+                type="text"
+                id="keys-label"
+                placeholder="e.g. Main Free Tier"
+                aria-label="Optional API key label"
+                autocomplete="off"
+              />
+            </div>
+            <div class="input-row">
+              <button type="button" id="btn-add-keys" class="btn btn-primary" onclick="addApiKeys()">Add API Keys</button>
+              <button type="button" class="btn" onclick="clearKeysInput()">Clear</button>
+            </div>
+            <div id="keys-status" class="notice ok"></div>
+            <div id="keys-error" class="notice err"></div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h2>Active Rotation Pool</h2>
+              <p id="keys-pool-meta" class="sub">Keys rotate automatically when quota is hit. Delete any key at will.</p>
+            </div>
+            <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm" onclick="loadKeys()">Refresh</button>
+              <button type="button" id="btn-clear-keys" class="btn btn-danger btn-sm" style="display:none;" onclick="clearAllApiKeys()">Delete All</button>
+            </div>
+          </div>
+
+          <div id="keys-last-error" class="notice err" style="margin-top:0.75rem;"></div>
+
+          <div id="keys-list" class="key-list">
+            <div class="empty-box">Loading configured API keys...</div>
+          </div>
+
+          <p class="sub" style="margin-top:0.85rem;">
+            Full keys are masked after saving so they are never exposed back to the browser. Saved keys, your WhatsApp login, location, and chat memory are stored under your unique account on the persistent Railway volume.
+          </p>
+        </section>
+      </div>
+
+      <div id="set-sub-automations" class="settings-subpanel" role="tabpanel" aria-labelledby="set-subbtn-automations">
+      <section class="card">
+        <div class="card-head">
+          <div>
             <h2>🗞️ Daily AI News Briefing (Built-In)</h2>
             <p class="sub">Runs natively inside Project Udo 24/7 (no external Antigravity automation or network blocks). Fetches official AI feeds &amp; sends crisp bullet points straight to <code>Nexus-prime</code>.</p>
           </div>
@@ -2045,26 +2399,7 @@
           <div id="auto-error" class="notice err"></div>
         </div>
       </section>
-
-      <section class="card">
-        <div class="card-head">
-          <div>
-            <h2>Learned Groups &amp; Overrides</h2>
-            <p class="sub">Groups where you chat get marked <strong>Learned Active</strong> automatically; groups where you stay quiet stay <strong>Passive (Mentions Only)</strong>. Override any group below.</p>
-          </div>
-          <button type="button" class="btn btn-sm" onclick="loadGroups()">Refresh Groups</button>
-        </div>
-
-        <div class="input-row" style="margin-top:0.8rem;">
-          <input type="text" id="group-search" placeholder="Search groups by name..." aria-label="Search groups" oninput="renderGroups()" />
-        </div>
-        <div id="groups-summary" class="sub" style="margin-top:0.55rem;">Loading WhatsApp groups...</div>
-        <div id="groups-feedback" class="notice ok" style="margin-top:0.55rem;"></div>
-        <div id="groups-error" class="notice err" style="margin-top:0.55rem;"></div>
-        <div id="groups-list" class="group-list">
-          <div class="empty-box">Loading learned group engagement...</div>
-        </div>
-      </section>
+      </div>
     </div>
 
     <div id="tab-contacts" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-contacts">
@@ -2353,72 +2688,6 @@
         </div>
       </section>
     </div>
-
-    <div id="tab-keys" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-keys">
-      <section class="card">
-        <div class="card-head">
-          <div>
-            <h2>Add Gemini API Keys</h2>
-            <p class="sub">Paste one or multiple keys (one per line or comma-separated). They activate immediately with auto-rotation &mdash; no restart or re-pair needed.</p>
-          </div>
-          <span id="keys-pool-badge" class="badge err">0 ACTIVE</span>
-        </div>
-
-        <div class="key-form">
-          <div class="field-group">
-            <label class="field-label" for="keys-input">Gemini API Key(s) <span>&mdash; paste 1 or more (AQ.&hellip; or AIza&hellip;), one per line or comma-separated</span></label>
-            <textarea
-              id="keys-input"
-              rows="4"
-              placeholder="AQ.Ab8RN...&#10;AIzaSy..."
-              aria-label="Gemini API keys"
-              autocomplete="off"
-              spellcheck="false"
-              autocapitalize="off"
-            ></textarea>
-          </div>
-          <div class="field-group">
-            <label class="field-label" for="keys-label">Label <span>(optional &mdash; e.g. Main, Backup)</span></label>
-            <input
-              type="text"
-              id="keys-label"
-              placeholder="e.g. Main Free Tier"
-              aria-label="Optional API key label"
-              autocomplete="off"
-            />
-          </div>
-          <div class="input-row">
-            <button type="button" id="btn-add-keys" class="btn btn-primary" onclick="addApiKeys()">Add API Keys</button>
-            <button type="button" class="btn" onclick="clearKeysInput()">Clear</button>
-          </div>
-          <div id="keys-status" class="notice ok"></div>
-          <div id="keys-error" class="notice err"></div>
-        </div>
-      </section>
-
-      <section class="card">
-        <div class="card-head">
-          <div>
-            <h2>Active Rotation Pool</h2>
-            <p id="keys-pool-meta" class="sub">Keys rotate automatically when quota is hit. Delete any key at will.</p>
-          </div>
-          <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
-            <button type="button" class="btn btn-sm" onclick="loadKeys()">Refresh</button>
-            <button type="button" id="btn-clear-keys" class="btn btn-danger btn-sm" style="display:none;" onclick="clearAllApiKeys()">Delete All</button>
-          </div>
-        </div>
-
-        <div id="keys-last-error" class="notice err" style="margin-top:0.75rem;"></div>
-
-        <div id="keys-list" class="key-list">
-          <div class="empty-box">Loading configured API keys...</div>
-        </div>
-
-        <p class="sub" style="margin-top:0.85rem;">
-          Full keys are masked after saving so they are never exposed back to the browser. Saved keys, your WhatsApp login, location, and chat memory are stored under your unique account on the persistent Railway volume.
-        </p>
-      </section>
-    </div>
   </main>
 
   <footer>
@@ -2434,6 +2703,9 @@
     let lastQrBlobUrl = '';
     let pairInFlight = false;
     let activeTab = 'monitor';
+    let activeSettingsSection = 'device';
+    let lastNonSettingsTab = 'monitor';
+    let manualPairExpanded = false;
     let lastKnownKeysCount = null;
     let keysBusy = false;
     let clearAllArmed = false;
@@ -2465,7 +2737,7 @@
 
     function getProjectNameFromUrl() {
       if (location.protocol === 'file:') return '';
-      const m = String(location.pathname || '').match(/^\/project-([a-z0-9][a-z0-9\-]{0,48})\/?$/i);
+      const m = String(location.pathname || '').match(/^\/project-([a-z0-9][a-z0-9\-]{0,48})(?:\/settings)?\/?$/i);
       if (!m) return '';
       const words = m[1].split('-').filter(Boolean);
       if (!words.length) return '';
@@ -2489,7 +2761,7 @@
         ? getProjectPath(user)
         : (urlBrand ? ('/' + getProjectSlug({ display_name: urlBrand })) : '/project-udo');
 
-      document.title = appName + ' — Live Monitor';
+      document.title = appName + (activeTab === 'settings' ? ' — Settings' : ' — Live Monitor');
       const brandEl = document.getElementById('brand-title');
       if (brandEl) brandEl.textContent = appName;
       const heroEl = document.getElementById('hero-title');
@@ -2508,8 +2780,11 @@
       }
       if (user && location.protocol !== 'file:') {
         try {
-          const targetUrl = appPath + (location.hash || '');
-          if (location.pathname !== appPath) {
+          const cleanNow = String(location.pathname || '').replace(/\/+$/, '');
+          const onSettings = activeTab === 'settings' || cleanNow === '/settings' || cleanNow.endsWith('/settings');
+          const desiredPath = onSettings ? (appPath + '/settings') : appPath;
+          const targetUrl = desiredPath + (location.hash || '');
+          if (location.pathname !== desiredPath) {
             window.history.replaceState(null, '', targetUrl);
           }
         } catch (e) {}
@@ -2610,10 +2885,16 @@
       applyDynamicAppBranding(null);
       document.getElementById('auth-screen').style.display = 'block';
       document.getElementById('app-shell').style.display = 'none';
-      document.getElementById('user-badge').style.display = 'none';
-      document.getElementById('status-badge').style.display = 'none';
-      document.getElementById('btn-toggle').style.display = 'none';
-      document.getElementById('btn-logout').style.display = 'none';
+      const uBadge = document.getElementById('user-badge');
+      if (uBadge) uBadge.style.display = 'none';
+      const statusBadge = document.getElementById('status-badge');
+      if (statusBadge) statusBadge.style.display = 'none';
+      const toggleBtn = document.getElementById('btn-toggle');
+      if (toggleBtn) toggleBtn.style.display = 'none';
+      const navSetBtn = document.getElementById('btn-nav-settings');
+      if (navSetBtn) navSetBtn.style.display = 'none';
+      const logoutBtn = document.getElementById('btn-logout');
+      if (logoutBtn) logoutBtn.style.display = 'none';
       setAuthMode(hasUsers ? 'login' : 'register');
       if (!hasUsers) {
         document.getElementById('auth-sub').textContent = 'Create your first account (Bot Owner). Your name sets the app title (Project <Name>), and your location, saved places, API keys, and WhatsApp session stay saved under your account.';
@@ -2623,25 +2904,35 @@
     }
 
     function showAppShell(user) {
+      const cleanPath = String(location.pathname || '').replace(/\/+$/, '');
+      const isSettingsPath = cleanPath === '/settings' || cleanPath.endsWith('/settings');
       currentUser = user;
       applyDynamicAppBranding(user);
       document.getElementById('auth-screen').style.display = 'none';
       document.getElementById('app-shell').style.display = 'flex';
       const uBadge = document.getElementById('user-badge');
-      uBadge.style.display = 'inline-flex';
-      document.getElementById('status-badge').style.display = 'inline-flex';
-      document.getElementById('btn-logout').style.display = 'inline-flex';
+      if (uBadge) uBadge.style.display = 'inline-flex';
+      const statusBadge = document.getElementById('status-badge');
+      if (statusBadge) statusBadge.style.display = 'inline-flex';
+      const navSetBtn = document.getElementById('btn-nav-settings');
+      if (navSetBtn) navSetBtn.style.display = 'inline-flex';
+      const logoutBtn = document.getElementById('btn-logout');
+      if (logoutBtn) logoutBtn.style.display = 'inline-flex';
       const isOwner = user.role === 'owner';
-      document.getElementById('btn-toggle').style.display = isOwner ? 'inline-flex' : 'none';
+      const toggleBtn = document.getElementById('btn-toggle');
+      if (toggleBtn) toggleBtn.style.display = isOwner ? 'inline-flex' : 'none';
       const resetBtn = document.getElementById('btn-reset-session');
       if (resetBtn) resetBtn.style.display = isOwner ? 'inline-flex' : 'none';
 
-      if (location.hash === '#keys') switchTab('keys');
-      else if (location.hash === '#settings') switchTab('settings');
+      if (location.hash === '#keys') switchTab('settings', 'keys');
+      else if (location.hash === '#settings-bot') switchTab('settings', 'bot');
+      else if (location.hash === '#settings-automations') switchTab('settings', 'automations');
+      else if (location.hash === '#settings' || isSettingsPath) switchTab('settings', 'device');
       else if (location.hash === '#contacts') switchTab('contacts');
       else if (location.hash === '#statuses') switchTab('statuses');
       else if (location.hash === '#inbox') switchTab('inbox');
       else if (location.hash === '#alerts') switchTab('alerts');
+      else switchTab('monitor');
       loadContacts(true);
       loadStatuses(true);
       loadAlerts(true);
@@ -2781,12 +3072,19 @@
       return String(s || '').replace(/[&<>"]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[m]));
     }
 
+    let hasMonitorSnapshot = false;
+
     function updateKeyCountPill(count) {
       const n = Number(count || 0);
       const pill = document.getElementById('keys-tab-pill');
       if (pill) {
         pill.textContent = String(n);
         pill.className = 'tab-pill ' + (n > 0 ? 'ok' : 'err');
+      }
+      const subPill = document.getElementById('keys-sub-pill');
+      if (subPill) {
+        subPill.textContent = String(n);
+        subPill.className = 'tab-pill ' + (n > 0 ? 'ok' : 'err');
       }
       const poolBadge = document.getElementById('keys-pool-badge');
       if (poolBadge) {
@@ -2795,9 +3093,74 @@
       }
     }
 
-    function switchTab(tab) {
-      activeTab = (tab === 'keys' || tab === 'settings' || tab === 'contacts' || tab === 'statuses' || tab === 'inbox' || tab === 'alerts') ? tab : 'monitor';
-      const tabs = ['monitor', 'settings', 'contacts', 'statuses', 'inbox', 'alerts', 'keys'];
+    function switchSettingsSection(sec) {
+      const sections = ['device', 'bot', 'keys', 'automations'];
+      const target = sections.includes(sec) ? sec : 'device';
+      activeSettingsSection = target;
+      for (const s of sections) {
+        const btn = document.getElementById('set-subbtn-' + s);
+        const panel = document.getElementById('set-sub-' + s);
+        const on = s === target;
+        if (btn) {
+          btn.classList.toggle('active', on);
+          btn.setAttribute('aria-selected', on ? 'true' : 'false');
+        }
+        if (panel) {
+          panel.classList.toggle('active', on);
+        }
+      }
+      if (activeTab === 'settings') {
+        try {
+          const basePath = (currentUser && location.protocol !== 'file:') ? getProjectPath(currentUser) : '';
+          const targetPath = (location.protocol !== 'file:' && basePath) ? (basePath + '/settings') : '';
+          const targetHash = target === 'keys' ? '#keys' : ('#' + (target === 'device' ? 'settings' : 'settings-' + target));
+          history.replaceState(null, '', targetPath + targetHash);
+        } catch (e) {}
+        if (target === 'keys') {
+          loadKeys();
+        } else if (target === 'bot') {
+          loadBotSettings();
+          loadGroups();
+        } else if (target === 'automations') {
+          loadAutomationConfig();
+          loadGroupDigestConfig();
+        }
+        if (typeof scheduleParallaxUpdate === 'function') {
+          scheduleParallaxUpdate();
+        }
+      }
+    }
+
+    function toggleHeaderSettings() {
+      if (activeTab === 'settings') {
+        switchTab(lastNonSettingsTab || 'monitor');
+      } else {
+        switchTab('settings', activeSettingsSection || 'device');
+      }
+    }
+
+    function togglePairBoxInSettings() {
+      manualPairExpanded = !manualPairExpanded;
+      const pairSec = document.getElementById('pair-section');
+      const togglePairBtn = document.getElementById('btn-toggle-pair-box');
+      if (pairSec) pairSec.style.display = (manualPairExpanded || !lastWorkerConnected) ? 'block' : 'none';
+      if (togglePairBtn) togglePairBtn.textContent = manualPairExpanded ? 'Hide QR / Pairing Code' : 'Show QR / Pairing Code';
+      if (manualPairExpanded) refreshMonitor();
+    }
+
+    function switchTab(tab, settingsSubSection) {
+      if (tab === 'keys') {
+        tab = 'settings';
+        settingsSubSection = settingsSubSection || 'keys';
+      }
+      const tabs = ['monitor', 'inbox', 'statuses', 'alerts', 'contacts', 'settings'];
+      const nextTab = tabs.includes(tab) ? tab : 'monitor';
+      if (nextTab === 'settings' && activeTab !== 'settings') {
+        lastNonSettingsTab = activeTab || 'monitor';
+      } else if (nextTab !== 'settings') {
+        lastNonSettingsTab = nextTab;
+      }
+      activeTab = nextTab;
       for (const t of tabs) {
         const btn = document.getElementById('tab-btn-' + t);
         const panel = document.getElementById('tab-' + t);
@@ -2810,18 +3173,27 @@
           panel.classList.toggle('active', on);
         }
       }
-      try {
-        const basePath = (currentUser && location.protocol !== 'file:') ? getProjectPath(currentUser) : '';
-        history.replaceState(null, '', basePath + '#' + activeTab);
-      } catch (e) {}
-      if (activeTab === 'keys') {
-        loadKeys();
-      } else if (activeTab === 'settings') {
-        loadBotSettings();
-        loadAutomationConfig();
-        loadGroupDigestConfig();
-        loadGroups();
-      } else if (activeTab === 'contacts') {
+      const navSetBtn = document.getElementById('btn-nav-settings');
+      if (navSetBtn) {
+        navSetBtn.classList.toggle('active', activeTab === 'settings');
+        navSetBtn.setAttribute('aria-pressed', activeTab === 'settings' ? 'true' : 'false');
+      }
+      const discBanner = document.getElementById('disconnected-link-banner');
+      if (discBanner) {
+        discBanner.style.display = (hasMonitorSnapshot && !lastWorkerConnected && activeTab !== 'settings') ? 'block' : 'none';
+      }
+      if (currentUser) {
+        document.title = getProjectAppName(currentUser) + (activeTab === 'settings' ? ' — Settings' : ' — Live Monitor');
+      }
+      if (activeTab === 'settings') {
+        switchSettingsSection(settingsSubSection || activeSettingsSection || 'device');
+      } else {
+        try {
+          const basePath = (currentUser && location.protocol !== 'file:') ? getProjectPath(currentUser) : '';
+          history.replaceState(null, '', basePath + '#' + activeTab);
+        } catch (e) {}
+      }
+      if (activeTab === 'contacts') {
         loadContacts();
       } else if (activeTab === 'statuses') {
         loadStatuses(false);
@@ -2832,6 +3204,9 @@
       } else if (activeTab === 'monitor') {
         loadBotReplies(true);
         loadCommitments(true);
+      }
+      if (typeof scheduleParallaxUpdate === 'function') {
+        scheduleParallaxUpdate();
       }
     }
 
@@ -3323,6 +3698,7 @@
         companionModeTouched = true;
         pendingCompanionMode = companion_mode;
         pendingCompanionModeUntil = Date.now() + 20000;
+        manualPairExpanded = true;
         updateCompanionPairUi();
         setQrModeBadge(companion_mode, true);
 
@@ -3363,7 +3739,8 @@
           : 'Disconnect the current Standard Web session and generate an Android Companion QR for View-Once capture? (Scan the new QR using WhatsApp → Linked Devices.)';
         if (!window.confirm(msg)) return;
       }
-      if (typeof switchTab === 'function') switchTab('monitor');
+      manualPairExpanded = true;
+      if (typeof switchTab === 'function') switchTab('settings', 'device');
       await resetSession('android');
       const pairSec = document.getElementById('pair-section');
       if (pairSec) pairSec.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -4764,6 +5141,7 @@
             companionModeTouched = false;
           }
         }
+        hasMonitorSnapshot = true;
         lastWorkerConnected = Boolean(w.connected);
         lastWorkerMode = activeMode;
         if (modeEl) {
@@ -4812,6 +5190,23 @@
           ? `Paused (${d.pause_mode})`
           : (pacer.quiet_hours_active ? 'Quiet Hours' : (w.connected ? 'Active' : 'Waiting Link'));
 
+        const heroSub = document.getElementById('hero-status-sub');
+        if (heroSub) {
+          heroSub.textContent = w.connected
+            ? `Connected as ${w.phone || 'Linked'} · ${activeMode === 'android' ? 'Android Companion (View-Once)' : 'Standard Web'} · ${isPaused ? 'Paused' : 'Live & Autonomous'}`
+            : `WhatsApp status: ${st} · Open Settings → App & Device to pair.`;
+        }
+        const devStatusEl = document.getElementById('settings-device-status');
+        if (devStatusEl) {
+          devStatusEl.textContent = w.connected
+            ? `Connected as ${w.phone || 'Linked'} (${activeMode === 'android' ? 'Android Companion' : 'Standard Web'}).`
+            : `Not linked (${st}). Use QR code or 8-digit pairing code below.`;
+        }
+        const discBanner = document.getElementById('disconnected-link-banner');
+        if (discBanner) {
+          discBanner.style.display = (!w.connected && activeTab !== 'settings') ? 'block' : 'none';
+        }
+
         const btn = document.getElementById('btn-toggle');
         btn.textContent = isPaused ? 'Resume Bot' : 'Pause Bot';
         btn.className = isPaused ? 'btn btn-blue' : 'btn btn-primary';
@@ -4823,7 +5218,7 @@
           ? d.api_keys_count
           : (d.api_keys_configured ? 1 : 0);
         updateKeyCountPill(keysCount);
-        if (activeTab === 'keys' && lastKnownKeysCount !== keysCount && !keysBusy) {
+        if (activeTab === 'settings' && activeSettingsSection === 'keys' && lastKnownKeysCount !== keysCount && !keysBusy) {
           loadKeys(true);
         }
 
@@ -4837,9 +5232,18 @@
         const errEl = document.getElementById('pair-error');
 
         const switchingMode = Boolean(pendingCompanionMode && activeMode !== pendingCompanionMode);
+        const togglePairBtn = document.getElementById('btn-toggle-pair-box');
         if (w.connected && !pendingCompanionMode) {
-          pairSec.style.display = 'none';
+          if (togglePairBtn) {
+            togglePairBtn.style.display = 'inline-flex';
+            togglePairBtn.textContent = manualPairExpanded ? 'Hide QR / Pairing Code' : 'Show QR / Pairing Code';
+          }
+          pairSec.style.display = manualPairExpanded ? 'block' : 'none';
+          if (manualPairExpanded) {
+            setQrModeBadge(activeMode, false);
+          }
         } else {
+          if (togglePairBtn) togglePairBtn.style.display = 'none';
           pairSec.style.display = 'block';
           setQrModeBadge(switchingMode ? pendingCompanionMode : activeMode, switchingMode);
           if (!pairInFlight) {
@@ -6375,15 +6779,82 @@
       }
     }
 
+    const parallaxPointer = new WeakMap();
+    let parallaxRafId = 0;
+
+    function applyParallaxTransforms() {
+      parallaxRafId = 0;
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const vh = window.innerHeight || 800;
+      const stages = document.querySelectorAll('[data-parallax-stage]');
+      for (const stage of stages) {
+        if (stage.offsetParent === null) continue;
+        const rect = stage.getBoundingClientRect();
+        const centerNorm = Math.max(-1, Math.min(1, ((rect.top + rect.height * 0.5) - vh * 0.5) / (vh * 0.75)));
+        const ptr = parallaxPointer.get(stage) || { x: 0, y: 0 };
+        const layers = stage.querySelectorAll('.parallax-layer[data-depth]');
+        for (const layer of layers) {
+          const depth = Math.max(0, Math.min(1, parseFloat(layer.getAttribute('data-depth') || '0.2') || 0.2));
+          const tx = Math.max(-18, Math.min(18, ptr.x * depth * 22));
+          const ty = Math.max(-20, Math.min(20, centerNorm * depth * 26 + ptr.y * depth * 14));
+          layer.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(1.04)`;
+        }
+      }
+    }
+
+    function scheduleParallaxUpdate() {
+      if (parallaxRafId) return;
+      if (window.requestAnimationFrame) {
+        parallaxRafId = window.requestAnimationFrame(applyParallaxTransforms);
+      } else {
+        applyParallaxTransforms();
+      }
+    }
+
+    function initParallaxStages() {
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const stages = document.querySelectorAll('[data-parallax-stage]');
+      for (const stage of stages) {
+        if (stage.dataset.parallaxBound === '1') continue;
+        stage.dataset.parallaxBound = '1';
+        stage.addEventListener('pointermove', (e) => {
+          if (e.pointerType === 'touch') return;
+          const r = stage.getBoundingClientRect();
+          if (!r.width || !r.height) return;
+          const nx = Math.max(-1, Math.min(1, ((e.clientX - r.left) / r.width - 0.5) * 2));
+          const ny = Math.max(-1, Math.min(1, ((e.clientY - r.top) / r.height - 0.5) * 2));
+          parallaxPointer.set(stage, { x: nx, y: ny });
+          scheduleParallaxUpdate();
+        });
+        stage.addEventListener('pointerleave', () => {
+          parallaxPointer.set(stage, { x: 0, y: 0 });
+          scheduleParallaxUpdate();
+        });
+      }
+      window.addEventListener('scroll', scheduleParallaxUpdate, { passive: true });
+      window.addEventListener('resize', scheduleParallaxUpdate, { passive: true });
+      scheduleParallaxUpdate();
+    }
+
     window.addEventListener('hashchange', () => {
       const h = (location.hash || '').replace(/^#/, '').trim();
-      if (['monitor', 'settings', 'contacts', 'statuses', 'inbox', 'alerts', 'keys'].includes(h)) {
+      if (h === 'keys') {
+        switchTab('settings', 'keys');
+      } else if (h === 'settings-device' || h === 'settings') {
+        switchTab('settings', 'device');
+      } else if (h === 'settings-bot') {
+        switchTab('settings', 'bot');
+      } else if (h === 'settings-automations') {
+        switchTab('settings', 'automations');
+      } else if (['monitor', 'contacts', 'statuses', 'inbox', 'alerts'].includes(h)) {
         switchTab(h);
       }
     });
 
+    initParallaxStages();
     initAuth().then(() => {
       if (activeTab === 'monitor') loadCommitments(true);
+      scheduleParallaxUpdate();
     }).catch(() => {});
   </script>
 </body>

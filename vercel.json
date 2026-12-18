@@ -1,9 +1,12 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "buildCommand": "mkdir -p .vercel_public && cp index.html .vercel_public/index.html",
+  "buildCommand": "mkdir -p .vercel_public && cp index.html .vercel_public/index.html && cp -r assets .vercel_public/assets",
   "outputDirectory": ".vercel_public",
   "rewrites": [
+    { "source": "/settings", "destination": "/index.html" },
+    { "source": "/project-:slug", "destination": "/index.html" },
+    { "source": "/project-:slug/settings", "destination": "/index.html" },
     { "source": "/health", "destination": "https://autobot-web-production-215cee2a.up.railway.app/health" },
     { "source": "/qr.png", "destination": "https://autobot-web-production-215cee2a.up.railway.app/qr.png" },
     { "source": "/api/:path*", "destination": "https://autobot-web-production-215cee2a.up.railway.app/api/:path*" }
