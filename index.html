@@ -636,6 +636,28 @@
       display: flex;
     }
 
+    @keyframes udoSlideInRight {
+      from { opacity: 0.48; transform: translate3d(26px, 0, 0); }
+      to { opacity: 1; transform: translate3d(0, 0, 0); }
+    }
+
+    @keyframes udoSlideInLeft {
+      from { opacity: 0.48; transform: translate3d(-26px, 0, 0); }
+      to { opacity: 1; transform: translate3d(0, 0, 0); }
+    }
+
+    .udo-anim-from-right {
+      animation: udoSlideInRight 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+
+    .udo-anim-from-left {
+      animation: udoSlideInLeft 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .udo-anim-from-right, .udo-anim-from-left { animation: none; }
+    }
+
     textarea {
       width: 100%;
       min-height: 112px;
@@ -3101,6 +3123,9 @@
     const parallaxPointer = new WeakMap();
     const parallaxTilt = { x: 0, y: 0 };
     let parallaxRafId = 0;
+    const udoNavHistory = [];
+    let udoNavInitialized = false;
+    let udoApplyingHistory = false;
 
     function getProjectAppName(user) {
       const raw = user ? String(user.display_name || user.username || '').trim() : '';
@@ -3312,15 +3337,18 @@
       const resetBtn = document.getElementById('btn-reset-session');
       if (resetBtn) resetBtn.style.display = isOwner ? 'inline-flex' : 'none';
 
-      if (location.hash === '#keys') switchTab('settings', 'keys');
-      else if (location.hash === '#settings-bot') switchTab('settings', 'bot');
-      else if (location.hash === '#settings-automations') switchTab('settings', 'automations');
-      else if (location.hash === '#settings' || isSettingsPath) switchTab('settings', 'device');
-      else if (location.hash === '#contacts') switchTab('contacts');
-      else if (location.hash === '#statuses') switchTab('statuses');
-      else if (location.hash === '#inbox') switchTab('inbox');
-      else if (location.hash === '#alerts') switchTab('alerts');
-      else switchTab('monitor');
+      udoNavHistory.length = 0;
+      udoNavInitialized = false;
+      if (location.hash === '#keys') switchTab('settings', 'keys', { skipHistory: true });
+      else if (location.hash === '#settings-bot') switchTab('settings', 'bot', { skipHistory: true });
+      else if (location.hash === '#settings-automations') switchTab('settings', 'automations', { skipHistory: true });
+      else if (location.hash === '#settings' || isSettingsPath) switchTab('settings', 'device', { skipHistory: true });
+      else if (location.hash === '#contacts') switchTab('contacts', null, { skipHistory: true });
+      else if (location.hash === '#statuses') switchTab('statuses', null, { skipHistory: true });
+      else if (location.hash === '#inbox') switchTab('inbox', null, { skipHistory: true });
+      else if (location.hash === '#alerts') switchTab('alerts', null, { skipHistory: true });
+      else switchTab('monitor', null, { skipHistory: true });
+      udoNavInitialized = true;
       loadContacts(true);
       loadStatuses(true);
       loadAlerts(true);
@@ -3533,9 +3561,62 @@
       }
     }
 
-    function switchSettingsSection(sec) {
+    function getCurrentNavState() {
+      const inboxLayout = document.getElementById('inbox-layout');
+      const threadOpen = activeTab === 'inbox' && Boolean(inboxLayout && inboxLayout.classList.contains('thread-open') && activeInboxChat);
+      return {
+        tab: activeTab || 'monitor',
+        sub: activeTab === 'settings' ? (activeSettingsSection || 'device') : '',
+        inboxChat: threadOpen ? String(activeInboxChat || '') : '',
+        inboxJid: threadOpen ? String(activeInboxJid || '') : '',
+        inboxIsGroup: threadOpen ? Boolean(activeInboxIsGroup) : false,
+      };
+    }
+
+    function navStatesEqual(a, b) {
+      if (!a || !b) return false;
+      return a.tab === b.tab && (a.sub || '') === (b.sub || '') && (a.inboxChat || '') === (b.inboxChat || '');
+    }
+
+    function pushNavHistoryStep(prevState, nextState) {
+      if (udoApplyingHistory || !udoNavInitialized) return;
+      if (!prevState || navStatesEqual(prevState, nextState)) return;
+      const top = udoNavHistory[udoNavHistory.length - 1];
+      if (!top || !navStatesEqual(top, prevState)) {
+        udoNavHistory.push(prevState);
+        if (udoNavHistory.length > 40) udoNavHistory.shift();
+      }
+    }
+
+    function syncBrowserHistoryUrl(targetUrl, stateObj, skipPush) {
+      try {
+        const inNativeApp = document.body.classList.contains('in-native-app');
+        if (!inNativeApp && !skipPush && udoNavInitialized && !udoApplyingHistory) {
+          history.pushState({ udoNav: true, state: stateObj }, '', targetUrl);
+        } else {
+          history.replaceState({ udoNav: true, state: stateObj }, '', targetUrl);
+        }
+      } catch (e) {}
+    }
+
+    function triggerPanelSlideAnim(el, animDir) {
+      if (!el || !animDir) return;
+      el.classList.remove('udo-anim-from-right', 'udo-anim-from-left');
+      void el.offsetWidth;
+      el.classList.add(animDir === 'left' ? 'udo-anim-from-right' : 'udo-anim-from-left');
+      setTimeout(() => {
+        el.classList.remove('udo-anim-from-right', 'udo-anim-from-left');
+      }, 240);
+    }
+
+    function switchSettingsSection(sec, opts) {
+      const options = opts || {};
       const sections = ['device', 'bot', 'keys', 'automations'];
       const target = sections.includes(sec) ? sec : 'device';
+      const prevState = getCurrentNavState();
+      if (!options.fromBack && !options.skipHistory && activeTab === 'settings' && target !== activeSettingsSection) {
+        pushNavHistoryStep(prevState, { tab: 'settings', sub: target, inboxChat: '' });
+      }
       activeSettingsSection = target;
       for (const s of sections) {
         const btn = document.getElementById('set-subbtn-' + s);
@@ -3552,12 +3633,19 @@
           panel.classList.toggle('active', on);
         }
       }
+      if (options.animDir) {
+        triggerPanelSlideAnim(document.getElementById('set-sub-' + target), options.animDir);
+      }
       if (activeTab === 'settings') {
         try {
           const basePath = (currentUser && location.protocol !== 'file:') ? getProjectPath(currentUser) : '';
           const targetPath = (location.protocol !== 'file:' && basePath) ? (basePath + '/settings') : '';
           const targetHash = target === 'keys' ? '#keys' : ('#' + (target === 'device' ? 'settings' : 'settings-' + target));
-          history.replaceState(null, '', targetPath + targetHash);
+          syncBrowserHistoryUrl(
+            targetPath + targetHash,
+            { tab: 'settings', sub: target, inboxChat: '' },
+            Boolean(options.fromBack || options.skipHistory)
+          );
         } catch (e) {}
         if (target === 'keys') {
           loadKeys();
@@ -3591,7 +3679,8 @@
       if (manualPairExpanded) refreshMonitor();
     }
 
-    function switchTab(tab, settingsSubSection) {
+    function switchTab(tab, settingsSubSection, opts) {
+      const options = opts || {};
       if (typeof tab === 'string' && tab.includes(':')) {
         const parts = tab.split(':');
         tab = parts[0];
@@ -3603,6 +3692,18 @@
       }
       const tabs = ['monitor', 'inbox', 'statuses', 'alerts', 'contacts', 'settings'];
       const nextTab = tabs.includes(tab) ? tab : 'monitor';
+      const nextSub = nextTab === 'settings' ? (settingsSubSection || activeSettingsSection || 'device') : '';
+      if (nextTab === activeTab && nextTab === 'inbox' && !options.fromBack && !options.skipHistory) {
+        const inboxLayout = document.getElementById('inbox-layout');
+        if (inboxLayout && inboxLayout.classList.contains('thread-open')) {
+          closeInboxThreadMobile();
+          return;
+        }
+      }
+      const prevState = getCurrentNavState();
+      if (!options.fromBack && !options.skipHistory) {
+        pushNavHistoryStep(prevState, { tab: nextTab, sub: nextSub, inboxChat: '' });
+      }
       if (nextTab === 'settings' && activeTab !== 'settings') {
         lastNonSettingsTab = activeTab || 'monitor';
       } else if (nextTab !== 'settings') {
@@ -3624,6 +3725,9 @@
           panel.classList.toggle('active', on);
         }
       }
+      if (options.animDir) {
+        triggerPanelSlideAnim(document.getElementById('tab-' + activeTab), options.animDir);
+      }
       const navSetBtn = document.getElementById('btn-nav-settings');
       if (navSetBtn) {
         navSetBtn.classList.toggle('active', activeTab === 'settings');
@@ -3637,11 +3741,26 @@
         document.title = getProjectAppName(currentUser) + (activeTab === 'settings' ? ' — Settings' : ' — Live Monitor');
       }
       if (activeTab === 'settings') {
-        switchSettingsSection(settingsSubSection || activeSettingsSection || 'device');
+        switchSettingsSection(nextSub, {
+          fromBack: Boolean(options.fromBack),
+          skipHistory: true,
+        });
+        if (!options.fromBack && !options.skipHistory) {
+          try {
+            const basePath = (currentUser && location.protocol !== 'file:') ? getProjectPath(currentUser) : '';
+            const targetPath = (location.protocol !== 'file:' && basePath) ? (basePath + '/settings') : '';
+            const targetHash = nextSub === 'keys' ? '#keys' : ('#' + (nextSub === 'device' ? 'settings' : 'settings-' + nextSub));
+            syncBrowserHistoryUrl(targetPath + targetHash, { tab: 'settings', sub: nextSub, inboxChat: '' }, false);
+          } catch (e) {}
+        }
       } else {
         try {
           const basePath = (currentUser && location.protocol !== 'file:') ? getProjectPath(currentUser) : '';
-          history.replaceState(null, '', basePath + '#' + activeTab);
+          syncBrowserHistoryUrl(
+            basePath + '#' + activeTab,
+            { tab: activeTab, sub: '', inboxChat: '' },
+            Boolean(options.fromBack || options.skipHistory)
+          );
         } catch (e) {}
       }
       if (activeTab === 'contacts') {
@@ -6198,20 +6317,54 @@
       openInboxChat(target, '', false);
     }
 
-    function closeInboxThreadMobile() {
+    function closeInboxThreadMobile(opts) {
+      const options = opts || {};
       const layout = document.getElementById('inbox-layout');
+      const wasOpen = Boolean(layout && layout.classList.contains('thread-open'));
       if (layout) layout.classList.remove('thread-open');
+      if (wasOpen && !options.fromBack) {
+        const top = udoNavHistory[udoNavHistory.length - 1];
+        if (top && top.tab === 'inbox' && !top.inboxChat) {
+          udoNavHistory.pop();
+        }
+        try {
+          const basePath = (currentUser && location.protocol !== 'file:') ? getProjectPath(currentUser) : '';
+          syncBrowserHistoryUrl(basePath + '#inbox', { tab: 'inbox', sub: '', inboxChat: '' }, true);
+        } catch (e) {}
+      }
     }
 
-    async function openInboxChat(chatName, jid = '', isGroup = false) {
+    async function openInboxChat(chatName, jid = '', isGroup = false, opts) {
+      const options = opts || {};
       const cleanName = String(chatName || '').trim();
       if (!cleanName) return;
+      const prevState = getCurrentNavState();
+      const isNewChatStep = activeTab === 'inbox' && (prevState.inboxChat !== cleanName);
+      if (!options.fromBack && !options.skipHistory && isNewChatStep) {
+        pushNavHistoryStep(prevState, {
+          tab: 'inbox',
+          sub: '',
+          inboxChat: cleanName,
+          inboxJid: String(jid || ''),
+          inboxIsGroup: Boolean(isGroup),
+        });
+      }
       activeInboxChat = cleanName;
       activeInboxJid = String(jid || '');
       activeInboxIsGroup = Boolean(isGroup);
       const layout = document.getElementById('inbox-layout');
       if (layout) layout.classList.add('thread-open');
       renderInboxChatList();
+      if (!options.fromBack && !options.skipHistory && isNewChatStep) {
+        try {
+          const basePath = (currentUser && location.protocol !== 'file:') ? getProjectPath(currentUser) : '';
+          syncBrowserHistoryUrl(
+            basePath + '#inbox',
+            { tab: 'inbox', sub: '', inboxChat: cleanName, inboxJid: activeInboxJid, inboxIsGroup: activeInboxIsGroup },
+            false
+          );
+        } catch (e) {}
+      }
 
       const titleEl = document.getElementById('inbox-active-title');
       const subEl = document.getElementById('inbox-active-sub');
@@ -7303,22 +7456,195 @@
       scheduleParallaxUpdate();
     }
 
+    function udoApplyNavState(st, animDir) {
+      if (!st || !st.tab) return;
+      udoApplyingHistory = true;
+      try {
+        if (st.tab === 'settings') {
+          switchTab('settings', st.sub || 'device', { fromBack: true, animDir: animDir || '' });
+        } else if (st.tab === 'inbox' && st.inboxChat) {
+          switchTab('inbox', null, { fromBack: true, animDir: animDir || '' });
+          openInboxChat(st.inboxChat, st.inboxJid || '', Boolean(st.inboxIsGroup), { fromBack: true });
+        } else if (st.tab === 'inbox') {
+          closeInboxThreadMobile({ fromBack: true });
+          switchTab('inbox', null, { fromBack: true, animDir: animDir || '' });
+        } else {
+          switchTab(st.tab, null, { fromBack: true, animDir: animDir || '' });
+        }
+      } finally {
+        udoApplyingHistory = false;
+      }
+    }
+
+    window.udoGoBackOneStep = function() {
+      const lb = document.getElementById('status-lightbox');
+      if (lb && lb.classList.contains('open')) {
+        closeStatusLightbox();
+        return 'handled';
+      }
+      const inboxLayout = document.getElementById('inbox-layout');
+      if (activeTab === 'inbox' && inboxLayout && inboxLayout.classList.contains('thread-open')) {
+        if (udoNavHistory.length > 0 && udoNavHistory[udoNavHistory.length - 1].tab === 'inbox') {
+          const prev = udoNavHistory.pop();
+          udoApplyNavState(prev, 'right');
+          return 'handled';
+        }
+        closeInboxThreadMobile({ fromBack: true });
+        return 'handled';
+      }
+      if (udoNavHistory.length > 0) {
+        const prev = udoNavHistory.pop();
+        udoApplyNavState(prev, 'right');
+        return 'handled';
+      }
+      return 'empty';
+    };
+
+    function udoSwipeStep(direction) {
+      const mainTabs = ['monitor', 'inbox', 'statuses', 'alerts', 'contacts', 'settings'];
+      const setSubs = ['device', 'bot', 'keys', 'automations'];
+      if (activeTab === 'settings') {
+        const sIdx = setSubs.indexOf(activeSettingsSection || 'device');
+        if (direction === 'next') {
+          if (sIdx >= 0 && sIdx < setSubs.length - 1) {
+            switchSettingsSection(setSubs[sIdx + 1], { animDir: 'left' });
+            return true;
+          }
+          if (window.BaileyNative && typeof window.BaileyNative.onEdgeSwipe === 'function') {
+            window.BaileyNative.onEdgeSwipe('next');
+            return true;
+          }
+          return false;
+        }
+        if (sIdx > 0) {
+          switchSettingsSection(setSubs[sIdx - 1], { animDir: 'right' });
+          return true;
+        }
+        switchTab('contacts', null, { animDir: 'right' });
+        return true;
+      }
+
+      const idx = mainTabs.indexOf(activeTab || 'monitor');
+      if (direction === 'next') {
+        if (idx >= 0 && idx < mainTabs.length - 1) {
+          const nxt = mainTabs[idx + 1];
+          if (nxt === 'settings') switchTab('settings', 'device', { animDir: 'left' });
+          else switchTab(nxt, null, { animDir: 'left' });
+          return true;
+        }
+        if (window.BaileyNative && typeof window.BaileyNative.onEdgeSwipe === 'function') {
+          window.BaileyNative.onEdgeSwipe('next');
+          return true;
+        }
+        return false;
+      }
+      if (idx > 0) {
+        switchTab(mainTabs[idx - 1], null, { animDir: 'right' });
+        return true;
+      }
+      if (window.BaileyNative && typeof window.BaileyNative.onEdgeSwipe === 'function') {
+        window.BaileyNative.onEdgeSwipe('prev');
+        return true;
+      }
+      return false;
+    }
+
+    window.udoSwipeStep = udoSwipeStep;
+
+    function isSwipeBlockedTarget(target) {
+      if (!target || !(target instanceof Element)) return false;
+      if (target.closest('input, textarea, select, option, [contenteditable="true"], .status-lightbox.open')) {
+        return true;
+      }
+      let cur = target;
+      while (cur && cur !== document.body && cur !== document.documentElement) {
+        if (cur.scrollWidth > cur.clientWidth + 8) {
+          try {
+            const ox = getComputedStyle(cur).overflowX;
+            if (ox === 'auto' || ox === 'scroll') return true;
+          } catch (e) {}
+        }
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+
+    function initSwipeNavigation() {
+      const shell = document.getElementById('app-shell');
+      if (!shell || shell.dataset.swipeBound === '1') return;
+      shell.dataset.swipeBound = '1';
+      let sx = 0, sy = 0, st = 0, active = false;
+
+      shell.addEventListener('touchstart', (e) => {
+        if (!e.touches || e.touches.length !== 1) { active = false; return; }
+        const lb = document.getElementById('status-lightbox');
+        if (lb && lb.classList.contains('open')) { active = false; return; }
+        const t = e.touches[0];
+        // Leave outer 28px screen edge free for Android system back gesture
+        if (t.clientX < 28 || t.clientX > (window.innerWidth - 28)) { active = false; return; }
+        if (isSwipeBlockedTarget(e.target)) { active = false; return; }
+        sx = t.clientX;
+        sy = t.clientY;
+        st = Date.now();
+        active = true;
+      }, { passive: true });
+
+      shell.addEventListener('touchcancel', () => { active = false; }, { passive: true });
+
+      shell.addEventListener('touchend', (e) => {
+        if (!active || !e.changedTouches || !e.changedTouches.length) { active = false; return; }
+        active = false;
+        const t = e.changedTouches[0];
+        const dx = t.clientX - sx;
+        const dy = t.clientY - sy;
+        const dt = Date.now() - st;
+        const absX = Math.abs(dx);
+        const absY = Math.abs(dy);
+        if (dt <= 750 && absX >= 58 && absX >= absY * 1.45 && absY <= 85) {
+          udoSwipeStep(dx < 0 ? 'next' : 'prev');
+        }
+      }, { passive: true });
+    }
+
+    window.addEventListener('popstate', (e) => {
+      if (document.body.classList.contains('in-native-app')) return;
+      const lb = document.getElementById('status-lightbox');
+      if (lb && lb.classList.contains('open')) {
+        closeStatusLightbox();
+        return;
+      }
+      if (e.state && e.state.udoNav && e.state.state) {
+        if (udoNavHistory.length > 0) udoNavHistory.pop();
+        udoApplyNavState(e.state.state, 'right');
+        return;
+      }
+      const h = (location.hash || '').replace(/^#/, '').trim();
+      if (h === 'keys') switchTab('settings', 'keys', { fromBack: true, animDir: 'right' });
+      else if (h === 'settings-device' || h === 'settings') switchTab('settings', 'device', { fromBack: true, animDir: 'right' });
+      else if (h === 'settings-bot') switchTab('settings', 'bot', { fromBack: true, animDir: 'right' });
+      else if (h === 'settings-automations') switchTab('settings', 'automations', { fromBack: true, animDir: 'right' });
+      else if (['monitor', 'contacts', 'statuses', 'inbox', 'alerts'].includes(h)) switchTab(h, null, { fromBack: true, animDir: 'right' });
+      else switchTab('monitor', null, { fromBack: true, animDir: 'right' });
+    });
+
     window.addEventListener('hashchange', () => {
+      if (udoApplyingHistory) return;
       const h = (location.hash || '').replace(/^#/, '').trim();
       if (h === 'keys') {
-        switchTab('settings', 'keys');
+        switchTab('settings', 'keys', { skipHistory: true });
       } else if (h === 'settings-device' || h === 'settings') {
-        switchTab('settings', 'device');
+        switchTab('settings', 'device', { skipHistory: true });
       } else if (h === 'settings-bot') {
-        switchTab('settings', 'bot');
+        switchTab('settings', 'bot', { skipHistory: true });
       } else if (h === 'settings-automations') {
-        switchTab('settings', 'automations');
+        switchTab('settings', 'automations', { skipHistory: true });
       } else if (['monitor', 'contacts', 'statuses', 'inbox', 'alerts'].includes(h)) {
-        switchTab(h);
+        switchTab(h, null, { skipHistory: true });
       }
     });
 
     initParallaxStages();
+    initSwipeNavigation();
     initAuth().then(() => {
       if (activeTab === 'monitor') loadCommitments(true);
       scheduleParallaxUpdate();

@@ -33,7 +33,11 @@ import android.provider.Settings;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import android.webkit.CookieManager;
 import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
@@ -56,6 +60,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.text.SimpleDateFormat;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
@@ -67,7 +72,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     private static final String APK_DOWNLOAD_URL =
             "https://github.com/daniyung07/autobot-bailey/releases/latest/download/ProjectUdo.apk";
-    private static final String APP_VERSION_LABEL = "v1.3.1";
+    private static final String APP_VERSION_LABEL = "v1.3.2";
 
     private static final int REQ_LOC = 1001;
     private static final int REQ_BG_LOC = 1002;
@@ -78,6 +83,12 @@ public class MainActivity extends Activity implements SensorEventListener {
     private static final int TAB_SETTINGS = 2;
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ArrayDeque<Integer> nativeTabHistory = new ArrayDeque<>();
+    private Object backInvokedCallback = null;
+    private float swipeStartX = 0f;
+    private float swipeStartY = 0f;
+    private long swipeStartTime = 0L;
+    private boolean swipeTracking = false;
     private boolean pendingStartTrackingAfterPerm = false;
     private boolean receiverRegistered = false;
     private boolean dashboardLoaded = false;
@@ -193,6 +204,19 @@ public class MainActivity extends Activity implements SensorEventListener {
             Prefs.setDisplayName(MainActivity.this, displayName.trim());
             runOnUiThread(() -> applyDynamicBranding());
         }
+
+        @JavascriptInterface
+        public void onEdgeSwipe(String direction) {
+            final String dir = direction == null ? "" : direction.trim().toLowerCase(Locale.US);
+            runOnUiThread(() -> {
+                if ("prev".equals(dir)) {
+                    showTab(TAB_HUB, true, -1);
+                    fetchMobileOverview();
+                } else if ("next".equals(dir)) {
+                    showTab(TAB_SETTINGS, true, 1);
+                }
+            });
+        }
     }
 
     @Override
@@ -212,6 +236,9 @@ public class MainActivity extends Activity implements SensorEventListener {
         }
 
         buildUi();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backInvokedCallback = BackCompatHelper.register(this, this::handleBackOneStep);
+        }
         applyTheme(isDarkTheme, false, false);
         applyDynamicBranding();
         renderLocalState();
@@ -272,6 +299,10 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     @Override
     protected void onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
+            BackCompatHelper.unregister(this, backInvokedCallback);
+            backInvokedCallback = null;
+        }
         super.onDestroy();
         executor.shutdownNow();
     }
@@ -398,7 +429,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         navSettingsBtn.setOnClickListener(v -> showTab(TAB_SETTINGS));
 
         setContentView(rootLayout);
-        showTab(TAB_HUB);
+        showTab(TAB_HUB, false, 0);
     }
 
     private void buildHubTab(FrameLayout content) {
@@ -880,7 +911,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         Button apkBtn = makePrimaryBlueButton("Update APK");
         apkBtn.setOnClickListener(v -> {
             try {
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(APK_DOWNLOAD_URL)));
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(APK_DOWNLOAD_URL + "?t=" + System.currentTimeMillis())));
             } catch (Exception e) {
                 Toast.makeText(this, "Could not open download link.", Toast.LENGTH_SHORT).show();
             }
@@ -1135,12 +1166,43 @@ public class MainActivity extends Activity implements SensorEventListener {
     }
 
     private void showTab(int index) {
+        showTab(index, true, 0);
+    }
+
+    private void showTab(int index, boolean recordHistory, int slideDir) {
+        if (recordHistory && index != currentTab) {
+            Integer top = nativeTabHistory.peekLast();
+            if (top == null || top != currentTab) {
+                nativeTabHistory.addLast(currentTab);
+                while (nativeTabHistory.size() > 30) {
+                    nativeTabHistory.removeFirst();
+                }
+            }
+        }
         currentTab = index;
         hubTabView.setVisibility(index == TAB_HUB ? View.VISIBLE : View.GONE);
         dashboardTabView.setVisibility(index == TAB_DASHBOARD ? View.VISIBLE : View.GONE);
         settingsTabView.setVisibility(index == TAB_SETTINGS ? View.VISIBLE : View.GONE);
         reloadWebBtn.setVisibility(index == TAB_DASHBOARD ? View.VISIBLE : View.GONE);
         updateBottomNavStyles();
+
+        View target = index == TAB_HUB ? hubTabView
+                : (index == TAB_DASHBOARD ? dashboardTabView : settingsTabView);
+        if (target != null) {
+            target.animate().cancel();
+            if (slideDir != 0) {
+                target.setTranslationX(slideDir > 0 ? dp(24) : -dp(24));
+                target.setAlpha(0.65f);
+                target.animate()
+                        .translationX(0f)
+                        .alpha(1f)
+                        .setDuration(180)
+                        .start();
+            } else {
+                target.setTranslationX(0f);
+                target.setAlpha(1f);
+            }
+        }
 
         if (index == TAB_DASHBOARD && !dashboardLoaded) {
             dashboardLoaded = true;
@@ -1814,21 +1876,142 @@ public class MainActivity extends Activity implements SensorEventListener {
         finish();
     }
 
+    private boolean isPointInsideInteractiveControl(View view, float winX, float winY) {
+        if (view == null || view.getVisibility() != View.VISIBLE) return false;
+        int[] loc = new int[2];
+        view.getLocationInWindow(loc);
+        float left = loc[0];
+        float top = loc[1];
+        float right = left + view.getWidth();
+        float bottom = top + view.getHeight();
+        if (winX < left || winX > right || winY < top || winY > bottom) {
+            return false;
+        }
+        if (view instanceof EditText || view instanceof Switch) {
+            return true;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) view;
+            for (int i = vg.getChildCount() - 1; i >= 0; i--) {
+                if (isPointInsideInteractiveControl(vg.getChildAt(i), winX, winY)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     @Override
-    public void onBackPressed() {
-        if (currentTab == TAB_DASHBOARD) {
-            if (webView != null && webView.canGoBack()) {
-                webView.goBack();
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (ev != null && (currentTab == TAB_HUB || currentTab == TAB_SETTINGS)) {
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                swipeTracking = false;
+                float x = ev.getX();
+                float y = ev.getY();
+                int width = (rootLayout != null && rootLayout.getWidth() > 0)
+                        ? rootLayout.getWidth()
+                        : getResources().getDisplayMetrics().widthPixels;
+                int edgeMargin = dp(28);
+                View activeView = (currentTab == TAB_HUB) ? hubTabView : settingsTabView;
+                if (x >= edgeMargin && x <= (width - edgeMargin) && activeView != null) {
+                    int[] vLoc = new int[2];
+                    activeView.getLocationInWindow(vLoc);
+                    boolean insideContent = y >= vLoc[1] && y <= (vLoc[1] + activeView.getHeight());
+                    if (insideContent && !isPointInsideInteractiveControl(activeView, x, y)) {
+                        swipeStartX = x;
+                        swipeStartY = y;
+                        swipeStartTime = System.currentTimeMillis();
+                        swipeTracking = true;
+                    }
+                }
+            } else if (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_CANCEL) {
+                swipeTracking = false;
+            } else if (action == MotionEvent.ACTION_UP && swipeTracking) {
+                swipeTracking = false;
+                float dx = ev.getX() - swipeStartX;
+                float dy = ev.getY() - swipeStartY;
+                long dt = System.currentTimeMillis() - swipeStartTime;
+                float absX = Math.abs(dx);
+                float absY = Math.abs(dy);
+                if (dt <= 750 && absX >= dp(56) && absX >= absY * 1.45f && absY <= dp(80)) {
+                    if (currentTab == TAB_HUB && dx < 0) {
+                        showTab(TAB_DASHBOARD, true, 1);
+                    } else if (currentTab == TAB_SETTINGS && dx > 0) {
+                        showTab(TAB_DASHBOARD, true, -1);
+                    }
+                }
+            }
+        } else {
+            swipeTracking = false;
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
+    private void popNativeTabOrExit() {
+        while (!nativeTabHistory.isEmpty()) {
+            int prevTab = nativeTabHistory.removeLast();
+            if (prevTab != currentTab) {
+                showTab(prevTab, false, -1);
+                if (prevTab == TAB_HUB) {
+                    fetchMobileOverview();
+                }
                 return;
             }
-            showTab(TAB_HUB);
+        }
+        if (currentTab != TAB_HUB) {
+            showTab(TAB_HUB, false, -1);
             fetchMobileOverview();
             return;
         }
-        if (currentTab == TAB_SETTINGS) {
-            showTab(TAB_HUB);
+        finish();
+    }
+
+    private void handleBackOneStep() {
+        if (currentTab == TAB_DASHBOARD && webView != null && dashboardLoaded) {
+            webView.evaluateJavascript(
+                    "(function(){ try { return (typeof window.udoGoBackOneStep === 'function') ? window.udoGoBackOneStep() : 'missing'; } catch(e) { return 'missing'; } })()",
+                    value -> {
+                        if ("\"handled\"".equals(value)) {
+                            return;
+                        }
+                        if ("\"missing\"".equals(value) && webView != null && webView.canGoBack()) {
+                            webView.goBack();
+                            return;
+                        }
+                        popNativeTabOrExit();
+                    }
+            );
             return;
         }
-        super.onBackPressed();
+        popNativeTabOrExit();
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        handleBackOneStep();
+    }
+
+    private static final class BackCompatHelper {
+        @android.annotation.TargetApi(Build.VERSION_CODES.TIRAMISU)
+        static Object register(Activity activity, Runnable onBack) {
+            OnBackInvokedCallback cb = onBack::run;
+            activity.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb
+            );
+            return cb;
+        }
+
+        @android.annotation.TargetApi(Build.VERSION_CODES.TIRAMISU)
+        static void unregister(Activity activity, Object cbObj) {
+            if (cbObj instanceof OnBackInvokedCallback) {
+                try {
+                    activity.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+                            (OnBackInvokedCallback) cbObj
+                    );
+                } catch (Exception ignored) {}
+            }
+        }
     }
 }

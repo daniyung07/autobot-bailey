@@ -62,15 +62,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cp android-app/app/build/outputs/apk/release/app-release.apk ProjectUdo.apk
+          cp android-app/app/build/outputs/apk/release/app-release.apk ProjectUdo-v1.3.2.apk
           cp android-app/app/build/outputs/apk/release/app-release.apk ProjectBailey-Udo.apk
           if gh release view v1.0.0 >/dev/null 2>&1; then
-            gh release upload v1.0.0 ProjectUdo.apk ProjectBailey-Udo.apk --clobber
+            gh release upload v1.0.0 ProjectUdo.apk ProjectUdo-v1.3.2.apk ProjectBailey-Udo.apk --clobber
             gh release edit v1.0.0 \
-              --title "Project Udo Android App v1.3.1 (Nano Banana 2.5D Parallax)" \
-              --notes "Native Android companion app v1.3.1 for Project Udo: Light Daylight & Dark Nocturne theme flow with native Nano Banana 2.5D parallax (scroll + tilt), dedicated Settings tab, clean 3-tab bottom navigation, zero-duplicate-header embedded Bot Dashboard, bi-directional WebView theme sync, 24/7 lock-screen GPS sync, and dynamic per-user branding."
+              --title "Project Udo Android App v1.3.2 (Swipe Nav, Back-by-1 & Compact Parallax)" \
+              --notes "Native Android companion app v1.3.2 for Project Udo: horizontal Swipe Left/Right across every tab & Settings sub-tab (Hub & GPS <-> Monitor <-> Inbox <-> Statuses <-> Alerts <-> Contacts <-> Dashboard Settings <-> Native Settings), strict Back-by-1 navigation history (Android 13-16 OnBackInvokedCallback + legacy back), compact Nano Banana 2.5D Parallax hero cards, Light Daylight & Dark Nocturne theme flow, cache-busted APK updates, and 24/7 lock-screen GPS sync."
           else
-            gh release create v1.0.0 ProjectUdo.apk ProjectBailey-Udo.apk \
+            gh release create v1.0.0 ProjectUdo.apk ProjectUdo-v1.3.2.apk ProjectBailey-Udo.apk \
               --target main \
-              --title "Project Udo Android App v1.3.1 (Nano Banana 2.5D Parallax)" \
-              --notes "Native Android companion app v1.3.1 for Project Udo: Light Daylight & Dark Nocturne theme flow with native Nano Banana 2.5D parallax (scroll + tilt), dedicated Settings tab, clean 3-tab bottom navigation, zero-duplicate-header embedded Bot Dashboard, bi-directional WebView theme sync, 24/7 lock-screen GPS sync, and dynamic per-user branding."
+              --title "Project Udo Android App v1.3.2 (Swipe Nav, Back-by-1 & Compact Parallax)" \
+              --notes "Native Android companion app v1.3.2 for Project Udo: horizontal Swipe Left/Right across every tab & Settings sub-tab (Hub & GPS <-> Monitor <-> Inbox <-> Statuses <-> Alerts <-> Contacts <-> Dashboard Settings <-> Native Settings), strict Back-by-1 navigation history (Android 13-16 OnBackInvokedCallback + legacy back), compact Nano Banana 2.5D Parallax hero cards, Light Daylight & Dark Nocturne theme flow, cache-busted APK updates, and 24/7 lock-screen GPS sync."
           fi
