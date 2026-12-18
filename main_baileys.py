@@ -55,6 +55,19 @@ from alarm_system import trigger_custom_alarm, check_for_alarms, start_schedule_
 from database import UdoDB
 from admin_notifier import AdminNotifier
 from ai_news_briefing import send_ai_news_briefing, start_ai_news_scheduler
+from group_digest import (
+    parse_summary_command,
+    generate_group_summary,
+    send_group_digest_whatsapp,
+    start_group_digest_scheduler,
+)
+from commitment_tracker import (
+    maybe_track_commitment,
+    parse_promise_command,
+    format_promises_list,
+    parse_due_time_wat,
+    start_commitment_reminder_scheduler,
+)
 
 pause_mode = None  # None, 'keyboard', 'admin', or 'monitor'
 GLOBAL_MESSAGE_CACHE = {}
@@ -1309,6 +1322,20 @@ class UdoBaileysProcessor:
                 )
             except Exception as hist_err:
                 print(f"   ⚠️ [Manual Reply] Failed to record history for '{contact}': {hist_err}")
+            threading.Thread(
+                target=maybe_track_commitment,
+                kwargs={
+                    "db": db,
+                    "brain": self.brain,
+                    "chat_name": contact,
+                    "chat_jid": resolved_chat_jid or chat_jid,
+                    "is_group": bool(is_group),
+                    "counterparty": contact,
+                    "text": text,
+                    "source": "owner_manual",
+                },
+                daemon=True,
+            ).start()
 
         cd_int = int(round(cooldown_sec))
         if is_group:
@@ -1548,6 +1575,65 @@ class UdoBaileysProcessor:
             )
             return
 
+        summary_cmd = parse_summary_command(text)
+        if summary_cmd is not None:
+            def _run_owner_summary(cmd=summary_cmd):
+                res = generate_group_summary(
+                    db=db,
+                    brain=self.brain,
+                    group_query=cmd.get("group_query") or "",
+                    hours=int(cmd.get("hours") or 24),
+                )
+                out_msg = res.get("text") or "No group messages found for that summary window."
+                if chat_jid:
+                    with self._process_lock:
+                        self.bot.set_active_chat(chat_jid=chat_jid, contact_name="Nexus-prime")
+                        self.bot.send_msg(out_msg, typing_time=0.0, reply_to_id=msg_id, is_group=False)
+                        self.bot.close_chat()
+                record_activity(
+                    "sys",
+                    "Group Summary",
+                    f"Summarized {res.get('group_name') or 'groups'} ({res.get('message_count', 0)} msgs)",
+                )
+            threading.Thread(target=_run_owner_summary, daemon=True).start()
+            return
+
+        promise_cmd = parse_promise_command(text)
+        if promise_cmd is not None:
+            act = promise_cmd.get("action")
+            if act == "list":
+                rows = db.list_commitments(status="active", limit=20)
+                reply_text = format_promises_list(rows)
+            elif act == "add":
+                p_txt = promise_cmd.get("text") or ""
+                due_at, due_lbl = parse_due_time_wat(p_txt)
+                row = db.add_commitment(
+                    chat_name="Personal Reminder",
+                    promise_text=p_txt,
+                    source="owner_cmd",
+                    raw_message=text,
+                    due_at=due_at,
+                    due_label=due_lbl,
+                )
+                if row:
+                    reply_text = f"⏰ *Reminder Saved (#{row['id']})*\n• {row['promise_text']}\n🕒 Due: {row['due_label']}"
+                    record_activity("sys", "Reminders", f"Added #{row['id']}: {row['promise_text'][:80]}")
+                else:
+                    reply_text = "⚠️ Could not save that reminder — try wording it again."
+            elif act == "done":
+                cid = promise_cmd.get("id")
+                ok = db.update_commitment_status(cid, "done")
+                reply_text = f"✅ Checked off promise *#{cid}*!" if ok else f"⚠️ Promise *#{cid}* not found."
+            elif act == "clear":
+                n = db.clear_commitments(only_completed=True)
+                reply_text = f"🧹 Cleared {n} completed promise(s)."
+            if reply_text and chat_jid:
+                with self._process_lock:
+                    self.bot.set_active_chat(chat_jid=chat_jid, contact_name="Nexus-prime")
+                    self.bot.send_msg(reply_text, typing_time=0.0, reply_to_id=msg_id, is_group=False)
+                    self.bot.close_chat()
+            return
+
         if low.startswith("udo i dey "):
             new_loc = text[10:].strip()
             info = Config.set_live_location(label=new_loc, source="whatsapp_cmd", db=db)
@@ -1654,7 +1740,7 @@ class UdoBaileysProcessor:
                 ts=float(ev.get("timestamp_epoch") or time.time()),
             )
 
-        # Short manual-reply cooldown — NEVER blocks direct @mentions or quote-replies to you!
+        # Short manual-reply cooldown — NEVER blocks direct @mentions/quote-replies OR vip_instant contacts!
         rem_takeover = self.is_owner_takeover_active(chat_jid, resolved_chat_jid)
         if rem_takeover > 0:
             live_settings = Config.get_bot_settings(db=db)
@@ -1664,7 +1750,18 @@ class UdoBaileysProcessor:
                 re.search(rf"(?:@\s*|\b){re.escape(nick.lower())}\b", low_txt)
                 for nick in getattr(Config, "MY_NICKNAMES", [])
             )
-            if not (is_group and allow_mention_bypass and is_direct_ping):
+            is_vip_instant_bypass = False
+            try:
+                _cr_cd = db.get_contact_rule(
+                    name=str(ev.get("contact") or ev.get("sender") or ""),
+                    jid=resolved_chat_jid or chat_jid,
+                    phone=str(ev.get("sender_phone") or ""),
+                )
+                if _cr_cd and _cr_cd.get("mode") == "vip_instant":
+                    is_vip_instant_bypass = True
+            except Exception:
+                pass
+            if not (is_vip_instant_bypass or (is_group and allow_mention_bypass and is_direct_ping)):
                 contact = ev.get("contact") or chat_jid
                 if not is_group:
                     contact = _resolve_friendly_identity(
@@ -2454,6 +2551,21 @@ class UdoBaileysProcessor:
                             incoming_text=in_preview[:600],
                             reply_kind=logged_kind,
                         )
+                        if logged_kind == "text":
+                            threading.Thread(
+                                target=maybe_track_commitment,
+                                kwargs={
+                                    "db": db,
+                                    "brain": self.brain,
+                                    "chat_name": contact,
+                                    "chat_jid": resolved_chat_jid or chat_jid,
+                                    "is_group": bool(is_group),
+                                    "counterparty": m.get("sender") or contact,
+                                    "text": logged_reply_text,
+                                    "source": "bot_reply",
+                                },
+                                daemon=True,
+                            ).start()
                     except Exception as br_err:
                         print(f"   ⚠️ [Bot Replies Log] Note: {br_err}")
 
@@ -3129,11 +3241,13 @@ def _start_callback_and_monitor_server(
                 # 1. Saved per-contact rules
                 for r in (db.list_contact_rules() if hasattr(db, "list_contact_rules") else []):
                     ck = r["key"]
+                    rjid = r.get("jid") or ""
                     by_key[ck] = {
                         "key": ck,
                         "name": r.get("display_name") or ck,
-                        "jid": r.get("jid") or "",
+                        "jid": rjid,
                         "phone": r.get("phone") or "",
+                        "is_group": "@g.us" in rjid,
                         "mode": r.get("mode") or "auto",
                         "no_pidgin": bool(r.get("no_pidgin", False)),
                         "relationship": r.get("relationship") or "",
@@ -3148,7 +3262,7 @@ def _start_callback_and_monitor_server(
                         "updated_at": float(r.get("updated_at") or 0.0),
                     }
 
-                # 2. Merge live WhatsApp DM directory from Baileys worker (/chats)
+                # 2. Merge live WhatsApp DM & Group directory from Baileys worker (/chats)
                 try:
                     chats_res = bot._get("/chats", timeout=3.0) or {}
                     for c_item in (chats_res.get("contacts") or []):
@@ -3166,6 +3280,7 @@ def _start_callback_and_monitor_server(
                                 "name": cname,
                                 "jid": cjid,
                                 "phone": cphone,
+                                "is_group": False,
                                 "mode": "auto",
                                 "no_pidgin": False,
                                 "relationship": "",
@@ -3179,6 +3294,33 @@ def _start_callback_and_monitor_server(
                                 by_key[ck]["jid"] = cjid
                             if cphone and not by_key[ck]["phone"]:
                                 by_key[ck]["phone"] = cphone
+                    for g_item in (chats_res.get("groups") or []):
+                        gjid = str(g_item.get("jid") or "").strip()
+                        gname = str(g_item.get("name") or "").strip()
+                        if not gname or not gjid:
+                            continue
+                        ck = db.normalize_contact_key(gname or gjid)
+                        if not ck:
+                            continue
+                        if ck not in by_key:
+                            by_key[ck] = {
+                                "key": ck,
+                                "name": gname,
+                                "jid": gjid,
+                                "phone": "",
+                                "is_group": True,
+                                "mode": "auto",
+                                "no_pidgin": False,
+                                "relationship": "",
+                                "custom_rule": "",
+                                "has_rule": False,
+                                "facts": list(facts_grouped.get(ck) or []),
+                                "updated_at": 0.0,
+                            }
+                        else:
+                            by_key[ck]["is_group"] = True
+                            if gjid and not by_key[ck]["jid"]:
+                                by_key[ck]["jid"] = gjid
                 except Exception:
                     pass
 
@@ -3190,6 +3332,7 @@ def _start_callback_and_monitor_server(
                             "name": fk,
                             "jid": "",
                             "phone": "",
+                            "is_group": False,
                             "mode": "auto",
                             "no_pidgin": False,
                             "relationship": "",
@@ -3215,9 +3358,13 @@ def _start_callback_and_monitor_server(
                 )
                 stats = {
                     "total": len(contacts_out),
+                    "groups": sum(1 for x in contacts_out if x.get("is_group")),
                     "with_rules": sum(1 for x in contacts_out if x["has_rule"]),
                     "with_facts": sum(1 for x in contacts_out if x["facts"]),
                     "no_pidgin": sum(1 for x in contacts_out if x["no_pidgin"]),
+                    "observe_only": sum(1 for x in contacts_out if x["mode"] == "observe_only"),
+                    "vip_instant": sum(1 for x in contacts_out if x["mode"] == "vip_instant"),
+                    "formal_elder": sum(1 for x in contacts_out if x["mode"] == "formal_elder"),
                     "vip_hold": sum(1 for x in contacts_out if x["mode"] == "vip_hold"),
                     "muted": sum(1 for x in contacts_out if x["mode"] == "muted"),
                 }
@@ -3363,7 +3510,7 @@ def _start_callback_and_monitor_server(
                         a["wat_date"] = ""
                 return self._send_json(200, {
                     "ok": True,
-                    "media_token_cards_enabled": bool(live_settings.get("media_token_cards_enabled", True)),
+                    "media_token_cards_enabled": bool(live_settings.get("media_token_cards_enabled", False)),
                     "counts": counts,
                     "alerts": alerts,
                 })
@@ -3784,6 +3931,60 @@ def _start_callback_and_monitor_server(
                     "last_sent_date": str(db.get_state("ai_news_last_sent_date", "") or ""),
                     "last_sent_wat": str(db.get_state("ai_news_last_sent_wat", "") or ""),
                     "last_preview": str(db.get_state("ai_news_last_preview", "") or ""),
+                })
+
+            if path_only == "/api/commitments":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                st_q = str((query_params.get("status") or ["all"])[0] or "all").strip().lower()
+                try:
+                    lim = int((query_params.get("limit") or ["80"])[0] or 80)
+                except Exception:
+                    lim = 80
+                rows = db.list_commitments(status=st_q, limit=lim)
+                open_cnt = db.count_open_commitments()
+                bs = Config.get_bot_settings(db=db)
+                return self._send_json(200, {
+                    "ok": True,
+                    "enabled": bool(bs.get("commitment_tracker_enabled", True)),
+                    "open_count": open_cnt,
+                    "commitments": rows,
+                })
+
+            if path_only == "/api/groups/digest/config":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                bs = Config.get_bot_settings(db=db)
+                active_grps = db.list_active_groups_since(hours=48, min_messages=1)
+                return self._send_json(200, {
+                    "ok": True,
+                    "group_digest_enabled": bool(bs.get("group_digest_enabled", False)),
+                    "group_digest_time_wat": str(bs.get("group_digest_time_wat") or "21:00"),
+                    "group_digest_groups": list(bs.get("group_digest_groups") or []),
+                    "last_sent_date": str(db.get_state("group_digest_last_sent_date", "") or ""),
+                    "active_groups": active_grps[:20],
+                })
+
+            if path_only == "/api/mobile/overview":
+                user = self._require_auth()
+                if not user:
+                    return
+                st = bot.get_status()
+                st_counts = db.get_whatsapp_status_counts() if hasattr(db, "get_whatsapp_status_counts") else {}
+                _, br_counts = db.list_bot_replies(limit=1) if hasattr(db, "list_bot_replies") else ([], {})
+                _, al_counts = db.list_admin_alerts_vault(limit=1) if hasattr(db, "list_admin_alerts_vault") else ([], {})
+                return self._send_json(200, {
+                    "ok": True,
+                    "worker_status": st.get("status", "STARTING"),
+                    "connected": bool(st.get("connected")),
+                    "paused": bool(pause_mode),
+                    "pause_mode": pause_mode or "",
+                    "saved_statuses": int((st_counts or {}).get("total", 0) or 0),
+                    "open_commitments": int(db.count_open_commitments() if hasattr(db, "count_open_commitments") else 0),
+                    "bot_replies_today": int((br_counts or {}).get("today", 0) or 0),
+                    "alerts_total": int((al_counts or {}).get("total", 0) or 0),
                 })
 
             if path_only == "/qr.png":
@@ -4218,8 +4419,8 @@ def _start_callback_and_monitor_server(
                 custom_rule = str(payload.get("custom_rule") or "").strip()
                 if not cname and not ckey:
                     return self._send_json(400, {"ok": False, "error": "Provide a contact name."})
-                if mode not in ("auto", "vip_hold", "muted"):
-                    return self._send_json(400, {"ok": False, "error": "Invalid mode. Use auto, vip_hold, or muted."})
+                if mode not in ("auto", "observe_only", "vip_instant", "formal_elder", "vip_hold", "muted"):
+                    return self._send_json(400, {"ok": False, "error": "Invalid mode. Use auto, observe_only, vip_instant, formal_elder, vip_hold, or muted."})
                 saved = db.upsert_contact_rule(
                     display_name=cname or ckey,
                     contact_key=ckey,
@@ -4370,7 +4571,7 @@ def _start_callback_and_monitor_server(
                 payload, err = self._read_json_body()
                 if err:
                     return self._send_json(400, {"ok": False, "error": err})
-                enabled = bool(payload.get("enabled", True))
+                enabled = bool(payload.get("enabled", False))
                 saved = Config.save_bot_settings({"media_token_cards_enabled": enabled}, db=db, user_id=int(user["id"]))
                 record_activity(
                     "sys",
@@ -4379,7 +4580,7 @@ def _start_callback_and_monitor_server(
                 )
                 return self._send_json(200, {
                     "ok": True,
-                    "media_token_cards_enabled": bool(saved.get("media_token_cards_enabled", True)),
+                    "media_token_cards_enabled": bool(saved.get("media_token_cards_enabled", False)),
                     "message": "Media token cards to Admin turned ON." if enabled else "Media token cards silenced (still logging silently to Dashboard & PDF).",
                 })
             if path_only == "/api/alerts/reply":
@@ -4863,6 +5064,123 @@ def _start_callback_and_monitor_server(
                     resp_obj["last_sent_wat"] = str(db.get_state("ai_news_last_sent_wat", "") or "")
                 return self._send_json(code, resp_obj)
 
+            if path_only == "/api/commitments/add":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                p_text = str(payload.get("promise_text") or payload.get("text") or "").strip()
+                c_name = str(payload.get("chat_name") or "Personal Reminder").strip() or "Personal Reminder"
+                when_hint = str(payload.get("due_hint") or "").strip()
+                if not p_text:
+                    return self._send_json(400, {"ok": False, "error": "Enter a promise or reminder first."})
+                due_at, due_lbl = parse_due_time_wat(f"{p_text} {when_hint}".strip())
+                row = db.add_commitment(
+                    chat_name=c_name,
+                    promise_text=p_text,
+                    source="owner_cmd",
+                    raw_message=p_text,
+                    due_at=due_at,
+                    due_label=due_lbl,
+                )
+                if not row:
+                    return self._send_json(500, {"ok": False, "error": "Could not save commitment."})
+                record_activity("sys", "Promises", f"Added #{row['id']}: {row['promise_text'][:80]}")
+                return self._send_json(200, {"ok": True, "commitment": row, "message": f"Saved reminder #{row['id']} ({due_lbl})."})
+
+            if path_only == "/api/commitments/update":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                cid = payload.get("id")
+                st_val = str(payload.get("status") or "done").strip().lower()
+                snooze_s = int(payload.get("snooze_sec") or 3600)
+                ok_u = db.update_commitment_status(cid, st_val, snooze_sec=snooze_s)
+                if not ok_u:
+                    return self._send_json(404, {"ok": False, "error": "Commitment not found or invalid status."})
+                return self._send_json(200, {"ok": True, "id": cid, "status": st_val, "message": f"Updated #{cid} ({st_val})."})
+
+            if path_only == "/api/commitments/delete":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                ok_d = db.delete_commitment(payload.get("id"))
+                return self._send_json(200 if ok_d else 404, {"ok": bool(ok_d), "message": "Deleted." if ok_d else "Not found."})
+
+            if path_only == "/api/commitments/clear":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, _ = self._read_json_body()
+                only_done = bool((payload or {}).get("only_completed", True))
+                n = db.clear_commitments(only_completed=only_done)
+                return self._send_json(200, {"ok": True, "cleared": n, "message": f"Cleared {n} item(s)."})
+
+            if path_only == "/api/groups/digest/config":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                updates = {}
+                if "group_digest_enabled" in payload:
+                    updates["group_digest_enabled"] = bool(payload.get("group_digest_enabled"))
+                if "group_digest_time_wat" in payload:
+                    updates["group_digest_time_wat"] = str(payload.get("group_digest_time_wat") or "21:00").strip()
+                if "group_digest_groups" in payload:
+                    updates["group_digest_groups"] = payload.get("group_digest_groups")
+                saved = Config.save_bot_settings(updates, db=db, user_id=int(user["id"]))
+                record_activity(
+                    "sys",
+                    "Group Digest",
+                    f"Nightly Group Digest {'ON' if saved.get('group_digest_enabled') else 'OFF'} at {saved.get('group_digest_time_wat')} WAT",
+                )
+                return self._send_json(200, {
+                    "ok": True,
+                    "group_digest_enabled": bool(saved.get("group_digest_enabled", False)),
+                    "group_digest_time_wat": str(saved.get("group_digest_time_wat") or "21:00"),
+                    "group_digest_groups": list(saved.get("group_digest_groups") or []),
+                    "message": "Group Catch-Up Digest schedule saved!",
+                })
+
+            if path_only == "/api/groups/summary":
+                caller = self._require_owner_or_automation_auth(query_params=query_params)
+                if not caller:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    payload = {}
+                g_query = str((payload or {}).get("group") or (payload or {}).get("group_query") or "").strip()
+                try:
+                    hrs = max(1, min(168, int((payload or {}).get("hours") or 24)))
+                except Exception:
+                    hrs = 24
+                send_wa = bool((payload or {}).get("send_to_admin", False))
+                if send_wa:
+                    code, resp_obj = send_group_digest_whatsapp(
+                        bot=bot,
+                        processor=processor,
+                        db=db,
+                        brain=processor.brain,
+                        send_fn=_send_automation_whatsapp,
+                        group_query=g_query,
+                        hours=hrs,
+                        target="Nexus-prime",
+                        trigger="dashboard_btn",
+                    )
+                    return self._send_json(code, resp_obj)
+                res = generate_group_summary(db=db, brain=processor.brain, group_query=g_query, hours=hrs)
+                return self._send_json(200, res)
+
             # Internal worker -> Python endpoints require shared X-Udo-Secret
             if secret and self.headers.get("X-Udo-Secret", "") != secret:
                 return self._send_json(401, {"ok": False, "error": "unauthorized"})
@@ -5046,6 +5364,8 @@ def main():
                 if st.get("connected"):
                     start_schedule_checker(bot)
                     start_ai_news_scheduler(bot, processor, db, _send_automation_whatsapp)
+                    start_group_digest_scheduler(bot, processor, db, brain, _send_automation_whatsapp)
+                    start_commitment_reminder_scheduler(bot, processor, db, _send_automation_whatsapp)
                     schedule_started = True
 
             if FATAL_EVENT_FLAG["code"] == 42:

@@ -951,6 +951,37 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
     if manual_mode == "muted":
         return None
 
+    # Per-group / per-sender Contact Rules (Observe-Only / Muted / VIP Instant)
+    group_contact_rule = None
+    sender_contact_rule = None
+    try:
+        _db_cr = getattr(getattr(brain, "history", None), "db", None)
+        if _db_cr is None:
+            from database import UdoDB
+            _db_cr = UdoDB()
+        if hasattr(_db_cr, "get_contact_rule"):
+            group_contact_rule = _db_cr.get_contact_rule(
+                name=group_name,
+                jid=str(getattr(bot, "current_jid", "") or ""),
+            )
+            sender_contact_rule = _db_cr.get_contact_rule(name=sender)
+    except Exception:
+        group_contact_rule = None
+        sender_contact_rule = None
+
+    if group_contact_rule and group_contact_rule.get("mode") in ("muted", "observe_only"):
+        print(f"   👁️ Group Rule ({group_contact_rule.get('mode')}) active for '{group_name}'. Learning context silently (0 replies).")
+        return None
+    if sender_contact_rule and sender_contact_rule.get("mode") == "muted":
+        print(f"   🔇 Sender Muted Rule active for '{sender}' in '{group_name}'. Ignoring.")
+        return None
+    is_vip_instant_group = bool(
+        (group_contact_rule and group_contact_rule.get("mode") == "vip_instant")
+        or (sender_contact_rule and sender_contact_rule.get("mode") == "vip_instant")
+    )
+    if is_vip_instant_group and manual_mode == "auto":
+        manual_mode = "active"
+
     meta = media_meta if isinstance(media_meta, dict) else {}
     media_type = str(meta.get("media_type") or "").strip().lower()
     if not media_type:
@@ -1487,6 +1518,34 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                 if "[SILENT_ALARM]" in reply:
                     bot.mark_as_unread()
                 return reply
+
+            # --- HARD UNVERIFIED EMAIL FABRICATION BLOCKER (Never send invented/guessed emails!) ---
+            _found_emails = re.findall(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", reply)
+            if _found_emails:
+                _allowed_pool = (
+                    f"{message or ''} {quote_text or ''} "
+                    + " ".join(str(x) for x in (getattr(Config, "VERIFIED_EMAILS", []) or []))
+                ).lower()
+                _unverified = [em for em in _found_emails if em.lower() not in _allowed_pool]
+                if _unverified:
+                    from admin_notifier import AdminNotifier
+                    print(f"   🛑 [Email Fabrication Guard] Blocked guessed email {_unverified} in group '{group_name}'!")
+                    AdminNotifier.queue_notification(
+                        f"🚨 *Blocked Guessed Email in '{group_name}'!*\n"
+                        f"Sender: *{sender}*\n"
+                        f"Msg: \"{str(message or '')[:140]}\"\n"
+                        f"Blocked draft: \"{reply[:160]}\"\n\n"
+                        f"👆 *Udo held silently* so it never sends the wrong email. Reply manually with the exact one you want.",
+                        meta={
+                            "source_chat": group_name,
+                            "source_jid": str(getattr(bot, "current_jid", "") or ""),
+                            "is_group": True,
+                            "sender": sender,
+                            "source_msg_id": str(quote_id or meta.get("msg_id") or ""),
+                            "source_text": str(raw_quote_text or message or "")[:240],
+                        },
+                    )
+                    return "[PERSONAL_ALARM]"
 
             # --- FRESHNESS GUARD (Checkpoint 2: Never send an outdated organic reply if chat moved on!) ---
             if not is_mentioned and callable(freshness_probe):

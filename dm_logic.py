@@ -823,6 +823,10 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         print(f"   🔇 Contact Muted Rule active for '{contact}' ({sender}). Logged silently (0 replies).")
         return None
 
+    if contact_rule and contact_rule.get("mode") == "observe_only":
+        print(f"   👁️ Observe-Only Rule active for '{contact}' ({sender}). Remembering context silently (0 replies).")
+        return None
+
     # --- 👑 VIP / ROYALTY MANUAL HOLD (STRICT NO-AUTO-REPLY) ---
     is_vip_hold = (
         any(v.lower() in contact.lower() or v.lower() in sender.lower() for v in Config.DM_VIPS)
@@ -845,6 +849,34 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
     # --- 1. SECURITY: LINK DETECTION ---
     if not _passes_dm_security(bot, sender, message):
         return "[IGNORE]"
+
+    # --- 1B. HARD PERSONAL-INFO / EMAIL REQUEST GUARD (Never guess emails, reg nos, or credentials!) ---
+    if not is_super_admin:
+        _pi_clean = re.sub(r"\[(?:voice\s*note|image\s*attached|photo\s*attached|video\s*attached|document[^\]]*)\]", " ", str(message or ""), flags=re.IGNORECASE).strip()
+        _pi_low = _pi_clean.lower()
+        _asks_personal_info = bool(
+            re.match(r"^(?:ur\s+|your\s+|send\s+(?:me\s+)?(?:ur|your)\s+|drop\s+(?:ur|your)\s+|what(?:'s|s|\s+is)\s+(?:ur|your)\s+|give\s+me\s+(?:ur|your)\s+|which\s+)?(?:e-?mail|gmail|mail\s+address|reg\s*(?:no|num|number)|matric\s*(?:no|num|number)|student\s*id|bvn|nin|otp|password|pin)\b[\s?!.,]*$", _pi_low)
+            or re.search(
+                r"\b(?:send|drop|give\s+me|what(?:'s|s|\s+is)|share|tell\s+me|which)\s+(?:me\s+)?(?:ur|your|the)\s+"
+                r"(?:e-?mail(?:\s+address)?|gmail(?:\s+address)?|google\s+(?:account|mail|email)|reg\s*(?:no|num|number)|matric\s*(?:no|num|number)|bvn|nin|otp|password|bank\s+account|account\s+number)\b",
+                _pi_low,
+            )
+            or re.search(r"\b(?:ur|your)\s+(?:e-?mail|gmail|reg\s*(?:no|num|number)|matric\s*(?:no|num|number))\s*\?", _pi_low)
+        )
+        if _asks_personal_info:
+            print(f"   🚨 [Personal Info Guard] '{contact}' ({sender}) asked for email/personal info: '{_pi_clean[:80]}'. Holding silently & alerting Admin.")
+            try:
+                bot.mark_as_unread()
+            except Exception:
+                pass
+            AdminNotifier.queue_notification(
+                f"🚨 *Personal Info / Email Request Held Unread!*\n"
+                f"From: *{sender}* ({contact})\n"
+                f"Msg: \"{_pi_clean[:160]}\"\n\n"
+                f"👆 *Udo held silently so it never guesses or sends the wrong email/account.* Reply directly (or reply here) with the exact one you want!",
+                meta=_dm_alert_meta(_pi_clean[:160]),
+            )
+            return "[PERSONAL_ALARM]"
 
     # --- NEW: ADMIN DYNAMIC LOCATION UPDATE & ON-DEMAND MEDIA ANALYSIS ---
     if is_super_admin:
@@ -1464,8 +1496,9 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             )
         return None
 
-    if "[SILENT_ALARM]" in reply:
-        print("   🚨 Silent Alarm triggered. Suppressing WhatsApp reply & holding unread.")
+    if "[SILENT_ALARM]" in reply or "[PERSONAL_ALARM]" in reply:
+        is_personal_alarm = "[PERSONAL_ALARM]" in reply and "[SILENT_ALARM]" not in reply
+        print(f"   🚨 {'Personal' if is_personal_alarm else 'Silent'} Alarm triggered. Suppressing WhatsApp reply & holding unread.")
         try:
             bot.mark_as_unread()
         except Exception:
@@ -1476,14 +1509,40 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             if c_aud.get("transcript"):
                 transcript_note = f"\nVN Transcript: \"{str(c_aud['transcript'])[:180]}\""
         if not is_super_admin:
+            hdr = "🚨 *Personal Info / Sensitive DM Held Unread!*" if is_personal_alarm else "🚨 *Sensitive / Financial DM Held Unread!*"
             AdminNotifier.queue_notification(
-                f"🚨 *Sensitive / Financial DM Held Unread!*\n"
+                f"{hdr}\n"
                 f"From: *{sender}* ({contact})\n"
                 f"Msg: \"{message[:140]}\"{transcript_note}\n\n"
                 f"👆 *Udo suppressed reply & kept chat unread* for your manual response.",
                 meta=_dm_alert_meta(),
             )
-        return "[SILENT_ALARM]"
+        return "[PERSONAL_ALARM]" if is_personal_alarm else "[SILENT_ALARM]"
+
+    # --- HARD UNVERIFIED EMAIL FABRICATION BLOCKER (Never send invented/guessed emails!) ---
+    if not is_super_admin:
+        _dm_emails = re.findall(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", reply)
+        if _dm_emails:
+            _allowed_dm_pool = (
+                f"{message or ''} {quote_text or ''} "
+                + " ".join(str(x) for x in (getattr(Config, "VERIFIED_EMAILS", []) or []))
+            ).lower()
+            _unverified_dm = [em for em in _dm_emails if em.lower() not in _allowed_dm_pool]
+            if _unverified_dm:
+                print(f"   🛑 [Email Fabrication Guard] Blocked guessed email {_unverified_dm} to '{contact}' ({sender})!")
+                try:
+                    bot.mark_as_unread()
+                except Exception:
+                    pass
+                AdminNotifier.queue_notification(
+                    f"🚨 *Blocked Guessed Email to {sender}!*\n"
+                    f"Chat: *{contact}* (DM)\n"
+                    f"Msg: \"{str(message or '')[:140]}\"\n"
+                    f"Blocked draft: \"{reply[:160]}\"\n\n"
+                    f"👆 *Udo suppressed this reply & marked unread* so it never sends the wrong email. Send the exact one manually!",
+                    meta=_dm_alert_meta(),
+                )
+                return "[PERSONAL_ALARM]"
 
     # --- 5A. NEWER-MESSAGE SUPERSEDE GUARD (Never reply out-of-order underneath a newer DM!) ---
     if not is_super_admin and callable(newer_dm_probe):

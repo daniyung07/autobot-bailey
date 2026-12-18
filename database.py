@@ -368,6 +368,53 @@ class UdoDB:
             c.execute('''CREATE INDEX IF NOT EXISTS idx_bot_replies_scope
                          ON bot_replies(is_group, created_at DESC)''')
 
+            # 21. Auto Commitment & Promise Tracker
+            c.execute('''CREATE TABLE IF NOT EXISTS commitments (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            created_at REAL NOT NULL,
+                            chat_name TEXT NOT NULL,
+                            chat_jid TEXT DEFAULT '',
+                            is_group INTEGER DEFAULT 0,
+                            counterparty TEXT DEFAULT '',
+                            source TEXT DEFAULT 'owner_manual',
+                            promise_text TEXT NOT NULL,
+                            raw_message TEXT DEFAULT '',
+                            due_at REAL DEFAULT 0,
+                            due_label TEXT DEFAULT '',
+                            status TEXT DEFAULT 'open',
+                            reminded_at REAL DEFAULT 0,
+                            completed_at REAL DEFAULT 0
+                        )''')
+            c.execute('''CREATE INDEX IF NOT EXISTS idx_commitments_status_due
+                         ON commitments(status, due_at ASC, id DESC)''')
+            c.execute('''CREATE INDEX IF NOT EXISTS idx_commitments_chat_created
+                         ON commitments(chat_name, created_at DESC)''')
+
+            # One-time migration: retire temporary WhatsApp media token usage cards by default
+            # (full token logs & `udo tokens` PDF stay active; owner can still re-enable in Settings)
+            try:
+                c.execute("SELECT value FROM bot_state WHERE key = ?", ("migration_retire_media_token_cards_v1",))
+                if not c.fetchone():
+                    import json as _json
+                    c.execute("SELECT user_id, settings_json FROM user_bot_settings")
+                    for _uid, _sjson in c.fetchall():
+                        try:
+                            _obj = _json.loads(_sjson or "{}")
+                            if isinstance(_obj, dict) and _obj.get("media_token_cards_enabled") is not False:
+                                _obj["media_token_cards_enabled"] = False
+                                c.execute(
+                                    "UPDATE user_bot_settings SET settings_json = ?, updated_at = ? WHERE user_id = ?",
+                                    (_json.dumps(_obj, ensure_ascii=False), time.time(), _uid),
+                                )
+                        except Exception:
+                            pass
+                    c.execute(
+                        "INSERT OR REPLACE INTO bot_state (key, value) VALUES (?, ?)",
+                        ("migration_retire_media_token_cards_v1", "1"),
+                    )
+            except Exception:
+                pass
+
             conn.commit()
         finally:
             conn.close()
@@ -1791,12 +1838,16 @@ class UdoDB:
         "status_stealth_mode": True,
         "status_forward_admin": False,
         "status_watch_contacts": [],
-        "media_token_cards_enabled": True,
+        "media_token_cards_enabled": False,
         "ai_news_enabled": True,
         "ai_news_time_wat": "08:00",
         "ai_news_scope": "google_ai",
         "ai_news_mode": "grounded_ai",
         "ai_news_include_links": True,
+        "group_digest_enabled": False,
+        "group_digest_time_wat": "21:00",
+        "group_digest_groups": [],
+        "commitment_tracker_enabled": True,
     }
 
     @classmethod
@@ -1804,6 +1855,7 @@ class UdoDB:
         out = dict(cls.DEFAULT_BOT_SETTINGS)
         out["no_pidgin_chats"] = []
         out["status_watch_contacts"] = []
+        out["group_digest_groups"] = []
         if not isinstance(raw, dict):
             return out
         if "custom_prompt" in raw:
@@ -1874,6 +1926,38 @@ class UdoDB:
             out["ai_news_mode"] = str(raw["ai_news_mode"]).strip().lower()
         if "ai_news_include_links" in raw:
             out["ai_news_include_links"] = bool(raw.get("ai_news_include_links"))
+        if "group_digest_enabled" in raw:
+            out["group_digest_enabled"] = bool(raw.get("group_digest_enabled"))
+        if "group_digest_time_wat" in raw:
+            raw_gt = str(raw.get("group_digest_time_wat") or "").strip()
+            m_gt = re.match(r"^(\d{1,2}):(\d{2})$", raw_gt)
+            if m_gt:
+                hh = max(0, min(23, int(m_gt.group(1))))
+                mm = max(0, min(59, int(m_gt.group(2))))
+                out["group_digest_time_wat"] = f"{hh:02d}:{mm:02d}"
+        if "group_digest_groups" in raw:
+            raw_gd = raw.get("group_digest_groups")
+            if isinstance(raw_gd, str):
+                gd_items = re.split(r"[,\n;]+", raw_gd)
+            elif isinstance(raw_gd, (list, tuple)):
+                gd_items = [str(x or "") for x in raw_gd]
+            else:
+                gd_items = []
+            gd_cleaned = []
+            gd_seen = set()
+            for item in gd_items:
+                s = item.strip()[:80]
+                if not s:
+                    continue
+                low = s.lower()
+                if low not in gd_seen:
+                    gd_seen.add(low)
+                    gd_cleaned.append(s)
+                if len(gd_cleaned) >= 50:
+                    break
+            out["group_digest_groups"] = gd_cleaned
+        if "commitment_tracker_enabled" in raw:
+            out["commitment_tracker_enabled"] = bool(raw.get("commitment_tracker_enabled"))
         if "status_watch_contacts" in raw:
             raw_sw = raw.get("status_watch_contacts")
             if isinstance(raw_sw, str):
@@ -3198,7 +3282,7 @@ class UdoDB:
         if not clean_key:
             return None
         clean_mode = str(mode or "auto").strip().lower()
-        if clean_mode not in ("auto", "vip_hold", "muted"):
+        if clean_mode not in ("auto", "observe_only", "vip_instant", "formal_elder", "vip_hold", "muted"):
             clean_mode = "auto"
         clean_jid = str(jid or "").strip()[:140]
         clean_phone = "".join(ch for ch in str(phone or "") if ch.isdigit())[:24]
@@ -4043,6 +4127,435 @@ class UdoDB:
             return int(self._execute_with_retry(op))
         except Exception:
             return 0
+
+    # --- GROUP CATCH-UP DIGEST QUERIES (chat_msg_index) ---
+    def list_active_groups_since(self, hours: int = 24, min_messages: int = 3):
+        cutoff = time.time() - max(1, int(hours or 24)) * 3600.0
+        min_m = max(1, int(min_messages or 1))
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    SELECT chat_name, chat_jid, COUNT(*) AS cnt, MAX(created_at) AS last_ts
+                    FROM chat_msg_index
+                    WHERE is_group = 1 AND created_at >= ? AND TRIM(text) != ''
+                    GROUP BY LOWER(chat_name)
+                    HAVING cnt >= ?
+                    ORDER BY cnt DESC, last_ts DESC
+                    LIMIT 30
+                    """,
+                    (cutoff, min_m),
+                )
+                return [
+                    {
+                        "chat_name": r[0] or "",
+                        "chat_jid": r[1] or "",
+                        "message_count": int(r[2] or 0),
+                        "last_ts": float(r[3] or 0.0),
+                    }
+                    for r in c.fetchall()
+                ]
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return []
+
+    def list_recent_group_messages(self, group_query: str = "", hours: int = 24, limit: int = 160):
+        """
+        Finds the best-matching group name for `group_query` and returns
+        (matched_group_name: str, rows: list[dict]) ordered chronologically (oldest -> newest).
+        """
+        q = str(group_query or "").strip()
+        q_low = q.lower()
+        q_norm = self.normalize_contact_key(q)
+        cutoff = time.time() - max(1, int(hours or 24)) * 3600.0
+        lim = max(1, min(400, int(limit or 160)))
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    SELECT DISTINCT chat_name, chat_jid, COUNT(*) AS cnt, MAX(created_at) AS last_ts
+                    FROM chat_msg_index
+                    WHERE is_group = 1 AND created_at >= ?
+                    GROUP BY chat_name
+                    ORDER BY last_ts DESC
+                    """,
+                    (cutoff,),
+                )
+                candidates = c.fetchall()
+                if not candidates:
+                    return "", []
+
+                matched_name = ""
+                if not q:
+                    matched_name = candidates[0][0]
+                else:
+                    # 1. Exact case-insensitive match
+                    for cname, cjid, cnt, lts in candidates:
+                        if (cname or "").strip().lower() == q_low or (cjid or "").strip().lower() == q_low:
+                            matched_name = cname
+                            break
+                    # 2. Substring match
+                    if not matched_name:
+                        for cname, cjid, cnt, lts in candidates:
+                            if q_low in (cname or "").lower():
+                                matched_name = cname
+                                break
+                    # 3. Alphanumeric normalized match (handles emojis/punctuation in group names)
+                    if not matched_name and q_norm:
+                        for cname, cjid, cnt, lts in candidates:
+                            if q_norm in self.normalize_contact_key(cname):
+                                matched_name = cname
+                                break
+
+                if not matched_name:
+                    return "", []
+
+                c.execute(
+                    """
+                    SELECT msg_id, chat_name, chat_jid, sender, text, created_at
+                    FROM chat_msg_index
+                    WHERE is_group = 1 AND LOWER(chat_name) = LOWER(?) AND created_at >= ? AND TRIM(text) != ''
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (matched_name, cutoff, lim),
+                )
+                rows = [
+                    {
+                        "msg_id": r[0] or "",
+                        "chat_name": r[1] or matched_name,
+                        "chat_jid": r[2] or "",
+                        "sender": r[3] or "Someone",
+                        "text": r[4] or "",
+                        "created_at": float(r[5] or 0.0),
+                    }
+                    for r in c.fetchall()
+                ]
+                rows.reverse()  # Chronological order
+                return matched_name, rows
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return "", []
+
+    # --- AUTO COMMITMENT & PROMISE TRACKER ---
+    @staticmethod
+    def _commitment_row_to_dict(r):
+        if not r:
+            return None
+        return {
+            "id": int(r[0]),
+            "created_at": float(r[1] or 0.0),
+            "chat_name": r[2] or "",
+            "chat_jid": r[3] or "",
+            "is_group": bool(r[4]),
+            "counterparty": r[5] or "",
+            "source": r[6] or "owner_manual",
+            "promise_text": r[7] or "",
+            "raw_message": r[8] or "",
+            "due_at": float(r[9] or 0.0),
+            "due_label": r[10] or "",
+            "status": r[11] or "open",
+            "reminded_at": float(r[12] or 0.0),
+            "completed_at": float(r[13] or 0.0),
+        }
+
+    def add_commitment(
+        self,
+        chat_name: str,
+        promise_text: str,
+        chat_jid: str = "",
+        is_group: bool = False,
+        counterparty: str = "",
+        source: str = "owner_manual",
+        raw_message: str = "",
+        due_at: float = 0.0,
+        due_label: str = "",
+    ):
+        c_chat = str(chat_name or "Personal").strip()[:120]
+        c_prom = str(promise_text or "").strip()[:240]
+        if not c_prom:
+            return None
+        c_jid = str(chat_jid or "").strip()[:140]
+        c_party = str(counterparty or c_chat).strip()[:120]
+        c_src = str(source or "owner_manual").strip().lower()[:32]
+        if c_src not in ("owner_manual", "bot_reply", "owner_cmd"):
+            c_src = "owner_manual"
+        c_raw = str(raw_message or c_prom).strip()[:450]
+        c_due = float(due_at or 0.0)
+        c_dlbl = str(due_label or "").strip()[:80]
+        now_ts = time.time()
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                # Deduplicate identical/near-identical open commitments in the same chat within 2h
+                c.execute(
+                    """
+                    SELECT id, created_at, chat_name, chat_jid, is_group, counterparty,
+                           source, promise_text, raw_message, due_at, due_label, status,
+                           reminded_at, completed_at
+                    FROM commitments
+                    WHERE LOWER(chat_name) = LOWER(?) AND status IN ('open', 'reminded') AND created_at >= ?
+                    ORDER BY id DESC
+                    LIMIT 10
+                    """,
+                    (c_chat, now_ts - 7200.0),
+                )
+                norm_new = self.normalize_contact_key(c_prom)
+                for ex in c.fetchall():
+                    if self.normalize_contact_key(ex[7]) == norm_new:
+                        d = self._commitment_row_to_dict(ex)
+                        d["_created_new"] = False
+                        return d
+
+                c.execute(
+                    """
+                    INSERT INTO commitments (
+                        created_at, chat_name, chat_jid, is_group, counterparty,
+                        source, promise_text, raw_message, due_at, due_label, status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')
+                    """,
+                    (
+                        now_ts, c_chat, c_jid, 1 if is_group else 0, c_party,
+                        c_src, c_prom, c_raw, c_due, c_dlbl,
+                    ),
+                )
+                new_id = int(c.lastrowid)
+                # Keep table tidy (max 300 entries)
+                c.execute(
+                    """
+                    DELETE FROM commitments WHERE id NOT IN (
+                        SELECT id FROM commitments ORDER BY id DESC LIMIT 300
+                    )
+                    """
+                )
+                conn.commit()
+                c.execute(
+                    """
+                    SELECT id, created_at, chat_name, chat_jid, is_group, counterparty,
+                           source, promise_text, raw_message, due_at, due_label, status,
+                           reminded_at, completed_at
+                    FROM commitments WHERE id = ?
+                    """,
+                    (new_id,),
+                )
+                d = self._commitment_row_to_dict(c.fetchone())
+                if d:
+                    d["_created_new"] = True
+                return d
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return None
+
+    def list_commitments(self, status: str = "all", limit: int = 60):
+        st = str(status or "all").strip().lower()
+        lim = max(1, min(200, int(limit or 60)))
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                if st == "active":
+                    c.execute(
+                        """
+                        SELECT id, created_at, chat_name, chat_jid, is_group, counterparty,
+                               source, promise_text, raw_message, due_at, due_label, status,
+                               reminded_at, completed_at
+                        FROM commitments
+                        WHERE status IN ('open', 'reminded')
+                        ORDER BY CASE WHEN due_at > 0 THEN due_at ELSE 9999999999 END ASC, id DESC
+                        LIMIT ?
+                        """,
+                        (lim,),
+                    )
+                elif st in ("open", "reminded", "done", "dismissed"):
+                    c.execute(
+                        """
+                        SELECT id, created_at, chat_name, chat_jid, is_group, counterparty,
+                               source, promise_text, raw_message, due_at, due_label, status,
+                               reminded_at, completed_at
+                        FROM commitments
+                        WHERE status = ?
+                        ORDER BY id DESC
+                        LIMIT ?
+                        """,
+                        (st, lim),
+                    )
+                else:
+                    c.execute(
+                        """
+                        SELECT id, created_at, chat_name, chat_jid, is_group, counterparty,
+                               source, promise_text, raw_message, due_at, due_label, status,
+                               reminded_at, completed_at
+                        FROM commitments
+                        ORDER BY
+                            CASE status WHEN 'open' THEN 0 WHEN 'reminded' THEN 1 ELSE 2 END ASC,
+                            CASE WHEN due_at > 0 THEN due_at ELSE 9999999999 END ASC,
+                            id DESC
+                        LIMIT ?
+                        """,
+                        (lim,),
+                    )
+                return [self._commitment_row_to_dict(r) for r in c.fetchall()]
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return []
+
+    def get_due_commitments(self, now_ts: float = None, lead_sec: int = 300):
+        t = float(now_ts if now_ts is not None else time.time())
+        cutoff = t + max(0, int(lead_sec or 0))
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    SELECT id, created_at, chat_name, chat_jid, is_group, counterparty,
+                           source, promise_text, raw_message, due_at, due_label, status,
+                           reminded_at, completed_at
+                    FROM commitments
+                    WHERE status = 'open' AND due_at > 0 AND due_at <= ?
+                    ORDER BY due_at ASC, id ASC
+                    LIMIT 15
+                    """,
+                    (cutoff,),
+                )
+                return [self._commitment_row_to_dict(r) for r in c.fetchall()]
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return []
+
+    def count_open_commitments(self) -> int:
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("SELECT COUNT(*) FROM commitments WHERE status IN ('open', 'reminded')")
+                row = c.fetchone()
+                return int(row[0] or 0) if row else 0
+            finally:
+                conn.close()
+
+        try:
+            return int(self._execute_with_retry(op))
+        except Exception:
+            return 0
+
+    def update_commitment_status(self, commitment_id, status: str, snooze_sec: int = 0) -> bool:
+        try:
+            cid = int(commitment_id)
+        except Exception:
+            return False
+        st = str(status or "").strip().lower()
+        if st not in ("open", "reminded", "done", "dismissed", "snooze"):
+            return False
+        now_ts = time.time()
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                if st == "snooze":
+                    add_s = max(300, int(snooze_sec or 3600))
+                    new_due = now_ts + add_s
+                    wat_lbl = self.format_wat_time(new_due, include_date=True)
+                    c.execute(
+                        "UPDATE commitments SET status = 'open', due_at = ?, due_label = ? WHERE id = ?",
+                        (new_due, f"Snoozed ({wat_lbl})", cid),
+                    )
+                elif st == "reminded":
+                    c.execute(
+                        "UPDATE commitments SET status = 'reminded', reminded_at = ? WHERE id = ?",
+                        (now_ts, cid),
+                    )
+                elif st in ("done", "dismissed"):
+                    c.execute(
+                        "UPDATE commitments SET status = ?, completed_at = ? WHERE id = ?",
+                        (st, now_ts, cid),
+                    )
+                else:
+                    c.execute("UPDATE commitments SET status = 'open' WHERE id = ?", (cid,))
+                ok = c.rowcount > 0
+                conn.commit()
+                return ok
+            finally:
+                conn.close()
+
+        try:
+            return bool(self._execute_with_retry(op))
+        except Exception:
+            return False
+
+    def delete_commitment(self, commitment_id) -> bool:
+        try:
+            cid = int(commitment_id)
+        except Exception:
+            return False
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("DELETE FROM commitments WHERE id = ?", (cid,))
+                ok = c.rowcount > 0
+                conn.commit()
+                return ok
+            finally:
+                conn.close()
+
+        try:
+            return bool(self._execute_with_retry(op))
+        except Exception:
+            return False
+
+    def clear_commitments(self, only_completed: bool = True) -> int:
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                if only_completed:
+                    c.execute("DELETE FROM commitments WHERE status IN ('done', 'dismissed')")
+                else:
+                    c.execute("DELETE FROM commitments")
+                n = int(c.rowcount or 0)
+                conn.commit()
+                return n
+            finally:
+                conn.close()
+
+        try:
+            return int(self._execute_with_retry(op))
+        except Exception:
+            return 0
+
 
 
 

@@ -184,4 +184,8 @@ public final class ApiClient {
             return new ApiResult(0, false, null, e.getMessage());
         }
     }
+
+    public static ApiResult getMobileOverview(Context ctx) {
+        return request(ctx, "GET", "/api/mobile/overview", null, true);
+    }
 }

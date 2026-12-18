@@ -657,14 +657,14 @@ class AIBrain:
                     "video_analysis", "owner_video_analysis",
                 ) or u["image_tokens"] > 0 or u["audio_tokens"] > 0 or is_vid_call
             )
-            media_cards_enabled = True
+            media_cards_enabled = False
             if is_media_report:
                 try:
                     media_cards_enabled = bool(
-                        Config.get_bot_settings(db=db_ref).get("media_token_cards_enabled", True)
+                        Config.get_bot_settings(db=db_ref).get("media_token_cards_enabled", False)
                     )
                 except Exception:
-                    media_cards_enabled = True
+                    media_cards_enabled = False
             if is_media_report and media_cards_enabled:
                 try:
                     from admin_notifier import AdminNotifier
@@ -955,7 +955,7 @@ class AIBrain:
         except Exception:
             recent_hist = ""
 
-        # Check chat-specific language preference (no_pidgin_chats / vibe_style)
+        # Check chat-specific language preference (no_pidgin_chats / vibe_style / per-contact rule)
         lang_hint = "Match the exact language/tone of the recent chat (English if English, light Pidgin ONLY if they used Pidgin)."
         try:
             db_ref = getattr(self.history, "db", None)
@@ -964,7 +964,13 @@ class AIBrain:
                 no_pidgin = [str(x).strip().lower() for x in (bs.get("no_pidgin_chats") or []) if str(x).strip()]
                 c_low = str(chat_name or "").lower()
                 s_low = str(sender or "").lower()
-                if any(np in c_low or np in s_low for np in no_pidgin) or bs.get("vibe_style") in ("casual_english", "pure_english"):
+                cr = (
+                    db_ref.get_contact_rule(name=chat_name) or db_ref.get_contact_rule(name=sender)
+                    if hasattr(db_ref, "get_contact_rule")
+                    else None
+                )
+                cr_strict = bool(cr and (cr.get("no_pidgin") or cr.get("mode") == "formal_elder"))
+                if cr_strict or any(np in c_low or np in s_low for np in no_pidgin) or bs.get("vibe_style") in ("casual_english", "pure_english"):
                     lang_hint = "STRICT ENGLISH ONLY (ZERO Pidgin words in this chat)."
         except Exception:
             pass

@@ -370,6 +370,13 @@ def is_elder_contact(chat_name: str, Config) -> bool:
         pat = morph_map.get(tok, re.escape(tok))
         if re.search(rf"(?<![a-z]){pat}(?![a-z])", chat_lower):
             return True
+    try:
+        from database import UdoDB
+        rule = UdoDB().get_contact_rule(name=chat_name)
+        if rule and rule.get("mode") == "formal_elder":
+            return True
+    except Exception:
+        pass
     return False
 
 
@@ -398,7 +405,7 @@ def is_no_pidgin_chat(chat_name: str, Config, live_settings: dict = None) -> boo
     try:
         from database import UdoDB
         rule = UdoDB().get_contact_rule(name=chat_name)
-        if rule and rule.get("no_pidgin"):
+        if rule and (rule.get("no_pidgin") or rule.get("mode") == "formal_elder"):
             return True
     except Exception:
         pass
@@ -1161,6 +1168,15 @@ def get_personality_prompt(
         c_rule = UdoDB().get_contact_rule(name=chat_name)
         if c_rule:
             cr_parts = []
+            c_mode = str(c_rule.get("mode") or "").lower()
+            if c_mode == "formal_elder":
+                cr_parts.append(
+                    "Mode: STRICT FORMAL / ELDER (be respectful, polite, well-spoken standard English only — ZERO Pidgin, ZERO slang, ZERO playful teasing)"
+                )
+            elif c_mode == "vip_instant":
+                cr_parts.append(
+                    "Mode: VIP PRIORITY (be extra attentive, warm, prompt, and genuinely helpful)"
+                )
             if c_rule.get("relationship"):
                 cr_parts.append(f"Relationship: {c_rule['relationship']}")
             if c_rule.get("custom_rule"):
@@ -1202,7 +1218,7 @@ def get_personality_prompt(
         f"{group_q_rule}"
         "9. **ZERO HALLUCINATION / ANTI-AI QUIZ:** Never invent unstated causes/tools/facts, assume a stranger's identity, or ask robotic confirmation quizzes ('did you say X or Y?', 'didnt catch that clearly'). Prefer natural statements over stacking questions. If teased about sounding like AI/'sus', laugh it off casually ('rest', 'na u sabi', 'my brain just buffered').\n"
         "10. **VAGUE PAST QUERIES:** If asked 'did you see what i sent earlier?' and history is ambiguous, never bluff — ask sharply in <6 words ('which one specifically?', 'which message?').\n"
-        "11. **PERSONAL ALARMS:** For deeply personal questions you truly don't know (non-admin), output ONLY `[PERSONAL_ALARM]`. On `[Sticker]` without tag, output `[IGNORE]`.\n"
+        "11. **PERSONAL ALARMS & ZERO GUESSED EMAILS/IDs (CRITICAL):** NEVER guess, construct, or send ANY email address (`@gmail.com`, `@unn.edu.ng`, etc.), reg/matric number, phone number, home address, or login/account info — even if you know the person's full name or school! Whenever any non-admin asks for your email, reg number, personal details, or deeply personal questions you truly don't know, output ONLY `[PERSONAL_ALARM]` so Daniel replies manually. On `[Sticker]` without tag, output `[IGNORE]`.\n"
         "12. **NIGERIAN SLANG CLARITY:** 'i dan/don try' = 'I really tried/made effort' (positive); 'i don loss' = 'I am confused'; 'no be small' = 'huge/intense'. If someone says 'i dont understand'/'what do you mean', drop slang and explain plainly in simple English.\n"
         "13. **FINANCIAL & ACCOUNT SAFETY (ZERO EXCEPTIONS):** NEVER ask for bank account numbers/aza/bank name/OPay/PalmPay/BVN/OTP, NEVER quote fake prices/fees (like 5k), and NEVER promise transfers/loans. Any non-admin DM (text or VN) about real money/transfers/accounts -> output ONLY `[SILENT_ALARM]`."
         f"{owner_custom_block}"

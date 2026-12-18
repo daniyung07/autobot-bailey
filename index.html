@@ -1645,6 +1645,30 @@
       </section>
 
       <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>⏰ Promises &amp; Commitments Tracker</h2>
+            <p class="sub">Auto-detects promises you or Udo make in DMs/groups and nudges you in <code>Nexus-prime</code> before they&rsquo;re due.</p>
+          </div>
+          <div style="display:flex;gap:0.4rem;align-items:center;flex-wrap:wrap;">
+            <span id="commitments-open-badge" class="badge ok">0 OPEN</span>
+            <button type="button" class="btn btn-sm" onclick="loadCommitments(false)">Refresh</button>
+            <button type="button" class="btn btn-sm" onclick="clearCompletedCommitments()">Clear Done</button>
+          </div>
+        </div>
+        <div class="input-row" style="margin-top:0.75rem;flex-wrap:wrap;">
+          <input type="text" id="cm-add-text" placeholder="Add reminder e.g. Submit assignment tomorrow 9am" style="flex:2 1 220px;" />
+          <input type="text" id="cm-add-chat" placeholder="Chat / person (optional)" style="flex:1 1 130px;" />
+          <button type="button" class="btn btn-primary btn-sm" onclick="addQuickCommitment()">Add Reminder</button>
+        </div>
+        <div id="commitments-ok" class="notice ok" style="margin-top:0.45rem;"></div>
+        <div id="commitments-err" class="notice err" style="margin-top:0.45rem;"></div>
+        <div id="commitments-list" class="feed" style="max-height:280px;margin-top:0.6rem;">
+          <div class="sub">Loading promises &amp; reminders...</div>
+        </div>
+      </section>
+
+      <section class="card">
         <h2>Live Activity Feed</h2>
         <p class="sub">Real-time incoming messages, typing-animated replies, manual takeovers, and Baileys socket events.</p>
         <div id="feed" class="feed">
@@ -1661,6 +1685,16 @@
           <button type="button" class="btn btn-sm" onclick="switchTab('settings')">Customize Prompt &amp; Groups</button>
         </div>
         <div class="cmd-list">
+          <div class="cmd-row">
+            <code>udo summary it settings</code>
+            <span class="sub" style="flex:1 1 200px;">Grounded bullet catch-up of any group (add <code>12h</code> or <code>48h</code>, or just <code>udo summary</code> for all active groups).</span>
+            <button type="button" class="btn" onclick="copyText('udo summary it settings')">Copy</button>
+          </div>
+          <div class="cmd-row">
+            <code>udo promises</code>
+            <span class="sub" style="flex:1 1 200px;">View open promises &amp; reminders (add via <code>udo remind &lt;what&gt; &lt;when&gt;</code>, check off via <code>udo done #1</code>).</span>
+            <button type="button" class="btn" onclick="copyText('udo promises')">Copy</button>
+          </div>
           <div class="cmd-row">
             <code>udo tokens</code>
             <span class="sub" style="flex:1 1 200px;">Generate &amp; send full Image, Audio/VN &amp; AI Token Usage Audit PDF directly to Admin.</span>
@@ -1851,12 +1885,20 @@
             <input type="checkbox" id="set-status-forward" />
           </label>
 
+          <label class="toggle-row" for="set-commitment-tracker">
+            <div>
+              <div class="field-label">⏰ Auto Commitment &amp; Promise Tracker</div>
+              <div class="sub">Silently detects promises you or Udo make (&ldquo;I&rsquo;ll send it tonight&rdquo;, &ldquo;remind me tomorrow 9am&rdquo;) and nudges you in <code>Nexus-prime</code> before they&rsquo;re due.</div>
+            </div>
+            <input type="checkbox" id="set-commitment-tracker" checked />
+          </label>
+
           <label class="toggle-row" for="set-media-token-cards">
             <div>
-              <div class="field-label">📊 Media token usage cards &rarr; Admin WhatsApp</div>
-              <div class="sub">Sends per-image/VN/video token usage cards to <code>Nexus-prime</code>. Turn OFF anytime to silence WhatsApp cards while still logging everything to Dashboard &amp; PDF.</div>
+              <div class="field-label">📊 Media token usage cards &rarr; Admin WhatsApp <span class="badge">OPTIONAL</span></div>
+              <div class="sub">Off by default to keep <code>Nexus-prime</code> clean. Full exact token logs still track silently in the Dashboard &amp; <code>udo tokens</code> PDF report.</div>
             </div>
-            <input type="checkbox" id="set-media-token-cards" checked />
+            <input type="checkbox" id="set-media-token-cards" />
           </label>
 
           <div class="input-row">
@@ -1924,6 +1966,55 @@
       <section class="card">
         <div class="card-head">
           <div>
+            <h2>🧠 Smart Group Catch-Up &amp; Nightly Digest</h2>
+            <p class="sub">Missed 150+ messages? Run an instant grounded recap of any group below (or text <code>udo summary it settings</code>), or enable a nightly Nigeria WAT digest straight to <code>Nexus-prime</code>.</p>
+          </div>
+          <span id="gd-badge" class="badge">AUTO OFF</span>
+        </div>
+        <div class="settings-form" style="margin-top:0.75rem;">
+          <label class="toggle-row" for="gd-enabled">
+            <div>
+              <div class="field-label">Nightly Group Catch-Up Digest &rarr; Admin WhatsApp</div>
+              <div class="sub">Automatically summarizes active groups once per evening at your chosen Nigeria WAT time.</div>
+            </div>
+            <input type="checkbox" id="gd-enabled" />
+          </label>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:0.65rem;">
+            <div class="field-group">
+              <label class="field-label" for="gd-time">Nightly Send Time <span>(Nigeria WAT)</span></label>
+              <input type="time" id="gd-time" value="21:00" style="width:100%;padding:0.5rem 0.65rem;border-radius:0.5rem;border:1.5px solid var(--border);background:var(--surface);color:var(--text);font-size:0.85rem;" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="gd-groups">Filter Groups <span>(optional, comma-separated)</span></label>
+              <input type="text" id="gd-groups" placeholder="Blank = all active groups" />
+            </div>
+          </div>
+          <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+            <button type="button" id="btn-gd-save" class="btn btn-primary btn-sm" onclick="saveGroupDigestConfig()">Save Digest Schedule</button>
+          </div>
+          <div style="margin-top:0.55rem;padding-top:0.65rem;border-top:1px solid rgba(255,255,255,0.08);">
+            <div class="field-label">Instant Group Catch-Up</div>
+            <div class="input-row" style="margin-top:0.4rem;flex-wrap:wrap;">
+              <input type="text" id="gd-instant-group" placeholder="Group name e.g. IT settings (blank = all active)" style="flex:2 1 180px;" />
+              <select id="gd-instant-hours" style="flex:0 0 90px;padding:0.5rem;border-radius:0.5rem;border:1.5px solid var(--border);background:var(--surface);color:var(--text);">
+                <option value="12">12h</option>
+                <option value="24" selected>24h</option>
+                <option value="48">48h</option>
+                <option value="72">72h</option>
+              </select>
+              <button type="button" id="btn-gd-preview" class="btn btn-blue btn-sm" onclick="runGroupSummaryNow(false)">Summarize Here</button>
+              <button type="button" id="btn-gd-send" class="btn btn-sm" onclick="runGroupSummaryNow(true)">Send to WhatsApp</button>
+            </div>
+            <pre id="gd-preview-box" style="display:none;white-space:pre-wrap;font-family:inherit;font-size:0.83rem;line-height:1.45;margin-top:0.65rem;padding:0.75rem;border-radius:0.6rem;background:rgba(15,23,42,0.75);border:1px solid rgba(255,255,255,0.08);max-height:320px;overflow:auto;"></pre>
+          </div>
+          <div id="gd-ok" class="notice ok"></div>
+          <div id="gd-err" class="notice err"></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
             <h2>Automation Webhook API (External Scripts)</h2>
             <p class="sub">For external scripts or Antigravity automations (note: restricted Antigravity sandboxes block Railway URLs unless <code>autobot-web-production-215cee2a.up.railway.app</code> is in Allowed Hosts &mdash; for AI news, just use the <strong>Built-In Daily AI News</strong> card above!).</p>
           </div>
@@ -1980,29 +2071,32 @@
       <section class="card">
         <div class="card-head">
           <div>
-            <h2>Quick Add Contact Rule or Memory</h2>
-            <p class="sub">Set per-contact rules (<strong>No-Pidgin</strong>, <strong>VIP Hold</strong>, <strong>Muted</strong>, relationship, custom instructions) or teach Udo a fact &mdash; applies immediately with zero restart.</p>
+            <h2>Quick Add Contact / Group Rule or Memory</h2>
+            <p class="sub">Set per-person or per-group rules (<strong>Observe-Only</strong>, <strong>VIP Instant</strong>, <strong>Strict Formal/Elder</strong>, <strong>No-Pidgin</strong>, <strong>VIP Hold</strong>, <strong>Muted</strong>, relationship, custom instructions) or teach Udo a fact &mdash; applies immediately with zero restart.</p>
           </div>
           <span class="badge ok">LIVE SYNC</span>
         </div>
         <div class="key-form" style="margin-top:0.75rem;">
           <div class="settings-grid">
             <div class="field-group">
-              <label class="field-label" for="ct-add-name">Contact Name <span>(WhatsApp display name)</span></label>
-              <input type="text" id="ct-add-name" placeholder="e.g. Bebe, Philip, Lovely Mum" />
+              <label class="field-label" for="ct-add-name">Contact or Group Name <span>(WhatsApp display name)</span></label>
+              <input type="text" id="ct-add-name" placeholder="e.g. Bebe, Philip, IT settings, Lovely Mum" />
             </div>
             <div class="field-group">
               <label class="field-label" for="ct-add-rel">Relationship <span>(optional)</span></label>
-              <input type="text" id="ct-add-rel" placeholder="e.g. My younger brother, Mum, Coursemate" />
+              <input type="text" id="ct-add-rel" placeholder="e.g. My younger brother, Mum, Coursemate, Lecturer" />
             </div>
           </div>
           <div class="settings-grid">
             <div class="field-group">
-              <label class="field-label" for="ct-add-mode">DM Handling Mode</label>
+              <label class="field-label" for="ct-add-mode">Handling Mode</label>
               <select id="ct-add-mode">
                 <option value="auto">Auto Reply (Default)</option>
+                <option value="observe_only">Observe-Only (Learn Cross-Chat Silently &middot; 0 Replies)</option>
+                <option value="vip_instant">VIP Instant (Priority Reply &middot; Bypass Cooldown)</option>
+                <option value="formal_elder">Strict Formal / Elder (Respectful Clean English Only)</option>
                 <option value="vip_hold">VIP Hold (Alert Admin Only &middot; No Auto-Reply)</option>
-                <option value="muted">Muted (Silent Log &middot; 0 Replies)</option>
+                <option value="muted">Muted (Completely Silent &middot; No Alerts)</option>
               </select>
             </div>
             <div class="field-group">
@@ -2011,13 +2105,13 @@
             </div>
           </div>
           <div class="field-group">
-            <label class="field-label" for="ct-add-rule">Custom Instruction for This Contact <span>(optional)</span></label>
-            <input type="text" id="ct-add-rule" placeholder="e.g. Always reply respectfully; never joke about money" />
+            <label class="field-label" for="ct-add-rule">Custom Instruction for This Contact / Group <span>(optional)</span></label>
+            <input type="text" id="ct-add-rule" placeholder="e.g. Always reply respectfully; keep replies under 1 sentence" />
           </div>
           <label class="toggle-row" for="ct-add-nopidgin">
             <div>
               <div class="field-label">Strict English Only (No-Pidgin Lock)</div>
-              <div class="sub">Forbids Pidgin completely in this person&rsquo;s chat regardless of slang.</div>
+              <div class="sub">Forbids Pidgin completely in this chat regardless of slang.</div>
             </div>
             <input type="checkbox" id="ct-add-nopidgin" />
           </label>
@@ -2032,18 +2126,22 @@
       <section class="card">
         <div class="card-head">
           <div>
-            <h2>Contacts &amp; Learned Memory</h2>
-            <p id="contacts-summary" class="sub">Loading WhatsApp contacts, rules &amp; learned memories...</p>
+            <h2>Contacts, Groups &amp; Learned Memory</h2>
+            <p id="contacts-summary" class="sub">Loading WhatsApp contacts, groups, rules &amp; learned memories...</p>
           </div>
           <button type="button" class="btn btn-sm" onclick="loadContacts()">Refresh</button>
         </div>
 
         <div class="input-row" style="margin-top:0.75rem;">
-          <input type="text" id="contacts-search" placeholder="Search by contact name, phone, relationship, or memory..." aria-label="Search contacts" oninput="renderContacts()" />
+          <input type="text" id="contacts-search" placeholder="Search by contact/group name, phone, relationship, or memory..." aria-label="Search contacts" oninput="renderContacts()" />
         </div>
         <div id="contacts-filter-bar" style="display:flex;gap:0.4rem;flex-wrap:wrap;margin-top:0.65rem;">
           <button type="button" id="ct-flt-all" class="btn btn-sm btn-primary" onclick="setContactsFilter('all')">All</button>
+          <button type="button" id="ct-flt-groups" class="btn btn-sm" onclick="setContactsFilter('groups')">Groups</button>
           <button type="button" id="ct-flt-rules" class="btn btn-sm" onclick="setContactsFilter('rules')">Custom Rules</button>
+          <button type="button" id="ct-flt-observe" class="btn btn-sm" onclick="setContactsFilter('observe')">Observe-Only</button>
+          <button type="button" id="ct-flt-vip_instant" class="btn btn-sm" onclick="setContactsFilter('vip_instant')">VIP Instant</button>
+          <button type="button" id="ct-flt-formal" class="btn btn-sm" onclick="setContactsFilter('formal')">Formal/Elder</button>
           <button type="button" id="ct-flt-facts" class="btn btn-sm" onclick="setContactsFilter('facts')">Has Memory</button>
           <button type="button" id="ct-flt-nopidgin" class="btn btn-sm" onclick="setContactsFilter('nopidgin')">No-Pidgin</button>
           <button type="button" id="ct-flt-vip" class="btn btn-sm" onclick="setContactsFilter('vip')">VIP Hold</button>
@@ -2721,6 +2819,7 @@
       } else if (activeTab === 'settings') {
         loadBotSettings();
         loadAutomationConfig();
+        loadGroupDigestConfig();
         loadGroups();
       } else if (activeTab === 'contacts') {
         loadContacts();
@@ -2732,6 +2831,7 @@
         loadAlerts(false);
       } else if (activeTab === 'monitor') {
         loadBotReplies(true);
+        loadCommitments(true);
       }
     }
 
@@ -3650,12 +3750,13 @@
       setChk('set-status-saver', Boolean(s.status_saver_enabled));
       setChk('set-status-stealth', s.status_stealth_mode !== false);
       setChk('set-status-forward', Boolean(s.status_forward_admin));
-      setChk('set-media-token-cards', s.media_token_cards_enabled !== false);
+      setChk('set-commitment-tracker', s.commitment_tracker_enabled !== false);
+      setChk('set-media-token-cards', Boolean(s.media_token_cards_enabled));
       if (typeof syncStatusSettingsUI === 'function') {
         syncStatusSettingsUI(s);
       }
       if (typeof syncTokenCardsUI === 'function') {
-        syncTokenCardsUI(s.media_token_cards_enabled !== false);
+        syncTokenCardsUI(Boolean(s.media_token_cards_enabled));
       }
       updateCooldownGuardText(s);
     }
@@ -3682,7 +3783,8 @@
           status_stealth_mode: true,
           status_forward_admin: false,
           status_watch_contacts: [],
-          media_token_cards_enabled: true,
+          commitment_tracker_enabled: true,
+          media_token_cards_enabled: false,
         });
         return;
       }
@@ -3722,6 +3824,7 @@
         status_saver_enabled: Boolean(document.getElementById('set-status-saver')?.checked),
         status_stealth_mode: Boolean(document.getElementById('set-status-stealth')?.checked),
         status_forward_admin: Boolean(document.getElementById('set-status-forward')?.checked),
+        commitment_tracker_enabled: Boolean(document.getElementById('set-commitment-tracker')?.checked),
         media_token_cards_enabled: Boolean(document.getElementById('set-media-token-cards')?.checked),
       };
 
@@ -3778,7 +3881,11 @@
       contactsFilter = mode || 'all';
       const ids = {
         all: 'ct-flt-all',
+        groups: 'ct-flt-groups',
         rules: 'ct-flt-rules',
+        observe: 'ct-flt-observe',
+        vip_instant: 'ct-flt-vip_instant',
+        formal: 'ct-flt-formal',
         facts: 'ct-flt-facts',
         nopidgin: 'ct-flt-nopidgin',
         vip: 'ct-flt-vip',
@@ -3817,7 +3924,10 @@
         if (pill) pill.textContent = String((st.with_rules || 0) + (st.with_facts || 0));
         const sumEl = document.getElementById('contacts-summary');
         if (sumEl) {
-          sumEl.textContent = `${st.total || cachedContacts.length} contacts · ${st.with_rules || 0} custom rules · ${st.with_facts || 0} with memory · ${st.no_pidgin || 0} No-Pidgin · ${st.vip_hold || 0} VIP Hold · ${st.muted || 0} Muted`;
+          sumEl.textContent =
+            `${st.total || cachedContacts.length} total (${st.groups || 0} groups) · ` +
+            `${st.with_rules || 0} rules · ${st.observe_only || 0} Observe · ${st.vip_instant || 0} VIP Instant · ` +
+            `${st.formal_elder || 0} Formal · ${st.vip_hold || 0} VIP Hold · ${st.muted || 0} Muted`;
         }
         renderContacts();
       } catch (e) {
@@ -3832,7 +3942,11 @@
       const filtered = [];
       for (let i = 0; i < cachedContacts.length; i++) {
         const c = cachedContacts[i];
+        if (contactsFilter === 'groups' && !c.is_group) continue;
         if (contactsFilter === 'rules' && !c.has_rule) continue;
+        if (contactsFilter === 'observe' && c.mode !== 'observe_only') continue;
+        if (contactsFilter === 'vip_instant' && c.mode !== 'vip_instant') continue;
+        if (contactsFilter === 'formal' && c.mode !== 'formal_elder') continue;
         if (contactsFilter === 'facts' && !(c.facts && c.facts.length)) continue;
         if (contactsFilter === 'nopidgin' && !c.no_pidgin) continue;
         if (contactsFilter === 'vip' && c.mode !== 'vip_hold') continue;
@@ -3851,14 +3965,18 @@
       }
 
       if (!filtered.length) {
-        listEl.innerHTML = '<div class="empty-box">No matching contacts found. Use the form above to add a rule or memory for any contact.</div>';
+        listEl.innerHTML = '<div class="empty-box">No matching contacts or groups found. Use the form above to add a rule or memory.</div>';
         return;
       }
 
       listEl.innerHTML = filtered.slice(0, 120).map(({ c, idx }) => {
         const isOpen = expandedContactKey === c.key;
         const badges = [];
-        if (c.mode === 'vip_hold') badges.push('<span class="badge ok">VIP Hold</span>');
+        if (c.is_group) badges.push('<span class="badge">Group</span>');
+        if (c.mode === 'observe_only') badges.push('<span class="badge warn">Observe-Only</span>');
+        else if (c.mode === 'vip_instant') badges.push('<span class="badge ok">VIP Instant</span>');
+        else if (c.mode === 'formal_elder') badges.push('<span class="badge ok">Formal/Elder</span>');
+        else if (c.mode === 'vip_hold') badges.push('<span class="badge ok">VIP Hold</span>');
         else if (c.mode === 'muted') badges.push('<span class="badge err">Muted</span>');
         if (c.no_pidgin) badges.push('<span class="badge">No-Pidgin</span>');
         if (c.relationship) badges.push(`<span class="badge">${esc(c.relationship)}</span>`);
@@ -3883,11 +4001,14 @@
             <div style="margin-top:0.75rem;padding-top:0.75rem;border-top:1px solid rgba(255,255,255,0.08);">
               <div class="settings-grid">
                 <div class="field-group">
-                  <label class="field-label">DM Mode</label>
+                  <label class="field-label">Handling Mode</label>
                   <select id="ct-mode-${idx}">
-                    <option value="auto" ${c.mode === 'auto' ? 'selected' : ''}>Auto Reply</option>
+                    <option value="auto" ${c.mode === 'auto' ? 'selected' : ''}>Auto Reply (Default)</option>
+                    <option value="observe_only" ${c.mode === 'observe_only' ? 'selected' : ''}>Observe-Only (Learn Silently · 0 Replies)</option>
+                    <option value="vip_instant" ${c.mode === 'vip_instant' ? 'selected' : ''}>VIP Instant (Priority · Bypass Cooldown)</option>
+                    <option value="formal_elder" ${c.mode === 'formal_elder' ? 'selected' : ''}>Strict Formal / Elder (Respectful English)</option>
                     <option value="vip_hold" ${c.mode === 'vip_hold' ? 'selected' : ''}>VIP Hold (Alert Admin Only)</option>
-                    <option value="muted" ${c.mode === 'muted' ? 'selected' : ''}>Muted (Silent)</option>
+                    <option value="muted" ${c.mode === 'muted' ? 'selected' : ''}>Muted (Completely Silent)</option>
                   </select>
                 </div>
                 <div class="field-group">
@@ -6015,7 +6136,255 @@
       }
     }
 
-    initAuth();
+    // --- PROMISES & COMMITMENTS TRACKER ---
+    let cachedCommitments = [];
+
+    function showCommitmentsMsg(okMsg, errMsg) {
+      const okEl = document.getElementById('commitments-ok');
+      const errEl = document.getElementById('commitments-err');
+      if (okEl) { okEl.textContent = okMsg || ''; okEl.style.display = okMsg ? 'block' : 'none'; }
+      if (errEl) { errEl.textContent = errMsg || ''; errEl.style.display = errMsg ? 'block' : 'none'; }
+    }
+
+    async function loadCommitments(silent = false) {
+      if (location.protocol === 'file:') return;
+      try {
+        const r = await apiFetch('/api/commitments?limit=60', { cache: 'no-store' });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          if (!silent) showCommitmentsMsg('', d.error || 'Could not load promises.');
+          return;
+        }
+        cachedCommitments = Array.isArray(d.commitments) ? d.commitments : [];
+        const badge = document.getElementById('commitments-open-badge');
+        if (badge) {
+          const openN = Number(d.open_count || 0);
+          badge.textContent = `${openN} OPEN`;
+          badge.className = 'badge ' + (openN > 0 ? 'warn' : 'ok');
+        }
+        renderCommitmentsList();
+      } catch (e) {
+        if (!silent) showCommitmentsMsg('', 'Backend unreachable.');
+      }
+    }
+
+    function renderCommitmentsList() {
+      const listEl = document.getElementById('commitments-list');
+      if (!listEl) return;
+      if (!cachedCommitments.length) {
+        listEl.innerHTML = '<div class="sub">No promises or reminders tracked yet. Add one above or just text naturally in WhatsApp!</div>';
+        return;
+      }
+      listEl.innerHTML = cachedCommitments.slice(0, 40).map((c) => {
+        const isDone = c.status === 'done' || c.status === 'dismissed';
+        const srcTag = c.source === 'bot_reply' ? 'Udo' : (c.source === 'owner_cmd' ? 'Reminder' : 'You');
+        const stBadge = c.status === 'reminded'
+          ? '<span class="badge warn">REMINDED</span>'
+          : (isDone ? '<span class="badge">DONE</span>' : '<span class="badge ok">OPEN</span>');
+        const actions = isDone
+          ? `<button type="button" class="btn btn-sm" onclick="updateCommitment(${c.id}, 'open')">Reopen</button>
+             <button type="button" class="btn btn-danger btn-sm" onclick="deleteCommitment(${c.id})">&times;</button>`
+          : `<button type="button" class="btn btn-primary btn-sm" onclick="updateCommitment(${c.id}, 'done')">Done</button>
+             <button type="button" class="btn btn-sm" onclick="updateCommitment(${c.id}, 'snooze')">+1h</button>
+             <button type="button" class="btn btn-danger btn-sm" onclick="deleteCommitment(${c.id})">&times;</button>`;
+        return (
+          `<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:0.6rem;padding:0.55rem 0.65rem;border:1px solid rgba(255,255,255,0.08);border-radius:10px;margin-bottom:0.45rem;opacity:${isDone ? '0.6' : '1'};">` +
+          `<div style="min-width:0;flex:1;">` +
+          `<div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">` +
+          `<strong>#${c.id} · ${esc(c.chat_name || 'Personal')}</strong>` +
+          `<span class="badge">${esc(srcTag)}</span>${stBadge}` +
+          `</div>` +
+          `<div style="font-size:0.86rem;margin-top:0.25rem;${isDone ? 'text-decoration:line-through;' : ''}">${esc(c.promise_text || '')}</div>` +
+          `<div class="sub" style="margin-top:0.2rem;">🕒 ${esc(c.due_label || 'Pending')}</div>` +
+          `</div>` +
+          `<div style="display:flex;gap:0.35rem;flex-wrap:wrap;flex-shrink:0;">${actions}</div>` +
+          `</div>`
+        );
+      }).join('');
+    }
+
+    async function addQuickCommitment() {
+      const textEl = document.getElementById('cm-add-text');
+      const chatEl = document.getElementById('cm-add-chat');
+      const text = (textEl?.value || '').trim();
+      const chat_name = (chatEl?.value || '').trim() || 'Personal Reminder';
+      if (!text) {
+        showCommitmentsMsg('', 'Type a reminder or promise first.');
+        return;
+      }
+      showCommitmentsMsg('', '');
+      try {
+        const r = await apiFetch('/api/commitments/add', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ promise_text: text, chat_name }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showCommitmentsMsg('', d.error || 'Could not save reminder.');
+          return;
+        }
+        if (textEl) textEl.value = '';
+        if (chatEl) chatEl.value = '';
+        showCommitmentsMsg(d.message || 'Reminder saved!', '');
+        showToast('Reminder added');
+        await loadCommitments(true);
+      } catch (e) {
+        showCommitmentsMsg('', 'Network error.');
+      }
+    }
+
+    async function updateCommitment(id, status) {
+      try {
+        const r = await apiFetch('/api/commitments/update', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, status, snooze_sec: 3600 }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showToast(d.error || 'Update failed');
+          return;
+        }
+        showToast(status === 'done' ? 'Checked off!' : (status === 'snooze' ? 'Snoozed +1h' : 'Updated'));
+        await loadCommitments(true);
+      } catch (e) {
+        showToast('Network error');
+      }
+    }
+
+    async function deleteCommitment(id) {
+      try {
+        const r = await apiFetch('/api/commitments/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id }),
+        });
+        const d = await parseJsonSafe(r);
+        if (r.ok && d.ok) {
+          await loadCommitments(true);
+          showToast('Removed');
+        }
+      } catch (e) {}
+    }
+
+    async function clearCompletedCommitments() {
+      try {
+        const r = await apiFetch('/api/commitments/clear', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ only_completed: true }),
+        });
+        const d = await parseJsonSafe(r);
+        if (r.ok && d.ok) {
+          showToast(d.message || 'Cleared completed');
+          await loadCommitments(true);
+        }
+      } catch (e) {}
+    }
+
+    // --- SMART GROUP CATCH-UP & NIGHTLY DIGEST ---
+    function showGdMsg(okMsg, errMsg) {
+      const okEl = document.getElementById('gd-ok');
+      const errEl = document.getElementById('gd-err');
+      if (okEl) { okEl.textContent = okMsg || ''; okEl.style.display = okMsg ? 'block' : 'none'; }
+      if (errEl) { errEl.textContent = errMsg || ''; errEl.style.display = errMsg ? 'block' : 'none'; }
+    }
+
+    async function loadGroupDigestConfig() {
+      if (location.protocol === 'file:') return;
+      try {
+        const r = await apiFetch('/api/groups/digest/config', { cache: 'no-store' });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) return;
+        const chk = document.getElementById('gd-enabled');
+        const tm = document.getElementById('gd-time');
+        const grps = document.getElementById('gd-groups');
+        const badge = document.getElementById('gd-badge');
+        if (chk) chk.checked = Boolean(d.group_digest_enabled);
+        if (tm && d.group_digest_time_wat) tm.value = d.group_digest_time_wat;
+        if (grps) grps.value = Array.isArray(d.group_digest_groups) ? d.group_digest_groups.join(', ') : '';
+        if (badge) {
+          badge.textContent = d.group_digest_enabled ? `AUTO ${d.group_digest_time_wat || '21:00'} WAT` : 'AUTO OFF';
+          badge.className = 'badge ' + (d.group_digest_enabled ? 'ok' : '');
+        }
+      } catch (e) {}
+    }
+
+    async function saveGroupDigestConfig() {
+      const btn = document.getElementById('btn-gd-save');
+      const enabled = Boolean(document.getElementById('gd-enabled')?.checked);
+      const timeWat = (document.getElementById('gd-time')?.value || '21:00').trim();
+      const rawGroups = (document.getElementById('gd-groups')?.value || '').trim();
+      const groupsArr = rawGroups ? rawGroups.split(/[,;\n]+/).map(x => x.trim()).filter(Boolean) : [];
+      if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+      showGdMsg('', '');
+      try {
+        const r = await apiFetch('/api/groups/digest/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            group_digest_enabled: enabled,
+            group_digest_time_wat: timeWat,
+            group_digest_groups: groupsArr,
+          }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showGdMsg('', d.error || 'Could not save digest schedule.');
+          return;
+        }
+        showGdMsg(d.message || 'Saved!', '');
+        showToast('Group Digest saved');
+        await loadGroupDigestConfig();
+      } catch (e) {
+        showGdMsg('', 'Network error.');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Save Digest Schedule'; }
+      }
+    }
+
+    async function runGroupSummaryNow(sendToAdmin) {
+      const grp = (document.getElementById('gd-instant-group')?.value || '').trim();
+      const hours = Number(document.getElementById('gd-instant-hours')?.value || 24);
+      const btn = document.getElementById(sendToAdmin ? 'btn-gd-send' : 'btn-gd-preview');
+      const box = document.getElementById('gd-preview-box');
+      if (btn) { btn.disabled = true; btn.textContent = 'Summarizing...'; }
+      showGdMsg('', '');
+      try {
+        const r = await apiFetch('/api/groups/summary', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ group: grp, hours, send_to_admin: Boolean(sendToAdmin) }),
+        });
+        const d = await parseJsonSafe(r);
+        if (box && d.text) {
+          box.textContent = d.text;
+          box.style.display = 'block';
+        }
+        if (!r.ok || !d.ok) {
+          showGdMsg('', d.text || d.error || 'No group messages found for that window.');
+          return;
+        }
+        showGdMsg(sendToAdmin ? `Sent recap (${d.message_count || 0} msgs) to Nexus-prime!` : `Summarized ${d.message_count || 0} messages.`, '');
+        showToast(sendToAdmin ? 'Recap sent to WhatsApp' : 'Summary ready');
+      } catch (e) {
+        showGdMsg('', 'Network error generating summary.');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = sendToAdmin ? 'Send to WhatsApp' : 'Summarize Here'; }
+      }
+    }
+
+    window.addEventListener('hashchange', () => {
+      const h = (location.hash || '').replace(/^#/, '').trim();
+      if (['monitor', 'settings', 'contacts', 'statuses', 'inbox', 'alerts', 'keys'].includes(h)) {
+        switchTab(h);
+      }
+    });
+
+    initAuth().then(() => {
+      if (activeTab === 'monitor') loadCommitments(true);
+    }).catch(() => {});
   </script>
 </body>
 </html>

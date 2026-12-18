@@ -5,6 +5,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
+import android.app.DownloadManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -22,6 +23,7 @@ import android.location.LocationManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
@@ -29,8 +31,10 @@ import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.webkit.CookieManager;
 import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
+import android.webkit.URLUtil;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -39,6 +43,7 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
@@ -77,6 +82,7 @@ public class MainActivity extends Activity {
     private boolean pendingStartTrackingAfterPerm = false;
     private boolean receiverRegistered = false;
     private boolean dashboardLoaded = false;
+    private String pendingDashboardTab = "";
 
     private Button navLocationBtn;
     private Button navDashboardBtn;
@@ -86,6 +92,8 @@ public class MainActivity extends Activity {
 
     private TextView appTitleView;
     private TextView userLabelView;
+    private TextView hubStatusBadgeView;
+    private TextView hubStatsSummaryView;
     private TextView replyPreviewView;
     private TextView placeMetaView;
     private TextView statusNoteView;
@@ -132,6 +140,7 @@ public class MainActivity extends Activity {
         renderLocalState();
         refreshPermissionsChecklist();
         fetchServerLocation();
+        fetchMobileOverview();
 
         if (Prefs.isTrackingEnabled(this) && hasFineOrCoarseLocation()) {
             startLocationService(LocationSyncService.ACTION_START);
@@ -160,6 +169,7 @@ public class MainActivity extends Activity {
         renderLocalState();
         refreshPermissionsChecklist();
         fetchServerLocation();
+        fetchMobileOverview();
     }
 
     @Override
@@ -267,6 +277,62 @@ public class MainActivity extends Activity {
         locationTabView.addView(locCol);
         content.addView(locationTabView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        // Card 0: Live Udo Command Hub (Bot Health + Counts + 1-Tap Dashboard Shortcuts)
+        LinearLayout hubCard = makeCard();
+        locCol.addView(hubCard);
+
+        LinearLayout hubTop = new LinearLayout(this);
+        hubTop.setOrientation(LinearLayout.HORIZONTAL);
+        hubTop.setGravity(Gravity.CENTER_VERTICAL);
+        hubCard.addView(hubTop);
+
+        TextView hubTitle = new TextView(this);
+        hubTitle.setText("Udo Command Hub");
+        hubTitle.setTextColor(TEXT);
+        hubTitle.setTextSize(15);
+        hubTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        hubTop.addView(hubTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        hubStatusBadgeView = new TextView(this);
+        hubStatusBadgeView.setText("CHECKING...");
+        hubStatusBadgeView.setTextColor(MUTED);
+        hubStatusBadgeView.setTextSize(11);
+        hubStatusBadgeView.setTypeface(Typeface.DEFAULT_BOLD);
+        hubStatusBadgeView.setBackground(rounded(SURFACE_ALT, BORDER, 12));
+        hubStatusBadgeView.setPadding(dp(10), dp(4), dp(10), dp(4));
+        hubTop.addView(hubStatusBadgeView);
+
+        hubStatsSummaryView = new TextView(this);
+        hubStatsSummaryView.setText("Tap any section below to jump straight in.");
+        hubStatsSummaryView.setTextColor(MUTED);
+        hubStatsSummaryView.setTextSize(12);
+        LinearLayout.LayoutParams hsLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        hsLp.topMargin = dp(6);
+        hubCard.addView(hubStatsSummaryView, hsLp);
+
+        String[][] hubShortcutRows = {
+                {"Monitor", "monitor", "Statuses", "statuses", "Inbox", "inbox"},
+                {"Alerts", "alerts", "Contacts", "contacts", "Settings", "settings"}
+        };
+        for (String[] rowDef : hubShortcutRows) {
+            LinearLayout r = new LinearLayout(this);
+            r.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rLp.topMargin = dp(8);
+            hubCard.addView(r, rLp);
+            for (int i = 0; i < rowDef.length; i += 2) {
+                final String lbl = rowDef[i];
+                final String targetTab = rowDef[i + 1];
+                Button hb = makeSmallButton(lbl, SURFACE_ALT, TEXT);
+                LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+                if (i + 2 < rowDef.length) hLp.rightMargin = dp(6);
+                hb.setOnClickListener(v -> openDashboardSection(targetTab));
+                r.addView(hb, hLp);
+            }
+        }
 
         // Card 1: Current Reply + 24/7 Lock-Screen Switch
         LinearLayout statusCard = makeCard();
@@ -482,22 +548,38 @@ public class MainActivity extends Activity {
         content.addView(dashboardTabView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        LinearLayout webBar = new LinearLayout(this);
-        webBar.setOrientation(LinearLayout.HORIZONTAL);
-        webBar.setGravity(Gravity.CENTER_VERTICAL);
-        webBar.setBackgroundColor(SURFACE_ALT);
-        webBar.setPadding(dp(12), dp(6), dp(12), dp(6));
-        TextView webUrlLabel = new TextView(this);
-        webUrlLabel.setText(Prefs.getServerUrl(this));
-        webUrlLabel.setTextColor(MUTED);
-        webUrlLabel.setTextSize(11);
-        webUrlLabel.setSingleLine(true);
-        webBar.addView(webUrlLabel, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        Button reloadBtn = makeSmallButton("Reload", SURFACE, TEXT);
+        HorizontalScrollView quickTabsScroll = new HorizontalScrollView(this);
+        quickTabsScroll.setHorizontalScrollBarEnabled(false);
+        quickTabsScroll.setBackgroundColor(SURFACE_ALT);
+        LinearLayout quickTabsRow = new LinearLayout(this);
+        quickTabsRow.setOrientation(LinearLayout.HORIZONTAL);
+        quickTabsRow.setGravity(Gravity.CENTER_VERTICAL);
+        quickTabsRow.setPadding(dp(10), dp(6), dp(10), dp(6));
+        String[][] dashTabs = {
+                {"Monitor", "monitor"},
+                {"Statuses", "statuses"},
+                {"Inbox", "inbox"},
+                {"Alerts", "alerts"},
+                {"Contacts", "contacts"},
+                {"Settings", "settings"},
+                {"Keys", "keys"}
+        };
+        for (String[] dt : dashTabs) {
+            final String tKey = dt[1];
+            Button tb = makeSmallButton(dt[0], SURFACE, TEXT);
+            LinearLayout.LayoutParams tbLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, dp(32));
+            tbLp.rightMargin = dp(6);
+            tb.setOnClickListener(v -> openDashboardSection(tKey));
+            quickTabsRow.addView(tb, tbLp);
+        }
+        Button reloadBtn = makeSmallButton("Reload", BLUE, Color.WHITE);
         reloadBtn.setOnClickListener(v -> { if (webView != null) webView.reload(); });
-        webBar.addView(reloadBtn);
-        dashboardTabView.addView(webBar);
+        quickTabsRow.addView(reloadBtn, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)));
+        quickTabsScroll.addView(quickTabsRow);
+        dashboardTabView.addView(quickTabsScroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         webView = new WebView(this);
         WebSettings ws = webView.getSettings();
@@ -505,6 +587,10 @@ public class MainActivity extends Activity {
         ws.setDomStorageEnabled(true);
         ws.setDatabaseEnabled(true);
         ws.setGeolocationEnabled(true);
+        ws.setAllowFileAccess(true);
+        ws.setMediaPlaybackRequiresUserGesture(false);
+        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
         webView.addJavascriptInterface(new NativeBridge(), "BaileyNative");
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -529,6 +615,58 @@ public class MainActivity extends Activity {
                     }
                 }
                 return false;
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                if (pendingDashboardTab != null && !pendingDashboardTab.isEmpty()) {
+                    final String target = pendingDashboardTab;
+                    pendingDashboardTab = "";
+                    view.evaluateJavascript(
+                            "if (typeof switchTab === 'function') { switchTab('" + target + "'); }",
+                            null
+                    );
+                }
+            }
+        });
+        webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
+            try {
+                if (url == null || url.trim().isEmpty()) return;
+                DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
+                String fileName = URLUtil.guessFileName(url, contentDisposition, mimeType);
+                if (fileName == null || fileName.trim().isEmpty()) {
+                    fileName = "udo_download_" + System.currentTimeMillis();
+                }
+                req.setTitle(fileName);
+                req.setDescription("Downloading from Project Udo...");
+                if (mimeType != null && !mimeType.trim().isEmpty()) {
+                    req.setMimeType(mimeType);
+                }
+                String cookie = CookieManager.getInstance().getCookie(url);
+                if (cookie != null && !cookie.isEmpty()) {
+                    req.addRequestHeader("Cookie", cookie);
+                }
+                String tok = Prefs.getAuthToken(MainActivity.this);
+                if (tok != null && !tok.isEmpty()) {
+                    req.addRequestHeader("Authorization", "Bearer " + tok);
+                }
+                if (userAgent != null && !userAgent.isEmpty()) {
+                    req.addRequestHeader("User-Agent", userAgent);
+                }
+                req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
+                DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+                if (dm != null) {
+                    dm.enqueue(req);
+                    Toast.makeText(MainActivity.this, "Saving " + fileName + " to Downloads...", Toast.LENGTH_SHORT).show();
+                }
+            } catch (Exception e) {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                } catch (Exception ignored) {
+                    Toast.makeText(MainActivity.this, "Download failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                }
             }
         });
         dashboardTabView.addView(webView, new LinearLayout.LayoutParams(
@@ -571,8 +709,70 @@ public class MainActivity extends Activity {
         navDashboardBtn.setTextColor(isLoc ? MUTED : Color.WHITE);
         if (!isLoc && !dashboardLoaded) {
             dashboardLoaded = true;
-            webView.loadUrl(Prefs.getServerUrl(this));
+            String base = Prefs.getServerUrl(this);
+            String target = (pendingDashboardTab != null && !pendingDashboardTab.isEmpty())
+                    ? (base + "/#" + pendingDashboardTab)
+                    : base;
+            webView.loadUrl(target);
         }
+    }
+
+    private void openDashboardSection(String tabName) {
+        String cleanTab = (tabName == null || tabName.trim().isEmpty()) ? "monitor" : tabName.trim();
+        if (!dashboardLoaded) {
+            pendingDashboardTab = cleanTab;
+            showTab(1);
+            return;
+        }
+        showTab(1);
+        if (webView != null) {
+            webView.evaluateJavascript(
+                    "if (typeof switchTab === 'function') { switchTab('" + cleanTab + "'); } else { location.hash = '#" + cleanTab + "'; }",
+                    null
+            );
+        }
+    }
+
+    private void fetchMobileOverview() {
+        executor.execute(() -> {
+            ApiClient.ApiResult res = ApiClient.getMobileOverview(this);
+            runOnUiThread(() -> {
+                if (hubStatusBadgeView == null || hubStatsSummaryView == null) return;
+                if (res.statusCode == 401) {
+                    goToLogin();
+                    return;
+                }
+                if (!res.ok) {
+                    hubStatusBadgeView.setText("OFFLINE");
+                    hubStatusBadgeView.setTextColor(AMBER_TEXT);
+                    hubStatusBadgeView.setBackground(rounded(AMBER_BG, BORDER, 12));
+                    return;
+                }
+                boolean connected = res.json.optBoolean("connected", false);
+                boolean paused = res.json.optBoolean("paused", false);
+                int statuses = res.json.optInt("saved_statuses", 0);
+                int promises = res.json.optInt("open_commitments", 0);
+                int repliesToday = res.json.optInt("bot_replies_today", 0);
+                int alerts = res.json.optInt("alerts_total", 0);
+
+                if (!connected) {
+                    hubStatusBadgeView.setText("CONNECTING");
+                    hubStatusBadgeView.setTextColor(AMBER_TEXT);
+                    hubStatusBadgeView.setBackground(rounded(AMBER_BG, BORDER, 12));
+                } else if (paused) {
+                    hubStatusBadgeView.setText("PAUSED");
+                    hubStatusBadgeView.setTextColor(AMBER_TEXT);
+                    hubStatusBadgeView.setBackground(rounded(AMBER_BG, BORDER, 12));
+                } else {
+                    hubStatusBadgeView.setText("ONLINE");
+                    hubStatusBadgeView.setTextColor(GREEN_TEXT);
+                    hubStatusBadgeView.setBackground(rounded(GREEN_SOFT, BORDER, 12));
+                }
+                hubStatsSummaryView.setText(
+                        statuses + " statuses · " + promises + " promises · " + repliesToday + " replies today · " + alerts + " alerts"
+                );
+            });
+        });
     }
 
     private void renderLocalState() {
@@ -1126,8 +1326,13 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (dashboardTabView != null && dashboardTabView.getVisibility() == View.VISIBLE && webView != null && webView.canGoBack()) {
-            webView.goBack();
+        if (dashboardTabView != null && dashboardTabView.getVisibility() == View.VISIBLE) {
+            if (webView != null && webView.canGoBack()) {
+                webView.goBack();
+                return;
+            }
+            showTab(0);
+            fetchMobileOverview();
             return;
         }
         super.onBackPressed();
