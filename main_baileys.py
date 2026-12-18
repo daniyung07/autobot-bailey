@@ -2990,6 +2990,8 @@ def _start_callback_and_monitor_server(
                     "offline_sync_done": bool(st.get("offline_sync_done", False)),
                     "offline_batches_requested": int(st.get("offline_batches_requested", 0) or 0),
                     "status_stanzas_acked": int(st.get("status_stanzas_acked", 0) or 0),
+                    "native_status_handler": bool(st.get("native_status_handler", False)),
+                    "status_stanzas_received": int(st.get("status_stanzas_received", 0) or 0),
                     "last_inbound_at": int(st.get("last_inbound_at", 0) or 0),
                 })
 

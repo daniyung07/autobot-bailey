@@ -26,8 +26,12 @@ const {
   extractMessageContent,
   fetchLatestBaileysVersion,
   fetchLatestWaWebVersion,
+  getStatusMention,
+  hasGroupStatusWrapper,
+  isGroupStatusMessage,
   jidNormalizedUser,
   makeCacheableSignalKeyStore,
+  normalizeMessageContent,
   useMultiFileAuthState,
 } = baileysNs;
 import pino from "pino";
@@ -716,7 +720,108 @@ const callStates = new Map(); // callId -> { from, chatId, isVideo, isGroup, ans
 // --- WHATSAPP STATUS SAVER & STEALTH VIEWER ---
 const STATUS_CONFIG_FILE = path.join(DATA_DIR, "status_config.json");
 const seenStatusIds = new Set();
+const statusRemoteJidById = new Map(); // msgId -> remoteJid ("status@broadcast" or "...@g.us")
 let lastStatusPruneMs = 0;
+
+function toSafeNumeric(val) {
+  if (val === undefined || val === null) return 0;
+  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+  if (typeof val === "bigint") return Number(val);
+  if (typeof val === "object") {
+    if (typeof val.toNumber === "function") {
+      const n = val.toNumber();
+      return Number.isFinite(n) ? n : 0;
+    }
+    if (typeof val.low === "number") {
+      const low = val.low >>> 0;
+      const high = typeof val.high === "number" ? val.high : 0;
+      return high ? high * 4294967296 + low : low;
+    }
+  }
+  const n = Number(val);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function trackStatusRemoteJid(msgId, remoteJid) {
+  if (!msgId || !remoteJid) return;
+  if (statusRemoteJidById.has(msgId)) statusRemoteJidById.delete(msgId);
+  statusRemoteJidById.set(msgId, remoteJid);
+  while (statusRemoteJidById.size > 800) {
+    const oldest = statusRemoteJidById.keys().next().value;
+    if (!oldest) break;
+    statusRemoteJidById.delete(oldest);
+  }
+}
+
+function unwrapStatusMessage(msgObj) {
+  if (!msgObj || typeof msgObj !== "object") return {};
+  let cur = msgObj;
+  for (let i = 0; i < 8; i++) {
+    if (cur.groupStatusMessageV2?.message) cur = cur.groupStatusMessageV2.message;
+    else if (cur.groupStatusMessage?.message) cur = cur.groupStatusMessage.message;
+    else if (cur.ephemeralMessage?.message) cur = cur.ephemeralMessage.message;
+    else if (cur.documentWithCaptionMessage?.message) cur = cur.documentWithCaptionMessage.message;
+    else if (cur.deviceSentMessage?.message) cur = cur.deviceSentMessage.message;
+    else if (cur.associatedChildMessage?.message) cur = cur.associatedChildMessage.message;
+    else if (cur.viewOnceMessage?.message) cur = cur.viewOnceMessage.message;
+    else if (cur.viewOnceMessageV2?.message) cur = cur.viewOnceMessageV2.message;
+    else if (cur.viewOnceMessageV2Extension?.message) cur = cur.viewOnceMessageV2Extension.message;
+    else break;
+  }
+  if (typeof normalizeMessageContent === "function") {
+    const normalized = normalizeMessageContent(cur);
+    if (normalized && typeof normalized === "object") return normalized;
+  }
+  return cur;
+}
+
+function classifyStatusMessage(msg) {
+  const remoteJid = String(msg?.key?.remoteJid || "").trim();
+  const statusKind = String(msg?.statusKind || "").trim().toLowerCase();
+  if (statusKind === "channel" || remoteJid.endsWith("@newsletter")) {
+    return { isStatus: true, kind: "channel" };
+  }
+  if (remoteJid === "status@broadcast" || statusKind === "personal") {
+    return { isStatus: true, kind: "personal" };
+  }
+  const hasGroupWrap =
+    (typeof hasGroupStatusWrapper === "function" && hasGroupStatusWrapper(msg?.message)) ||
+    Boolean(msg?.message?.groupStatusMessageV2?.message || msg?.message?.groupStatusMessage?.message);
+  const isGrpStatus =
+    statusKind === "group" ||
+    msg?.isGroupStatus === true ||
+    (typeof isGroupStatusMessage === "function" && Boolean(msg) && isGroupStatusMessage(msg)) ||
+    hasGroupWrap;
+  if (isGrpStatus) {
+    return { isStatus: true, kind: "group" };
+  }
+  return { isStatus: false, kind: "" };
+}
+
+function extractStatusMentionNotice(msgObj) {
+  if (!msgObj || typeof msgObj !== "object") return null;
+  let cur = msgObj;
+  for (let i = 0; i < 6; i++) {
+    if (typeof getStatusMention === "function") {
+      const parsed = getStatusMention(cur);
+      if (parsed) return parsed;
+    }
+    const gWrap = cur.groupStatusMentionMessage;
+    const uWrap = cur.statusMentionMessage;
+    if (gWrap || uWrap) {
+      const protoMsg = (gWrap || uWrap)?.message?.protocolMessage;
+      return {
+        statusId: protoMsg?.key?.id || undefined,
+        statusKey: protoMsg?.key || undefined,
+        isGroupMention: Boolean(gWrap),
+      };
+    }
+    if (cur.ephemeralMessage?.message) cur = cur.ephemeralMessage.message;
+    else if (cur.deviceSentMessage?.message) cur = cur.deviceSentMessage.message;
+    else break;
+  }
+  return null;
+}
 
 function sanitizeStatusConfig(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
@@ -781,26 +886,30 @@ function pruneOldStatusFiles() {
   } catch {}
 }
 
-async function handleStatusBroadcastMessage(sock, msg, upsertType, nowSec) {
+async function handleStatusBroadcastMessage(sock, msg, upsertType, nowSec, statusKind = "personal") {
   try {
     if (!statusConfig.enabled) return;
     if (!msg?.message || msg?.key?.fromMe) return;
     const msgId = String(msg?.key?.id || "").trim();
     if (!msgId || seenStatusIds.has(msgId)) return;
 
-    const msgTs = Number(msg.messageTimestamp || nowSec);
+    const msgTs = toSafeNumeric(msg.messageTimestamp) || nowSec;
     if (msgTs > 0 && msgTs < nowSec - 24 * 3600) return;
 
-    const content = unwrapNormalMessage(msg.message);
+    const content = unwrapStatusMessage(msg.message);
     if (!content) return;
     if (
       content.protocolMessage ||
       content.reactionMessage ||
+      content.encReactionMessage ||
+      content.pollUpdateMessage ||
       (content.senderKeyDistributionMessage && Object.keys(content).length === 1)
     ) {
       return;
     }
 
+    const remoteJid = String(msg?.key?.remoteJid || "status@broadcast").trim();
+    const isGroupStatus = statusKind === "group" || remoteJid.endsWith("@g.us");
     const rawParticipant = String(msg.key.participant || msg.key.participantAlt || "").trim();
     const altParticipant = String(msg.key.participantAlt || msg.key.participant || "").trim();
     if (!rawParticipant && !altParticipant) return;
@@ -815,16 +924,22 @@ async function handleStatusBroadcastMessage(sock, msg, upsertType, nowSec) {
     if (pushName && senderJid && !isLidJid(senderJid)) {
       rememberContact(senderJid, pushName, false);
     }
-    const senderName =
+    const baseSenderName =
       contactNameByJid.get(senderJid) ||
       contactNameByJid.get(rawParticipant) ||
       pushName ||
       senderPhone ||
       senderJid;
+    let groupSubject = "";
+    if (isGroupStatus && remoteJid.endsWith("@g.us")) {
+      const gMeta = await resolveGroupMeta(sock, remoteJid).catch(() => null);
+      groupSubject = String(gMeta?.subject || "").trim();
+    }
+    const senderName = groupSubject ? `${baseSenderName} · ${groupSubject}` : baseSenderName;
 
     // Optional contact watchlist filter (empty = capture all contacts)
     if (Array.isArray(statusConfig.watch_contacts) && statusConfig.watch_contacts.length > 0) {
-      const hay = `${senderName} ${senderPhone} ${senderJid}`.toLowerCase();
+      const hay = `${baseSenderName} ${groupSubject} ${senderPhone} ${senderJid} ${remoteJid}`.toLowerCase();
       const matched = statusConfig.watch_contacts.some((term) => term && hay.includes(term));
       if (!matched) return;
     }
@@ -851,14 +966,14 @@ async function handleStatusBroadcastMessage(sock, msg, upsertType, nowSec) {
       mimeType = String(mObj.mimetype || "video/mp4");
       ext = "mp4";
       caption = String(mObj.caption || "").trim();
-      durationSec = Number(mObj.seconds || 0);
+      durationSec = Math.round(toSafeNumeric(mObj.seconds));
       maxBytes = 16 * 1024 * 1024;
     } else if (content.audioMessage) {
       mediaType = "audio";
       mObj = content.audioMessage;
       mimeType = String(mObj.mimetype || "audio/ogg");
       ext = mimeType.includes("mp4") || mimeType.includes("m4a") ? "m4a" : mimeType.includes("mpeg") ? "mp3" : "ogg";
-      durationSec = Number(mObj.seconds || 0);
+      durationSec = Math.round(toSafeNumeric(mObj.seconds));
       maxBytes = 10 * 1024 * 1024;
     } else {
       const txt = extractTextFromContent(content);
@@ -869,11 +984,12 @@ async function handleStatusBroadcastMessage(sock, msg, upsertType, nowSec) {
     }
 
     trackBoundedSet(seenStatusIds, msgId, 800);
+    trackStatusRemoteJid(msgId, remoteJid);
 
     let filePath = "";
     let fileSize = 0;
     if (mObj) {
-      const fileLen = Number(mObj.fileLength || 0);
+      const fileLen = toSafeNumeric(mObj.fileLength);
       if (fileLen > maxBytes) {
         logWarn("Status media from %s exceeds limit (%d bytes > %d) — saving metadata only.", senderName, fileLen, maxBytes);
       } else {
@@ -913,7 +1029,8 @@ async function handleStatusBroadcastMessage(sock, msg, upsertType, nowSec) {
 
     pruneOldStatusFiles();
     log(
-      "Status captured (%s, %s): %s%s",
+      "Status captured (%s, %s, %s): %s%s",
+      isGroupStatus ? "group" : "personal",
       mediaType,
       viewedByBot ? "auto-viewed" : "stealth",
       senderName,
@@ -922,6 +1039,8 @@ async function handleStatusBroadcastMessage(sock, msg, upsertType, nowSec) {
 
     await postToPython("/status-captured", {
       msg_id: msgId,
+      remote_jid: remoteJid,
+      status_kind: isGroupStatus ? "group" : "personal",
       sender_jid: senderJid,
       raw_participant: rawParticipant || senderJid,
       sender_phone: senderPhone,
@@ -1827,6 +1946,8 @@ let httpServer = null;
 let offlineSyncDone = false;
 let offlineBatchesRequested = 0;
 let statusStanzasAcked = 0;
+let nativeStatusHandlerActive = false;
+let statusStanzasReceived = 0;
 let lastInboundAtMs = 0;
 
 function hasPairedCreds(creds) {
@@ -2196,6 +2317,8 @@ function startControlServer() {
           offline_sync_done: offlineSyncDone,
           offline_batches_requested: offlineBatchesRequested,
           status_stanzas_acked: statusStanzasAcked,
+          native_status_handler: nativeStatusHandlerActive,
+          status_stanzas_received: statusStanzasReceived,
           last_inbound_at: lastInboundAtMs,
           status_saver_enabled: statusConfig.enabled,
           status_stealth_mode: statusConfig.stealth_mode,
@@ -2224,16 +2347,20 @@ function startControlServer() {
         if (!msgId || !participant) {
           return sendJson(res, 400, { ok: false, error: "missing_msg_id_or_participant" });
         }
+        const remoteJid =
+          String(body.remote_jid || "").trim() ||
+          statusRemoteJidById.get(msgId) ||
+          "status@broadcast";
         try {
           await activeSock.readMessages([
             {
-              remoteJid: "status@broadcast",
+              remoteJid,
               id: msgId,
               participant,
               fromMe: false,
             },
           ]);
-          return sendJson(res, 200, { ok: true, msg_id: msgId });
+          return sendJson(res, 200, { ok: true, msg_id: msgId, remote_jid: remoteJid });
         } catch (err) {
           return sendJson(res, 500, { ok: false, error: err?.message || String(err) });
         }
@@ -2632,7 +2759,15 @@ async function startSocket() {
     defaultQueryTimeoutMs: 30000,
     getMessage: async (key) => {
       const cached = key?.id ? rawMessageById.get(key.id) : null;
-      return cached?.message || undefined;
+      if (!cached?.message) return undefined;
+      if (
+        key?.fromMe !== undefined &&
+        cached?.key?.fromMe !== undefined &&
+        Boolean(cached.key.fromMe) !== Boolean(key.fromMe)
+      ) {
+        return undefined;
+      }
+      return cached.message;
     },
   };
   if (version) sockConfig.version = version;
@@ -2783,24 +2918,31 @@ async function startSocket() {
   }
   activeSock = sock;
 
-  // --- FIX 1 (WhiskeySockets/Baileys#2858 / #2866 / #2883): ACK TOP-LEVEL <status> STANZAS ---
-  // WhatsApp now delivers contacts' Status updates as top-level <status> stanzas.
-  // Baileys 7.0.0-rc14 has no CB:status handler, so unacked <status> stanzas accumulate in the
-  // server's offline queue, trigger Stream Errored (ack) every 50 min, and jam incoming messages.
+  // --- NATIVE BAILEYS 7.2+ <status> DECODER & MULTI-BATCH OFFLINE CATCH-UP ---
+  // Baileys 7.2.4+ natively registers CB:status (decrypting top-level <status> stanzas for
+  // personal & group statuses) AND natively drains multi-batch offline queues in socket.js.
+  // Only activate the legacy plain-ack & manual offline_batch shims if running an older Baileys.
+  const hasNativeStatusHandler = Boolean(
+    sock.ws && typeof sock.ws.listenerCount === "function" && sock.ws.listenerCount("CB:status") > 0
+  );
+  nativeStatusHandlerActive = hasNativeStatusHandler;
   let sockStatusAcked = 0;
-  const sendPlainStatusAck = async (node) => {
-    if (typeof sock.sendMessageAck === "function") {
-      await sock.sendMessageAck(node);
-      return;
-    }
-    const attrs = node?.attrs || {};
-    const ackAttrs = { id: attrs.id, to: attrs.from, class: node?.tag || "status" };
-    if (attrs.participant) ackAttrs.participant = attrs.participant;
-    if (attrs.recipient) ackAttrs.recipient = attrs.recipient;
-    if (attrs.type) ackAttrs.type = attrs.type;
-    await sock.sendNode({ tag: "ack", attrs: ackAttrs });
-  };
-  if (sock.ws && typeof sock.ws.listenerCount === "function" && sock.ws.listenerCount("CB:status") === 0) {
+
+  if (hasNativeStatusHandler) {
+    log("Native Baileys CB:status decoder & multi-batch offline catch-up active (personal + group statuses enabled).");
+  } else if (sock.ws && typeof sock.ws.on === "function") {
+    const sendPlainStatusAck = async (node) => {
+      if (typeof sock.sendMessageAck === "function") {
+        await sock.sendMessageAck(node);
+        return;
+      }
+      const attrs = node?.attrs || {};
+      const ackAttrs = { id: attrs.id, to: attrs.from, class: node?.tag || "status" };
+      if (attrs.participant) ackAttrs.participant = attrs.participant;
+      if (attrs.recipient) ackAttrs.recipient = attrs.recipient;
+      if (attrs.type) ackAttrs.type = attrs.type;
+      await sock.sendNode({ tag: "ack", attrs: ackAttrs });
+    };
     sock.ws.on("CB:status", (node) => {
       if (shuttingDown || activeSock !== sock || !node?.attrs?.id) return;
       sockStatusAcked += 1;
@@ -2819,10 +2961,6 @@ async function startSocket() {
     });
   }
 
-  // --- FIX 2 (WhiskeySockets/Baileys#2954 / #2926 & WAHA#2349): DRAIN OFFLINE QUEUE > 100 ---
-  // Baileys 7.0.0-rc14 only requests ONE <offline_batch count="100"/> on offline_preview.
-  // If >100 items are queued, WhatsApp never sends <ib><offline> and holds back ALL new live
-  // messages indefinitely while the socket still reports ONLINE! Keep requesting batches until done.
   let offlineStanzas = 0;
   let sockOfflineBatches = 0;
   let sockOfflineDone = false;
@@ -2862,14 +3000,16 @@ async function startSocket() {
   };
 
   if (sock.ws) {
-    sock.ws.on("frame", (frame) => {
-      if (sockOfflineDone || shuttingDown || activeSock !== sock) return;
-      if (!frame || frame instanceof Uint8Array || frame.attrs?.offline === undefined) return;
-      offlineStanzas += 1;
-      if (offlineStanzas >= 100) {
-        void requestNextOfflineBatch("100 offline stanzas received");
-      }
-    });
+    if (!hasNativeStatusHandler) {
+      sock.ws.on("frame", (frame) => {
+        if (sockOfflineDone || shuttingDown || activeSock !== sock) return;
+        if (!frame || frame instanceof Uint8Array || frame.attrs?.offline === undefined) return;
+        offlineStanzas += 1;
+        if (offlineStanzas >= 100) {
+          void requestNextOfflineBatch("100 offline stanzas received");
+        }
+      });
+    }
 
     sock.ws.on("CB:ib,,offline_preview", (node) => {
       if (shuttingDown || activeSock !== sock) return;
@@ -2890,18 +3030,23 @@ async function startSocket() {
       offlineStanzas = 0;
       sockOfflineBatches = 0;
       offlineBatchesRequested = 0;
-      if (offlineDrainTimer) clearInterval(offlineDrainTimer);
-      // Baileys already sends the 1st offline_batch(100); poll every 6s if more batches remain
-      offlineDrainTimer = setInterval(() => {
-        if (shuttingDown || activeSock !== sock || sockOfflineDone) {
-          if (offlineDrainTimer) {
-            clearInterval(offlineDrainTimer);
-            offlineDrainTimer = null;
+      if (offlineDrainTimer) {
+        clearInterval(offlineDrainTimer);
+        offlineDrainTimer = null;
+      }
+      if (!hasNativeStatusHandler) {
+        // Legacy fallback only: poll every 6s if an older Baileys stalls after batch #1
+        offlineDrainTimer = setInterval(() => {
+          if (shuttingDown || activeSock !== sock || sockOfflineDone) {
+            if (offlineDrainTimer) {
+              clearInterval(offlineDrainTimer);
+              offlineDrainTimer = null;
+            }
+            return;
           }
-          return;
-        }
-        void requestNextOfflineBatch("offline catch-up still pending");
-      }, 6000);
+          void requestNextOfflineBatch("offline catch-up still pending");
+        }, 6000);
+      }
     });
 
     sock.ws.on("CB:ib,,offline", (node) => {
@@ -2912,8 +3057,9 @@ async function startSocket() {
       offlineSyncDone = true;
       stopOfflineDrain();
       log(
-        "Offline catch-up complete (handled=%s, extra_batches=%d, status_acked=%d) — live messages flowing!",
+        "Offline catch-up complete (handled=%s, statuses_received=%d, fallback_batches=%d, fallback_status_acked=%d) — live messages flowing!",
         offChild?.attrs?.count ?? "?",
+        statusStanzasReceived,
         sockOfflineBatches,
         sockStatusAcked
       );
@@ -3408,14 +3554,29 @@ async function startSocket() {
           continue;
         }
         const remoteJid = msg.key.remoteJid;
-        if (remoteJid === "status@broadcast") {
-          if (statusConfig.enabled && msg?.message && !msg?.key?.fromMe) {
-            await handleStatusBroadcastMessage(sock, msg, type, nowSec);
+        const statusInfo = classifyStatusMessage(msg);
+        if (statusInfo.isStatus) {
+          if (statusInfo.kind === "personal" || statusInfo.kind === "group") {
+            statusStanzasReceived += 1;
+            if (statusConfig.enabled && msg?.message && !msg?.key?.fromMe) {
+              await handleStatusBroadcastMessage(sock, msg, type, nowSec, statusInfo.kind);
+            }
           }
           if (rawMsgId) markViewOnceHandled(rawMsgId);
           continue;
         }
         if (remoteJid.endsWith("@broadcast") || remoteJid.endsWith("@newsletter")) {
+          if (rawMsgId) markViewOnceHandled(rawMsgId);
+          continue;
+        }
+        const statusMention = msg?.message ? extractStatusMentionNotice(msg.message) : null;
+        if (statusMention) {
+          log(
+            "Status mention notice in %s (statusId=%s, group=%s) — skipping chat pipeline.",
+            remoteJid,
+            statusMention.statusId || "?",
+            Boolean(statusMention.isGroupMention)
+          );
           if (rawMsgId) markViewOnceHandled(rawMsgId);
           continue;
         }
