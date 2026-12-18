@@ -6,6 +6,7 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.util.TypedValue;
@@ -13,6 +14,11 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowInsetsController;
 
+/**
+ * 2028 Spatial Glass design system tokens — translucent frosted panes,
+ * directional top-lit specular glass rims, volumetric cyan-emerald accents,
+ * and adaptive Light Daylight / Dark Obsidian Nocturne parity.
+ */
 public final class ThemePalette {
 
     public final boolean dark;
@@ -21,11 +27,16 @@ public final class ThemePalette {
     public final int surfaceAlt;
     public final int headerBg;
     public final int border;
+    public final int borderTop;
+    public final int borderBottom;
+    public final int specularSheen;
+    public final int dockBg;
     public final int text;
     public final int muted;
     public final int hint;
     public final int green;
     public final int greenGradEnd;
+    public final int cyan;
     public final int greenText;
     public final int greenSoft;
     public final int greenBorder;
@@ -57,9 +68,10 @@ public final class ThemePalette {
 
     private ThemePalette(
             boolean dark,
-            int bg, int surface, int surfaceAlt, int headerBg, int border,
+            int bg, int surface, int surfaceAlt, int headerBg,
+            int border, int borderTop, int borderBottom, int specularSheen, int dockBg,
             int text, int muted, int hint,
-            int green, int greenGradEnd, int greenText, int greenSoft, int greenBorder,
+            int green, int greenGradEnd, int cyan, int greenText, int greenSoft, int greenBorder,
             int blue, int blueSoft,
             int tealText, int tealSoft, int tealBorder,
             int violetText, int violetSoft, int violetBorder,
@@ -76,11 +88,16 @@ public final class ThemePalette {
         this.surfaceAlt = surfaceAlt;
         this.headerBg = headerBg;
         this.border = border;
+        this.borderTop = borderTop;
+        this.borderBottom = borderBottom;
+        this.specularSheen = specularSheen;
+        this.dockBg = dockBg;
         this.text = text;
         this.muted = muted;
         this.hint = hint;
         this.green = green;
         this.greenGradEnd = greenGradEnd;
+        this.cyan = cyan;
         this.greenText = greenText;
         this.greenSoft = greenSoft;
         this.greenBorder = greenBorder;
@@ -113,86 +130,96 @@ public final class ThemePalette {
 
     public static final ThemePalette LIGHT = new ThemePalette(
             false,
-            Color.parseColor("#EEF4F2"),
-            Color.parseColor("#FFFFFF"),
-            Color.parseColor("#F1F6F4"),
-            Color.parseColor("#FBFDFC"),
-            Color.parseColor("#D6E3DF"),
-            Color.parseColor("#0B1B1E"),
-            Color.parseColor("#4B6368"),
-            Color.parseColor("#7E9499"),
+            Color.parseColor("#EAF5F2"),
+            Color.parseColor("#CCFFFFFF"),   // frosted floating glass pane
+            Color.parseColor("#A6FFFFFF"),   // inner translucent glass pod
+            Color.parseColor("#D6F6FCFA"),   // floating glass HUD capsule
+            Color.parseColor("#440B3D35"),
+            Color.parseColor("#F5FFFFFF"),   // crisp sunlit glass top rim
+            Color.parseColor("#330D4A3E"),   // soft refractive bottom edge
+            Color.parseColor("#24FFFFFF"),
+            Color.parseColor("#E0F8FCFB"),   // floating spatial dock
+            Color.parseColor("#07191C"),
+            Color.parseColor("#3B595F"),
+            Color.parseColor("#6D898F"),
             Color.parseColor("#059669"),
+            Color.parseColor("#0891B2"),   // emerald -> cyan optical CTA
+            Color.parseColor("#0891B2"),
             Color.parseColor("#047857"),
-            Color.parseColor("#047857"),
-            Color.parseColor("#E6F7F1"),
-            Color.parseColor("#99D9C3"),
+            Color.parseColor("#B8E3FBF1"),
+            Color.parseColor("#7A059669"),
             Color.parseColor("#2563EB"),
-            Color.parseColor("#EBF2FE"),
-            Color.parseColor("#0F766E"),
-            Color.parseColor("#E6F6F5"),
-            Color.parseColor("#99D5D0"),
+            Color.parseColor("#C8EBF2FE"),
+            Color.parseColor("#0E7490"),
+            Color.parseColor("#B8E0F7FA"),
+            Color.parseColor("#7A0891B2"),
             Color.parseColor("#6D28D9"),
-            Color.parseColor("#F3EEFE"),
-            Color.parseColor("#CBB8FA"),
-            Color.parseColor("#FEF5DC"),
+            Color.parseColor("#C8EFE8FF"),
+            Color.parseColor("#7A7C3AED"),
+            Color.parseColor("#D8FEF3C7"),
             Color.parseColor("#9A4A0B"),
-            Color.parseColor("#F3C46C"),
-            Color.parseColor("#FEE8E8"),
+            Color.parseColor("#99D97706"),
+            Color.parseColor("#D8FEE2E2"),
             Color.parseColor("#B91C1C"),
-            Color.parseColor("#F5B0B0"),
-            Color.parseColor("#CCFFFFFF"),
-            Color.parseColor("#E6FFFFFF"),
-            Color.parseColor("#380C2B25"),
-            Color.parseColor("#0A1A1D"),
-            Color.parseColor("#D8F5FBF9"),
-            Color.parseColor("#B8ECF6F2"),
-            Color.parseColor("#4CECF6F2"),
+            Color.parseColor("#99DC2626"),
+            Color.parseColor("#B8FFFFFF"),
+            Color.parseColor("#D8FFFFFF"),
+            Color.parseColor("#B8FFFFFF"),
+            Color.parseColor("#07191C"),
+            Color.parseColor("#B8F2FAF8"),
+            Color.parseColor("#70EEF8F5"),
+            Color.parseColor("#24ECF6F2"),
             Color.parseColor("#047857"),
-            Color.parseColor("#08161A"),
-            Color.parseColor("#2D4A50"),
-            Color.parseColor("#1F047857")
+            Color.parseColor("#06171B"),
+            Color.parseColor("#2C4E55"),
+            Color.parseColor("#1F059669")
     );
 
     public static final ThemePalette DARK = new ThemePalette(
             true,
-            Color.parseColor("#060B10"),
-            Color.parseColor("#0F1821"),
-            Color.parseColor("#0A1118"),
-            Color.parseColor("#0A1219"),
-            Color.parseColor("#1E2D3A"),
-            Color.parseColor("#F1F6FA"),
-            Color.parseColor("#93A7B8"),
-            Color.parseColor("#5C7182"),
+            Color.parseColor("#03070B"),
+            Color.parseColor("#9E0B151D"),   // smoked translucent obsidian glass
+            Color.parseColor("#8A101E29"),   // inner cut-glass pod
+            Color.parseColor("#BA0A151E"),   // floating glass HUD capsule
+            Color.parseColor("#3367E8F9"),
+            Color.parseColor("#54D5FFF7"),   // top-lit luminous specular rim
+            Color.parseColor("#1A0891B2"),   // cyan horizon under-edge
+            Color.parseColor("#1E34D399"),
+            Color.parseColor("#CC07121A"),   // floating spatial dock
+            Color.parseColor("#F4FBFF"),
+            Color.parseColor("#9BB5C6"),
+            Color.parseColor("#607C90"),
             Color.parseColor("#10B981"),
-            Color.parseColor("#059669"),
-            Color.parseColor("#34D399"),
-            Color.parseColor("#0C2A21"),
-            Color.parseColor("#16654E"),
+            Color.parseColor("#06B6D4"),   // bioluminescent emerald -> cyan
+            Color.parseColor("#22D3EE"),
+            Color.parseColor("#5EEAD4"),
+            Color.parseColor("#52064E3B"),
+            Color.parseColor("#7A34D399"),
             Color.parseColor("#3B82F6"),
-            Color.parseColor("#122340"),
-            Color.parseColor("#2DD4BF"),
-            Color.parseColor("#0B2A2B"),
-            Color.parseColor("#165B5E"),
+            Color.parseColor("#521E3A8A"),
+            Color.parseColor("#67E8F9"),
+            Color.parseColor("#4D083344"),
+            Color.parseColor("#7A22D3EE"),
             Color.parseColor("#C4B5FD"),
-            Color.parseColor("#1E1736"),
-            Color.parseColor("#4C3585"),
-            Color.parseColor("#36260A"),
+            Color.parseColor("#522E1065"),
+            Color.parseColor("#7AA78BFA"),
+            Color.parseColor("#58451A03"),
             Color.parseColor("#FCD34D"),
-            Color.parseColor("#8C5A12"),
-            Color.parseColor("#351417"),
+            Color.parseColor("#88F59E0B"),
+            Color.parseColor("#58450A0A"),
             Color.parseColor("#FCA5A5"),
-            Color.parseColor("#7F1D1D"),
-            Color.parseColor("#A60B161F"),
-            Color.parseColor("#CC0D1B25"),
-            Color.parseColor("#3DFFFFFF"),
-            Color.parseColor("#F8FAFC"),
-            Color.parseColor("#DE050C11"),
-            Color.parseColor("#B0061118"),
-            Color.parseColor("#48061118"),
-            Color.parseColor("#34D399"),
+            Color.parseColor("#88EF4444"),
+            Color.parseColor("#780C1B26"),
+            Color.parseColor("#AD0E2230"),
+            Color.parseColor("#4AFFFFFF"),
+            Color.parseColor("#F8FDFF"),
+            Color.parseColor("#B8040B10"),
+            Color.parseColor("#64040C12"),
+            Color.parseColor("#1E040C12"),
+            Color.parseColor("#5EEAD4"),
             Color.parseColor("#FFFFFF"),
-            Color.parseColor("#D5E1EC"),
-            Color.parseColor("#3034D399")
+            Color.parseColor("#C6DFEC"),
+            Color.parseColor("#3322D3EE")
     );
 
     public static ThemePalette of(boolean dark) {
@@ -214,6 +241,45 @@ public final class ThemePalette {
 
     public static GradientDrawable pill(Context ctx, int fill, int stroke) {
         return rounded(ctx, fill, stroke, 999);
+    }
+
+    /**
+     * Directional top-lit 2028 cut-glass panel: a 1dp vertical gradient specular rim
+     * wrapping a translucent frosted fill with a soft upper glass sheen.
+     */
+    public static Drawable spatialGlass(Context ctx, int fill, int rimTop, int rimBottom, int sheenTop, int radiusDp) {
+        int rad = dp(ctx, radiusDp);
+        int bPx = Math.max(1, dp(ctx, 1));
+
+        GradientDrawable rim = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{rimTop, Color.argb(Math.max(16, Color.alpha(rimTop) / 3),
+                        Color.red(rimTop), Color.green(rimTop), Color.blue(rimTop)), rimBottom}
+        );
+        rim.setCornerRadius(rad);
+
+        GradientDrawable body = new GradientDrawable();
+        body.setColor(fill);
+        body.setCornerRadius(Math.max(0, rad - bPx));
+
+        GradientDrawable sheen = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{sheenTop, Color.TRANSPARENT}
+        );
+        sheen.setCornerRadius(Math.max(0, rad - bPx));
+
+        LayerDrawable ld = new LayerDrawable(new Drawable[]{rim, body, sheen});
+        ld.setLayerInset(1, bPx, bPx, bPx, bPx);
+        ld.setLayerInset(2, bPx, bPx, bPx, dp(ctx, Math.max(14, radiusDp)));
+        return ld;
+    }
+
+    public static Drawable spatialGlassRipple(
+            Context ctx, int fill, int rimTop, int rimBottom, int sheenTop, int radiusDp, int rippleColor
+    ) {
+        Drawable base = spatialGlass(ctx, fill, rimTop, rimBottom, sheenTop, radiusDp);
+        GradientDrawable mask = rounded(ctx, Color.WHITE, 0, radiusDp);
+        return new RippleDrawable(ColorStateList.valueOf(rippleColor), base, mask);
     }
 
     public static Drawable rippleRounded(Context ctx, int fill, int stroke, int radiusDp, int rippleColor) {
@@ -246,8 +312,8 @@ public final class ThemePalette {
         ThemePalette p = of(dark);
         Window w = activity.getWindow();
         if (w == null) return;
-        w.setStatusBarColor(p.headerBg);
-        w.setNavigationBarColor(p.headerBg);
+        w.setStatusBarColor(dark ? Color.parseColor("#03070B") : Color.parseColor("#EAF5F2"));
+        w.setNavigationBarColor(dark ? Color.parseColor("#03070B") : Color.parseColor("#EAF5F2"));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             WindowInsetsController ctrl = w.getInsetsController();
             if (ctrl != null) {

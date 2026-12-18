@@ -76,7 +76,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     private static final String APK_DOWNLOAD_URL =
             "https://github.com/daniyung07/autobot-bailey/releases/latest/download/ProjectUdo.apk";
-    private static final String APP_VERSION_LABEL = "v1.4.0";
+    private static final String APP_VERSION_LABEL = "v1.5.0";
 
     private static final int REQ_LOC = 1001;
     private static final int REQ_BG_LOC = 1002;
@@ -118,10 +118,12 @@ public class MainActivity extends Activity implements SensorEventListener {
     private float hubScrollNorm = 0f;
     private float settingsScrollNorm = 0f;
 
-    // Top bar & Bottom nav
+    // 2028 Spatial Canvas + Floating Top HUD & Bottom Dock
+    private FrameLayout spatialRoot;
+    private SpatialBackdropView spatialBackdrop;
     private LinearLayout rootLayout;
     private LinearLayout topBar;
-    private View topBarDivider;
+    private ImageView brandOrbView;
     private View brandDotHalo;
     private View brandDotView;
     private AnimatorSet pulseAnimator;
@@ -133,7 +135,6 @@ public class MainActivity extends Activity implements SensorEventListener {
     private ImageView topThemeIcon;
     private TextView topThemeLabel;
 
-    private View bottomNavDivider;
     private LinearLayout bottomNavBar;
     private NavTabItem navHubItem;
     private NavTabItem navDashItem;
@@ -144,8 +145,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     private ScrollView settingsTabView;
     private WebView webView;
 
-    // Hub Parallax Hero & Live HUD
-    private ParallaxHeroView hubHeroView;
+    // Hub Spatial Hero & Live HUD
     private TextView hubKickerView;
     private TextView hubHeroTitleView;
     private TextView hubStatsSummaryView;
@@ -161,8 +161,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     private TextView kpiPromisesVal;
     private final List<LauncherTile> hubLauncherTiles = new ArrayList<>();
 
-    // Settings Parallax Hero
-    private ParallaxHeroView settingsHeroView;
+    // Settings Spatial Header
     private TextView settingsKickerView;
     private TextView settingsHeroTitleView;
     private TextView settingsHeroSubView;
@@ -472,6 +471,9 @@ public class MainActivity extends Activity implements SensorEventListener {
                 sensorManager.registerListener(this, tiltSensor, SensorManager.SENSOR_DELAY_UI);
             } catch (Exception ignored) {}
         }
+        if (spatialBackdrop != null) {
+            spatialBackdrop.startAmbientDrift();
+        }
         startPulseAnimation();
         boolean prefDark = Prefs.isDarkTheme(this);
         if (prefDark != isDarkTheme) {
@@ -487,6 +489,9 @@ public class MainActivity extends Activity implements SensorEventListener {
     @Override
     protected void onPause() {
         super.onPause();
+        if (spatialBackdrop != null) {
+            spatialBackdrop.stopAmbientDrift();
+        }
         stopPulseAnimation();
         if (receiverRegistered) {
             try { unregisterReceiver(serviceReceiver); } catch (Exception ignored) {}
@@ -499,6 +504,9 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     @Override
     protected void onDestroy() {
+        if (spatialBackdrop != null) {
+            spatialBackdrop.stopAmbientDrift();
+        }
         stopPulseAnimation();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
             BackCompatHelper.unregister(this, backInvokedCallback);
@@ -511,9 +519,9 @@ public class MainActivity extends Activity implements SensorEventListener {
     private void startPulseAnimation() {
         if (brandDotHalo == null) return;
         stopPulseAnimation();
-        ObjectAnimator sx = ObjectAnimator.ofFloat(brandDotHalo, "scaleX", 0.85f, 1.55f);
-        ObjectAnimator sy = ObjectAnimator.ofFloat(brandDotHalo, "scaleY", 0.85f, 1.55f);
-        ObjectAnimator al = ObjectAnimator.ofFloat(brandDotHalo, "alpha", 0.7f, 0.05f);
+        ObjectAnimator sx = ObjectAnimator.ofFloat(brandDotHalo, "scaleX", 0.85f, 1.75f);
+        ObjectAnimator sy = ObjectAnimator.ofFloat(brandDotHalo, "scaleY", 0.85f, 1.75f);
+        ObjectAnimator al = ObjectAnimator.ofFloat(brandDotHalo, "alpha", 0.72f, 0.04f);
         sx.setRepeatCount(ValueAnimator.INFINITE);
         sy.setRepeatCount(ValueAnimator.INFINITE);
         al.setRepeatCount(ValueAnimator.INFINITE);
@@ -538,10 +546,9 @@ public class MainActivity extends Activity implements SensorEventListener {
         float gy = Math.max(-1f, Math.min(1f, (event.values[1] - 5.2f) / 6.0f));
         tiltX = tiltX * 0.85f + gx * 0.15f;
         tiltY = tiltY * 0.85f + gy * 0.15f;
-        if (currentTab == TAB_HUB && hubHeroView != null) {
-            hubHeroView.updateMotion(hubScrollNorm, tiltX, tiltY);
-        } else if (currentTab == TAB_SETTINGS && settingsHeroView != null) {
-            settingsHeroView.updateMotion(settingsScrollNorm, tiltX, tiltY);
+        if (spatialBackdrop != null) {
+            float activeScroll = (currentTab == TAB_SETTINGS) ? settingsScrollNorm : hubScrollNorm;
+            spatialBackdrop.updateMotion(activeScroll, tiltX, tiltY);
         }
     }
 
@@ -554,45 +561,64 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     @SuppressLint("SetJavaScriptEnabled")
     private void buildUi() {
+        // FULL-BLEED 2028 SPATIAL CANVAS
+        spatialRoot = new FrameLayout(this);
+
+        spatialBackdrop = new SpatialBackdropView(this);
+        spatialRoot.addView(spatialBackdrop, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
         rootLayout = new LinearLayout(this);
         rootLayout.setOrientation(LinearLayout.VERTICAL);
         rootLayout.setFitsSystemWindows(true);
+        rootLayout.setBackgroundColor(Color.TRANSPARENT);
+        spatialRoot.addView(rootLayout, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // --- TOP COMMAND BAR ---
+        // --- FLOATING GLASS CAPSULE TOP HUD ---
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(dp(14), dp(10), dp(14), dp(10));
-        ThemePalette.elevate(topBar, 2);
-        rootLayout.addView(topBar, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        topBar.setPadding(dp(10), dp(7), dp(10), dp(7));
+        ThemePalette.elevate(topBar, 6);
+        LinearLayout.LayoutParams tbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tbLp.setMargins(dp(12), dp(8), dp(12), dp(4));
+        rootLayout.addView(topBar, tbLp);
 
-        // Pulsing live telemetry dot
-        FrameLayout dotWrap = new FrameLayout(this);
+        // Sculpted 3D Glass 'U' Orb Brand Mark + Pulsing Status Halo
+        FrameLayout orbWrap = new FrameLayout(this);
         brandDotHalo = new View(this);
-        dotWrap.addView(brandDotHalo, new FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER));
+        orbWrap.addView(brandDotHalo, new FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER));
+        brandOrbView = new ImageView(this);
+        brandOrbView.setImageResource(R.drawable.ic_udo_orb);
+        brandOrbView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        orbWrap.addView(brandOrbView, new FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER));
         brandDotView = new View(this);
-        dotWrap.addView(brandDotView, new FrameLayout.LayoutParams(dp(8), dp(8), Gravity.CENTER));
-        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(18), dp(18));
-        dotLp.rightMargin = dp(8);
-        topBar.addView(dotWrap, dotLp);
+        FrameLayout.LayoutParams dotCornerLp = new FrameLayout.LayoutParams(dp(8), dp(8), Gravity.BOTTOM | Gravity.END);
+        dotCornerLp.rightMargin = dp(1);
+        dotCornerLp.bottomMargin = dp(1);
+        orbWrap.addView(brandDotView, dotCornerLp);
+        LinearLayout.LayoutParams orbLp = new LinearLayout.LayoutParams(dp(32), dp(32));
+        orbLp.rightMargin = dp(8);
+        topBar.addView(orbWrap, orbLp);
 
         appTitleView = new TextView(this);
         appTitleView.setText(Prefs.getAppName(this));
-        appTitleView.setTextSize(16);
+        appTitleView.setTextSize(15);
         appTitleView.setTypeface(Typeface.DEFAULT_BOLD);
         appTitleView.setSingleLine(true);
         appTitleView.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        titleLp.rightMargin = dp(8);
+        titleLp.rightMargin = dp(7);
         topBar.addView(appTitleView, titleLp);
 
         topStatusBadgeView = new TextView(this);
         topStatusBadgeView.setText("SYNCING");
-        topStatusBadgeView.setTextSize(10);
+        topStatusBadgeView.setTextSize(9.5f);
         topStatusBadgeView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        topStatusBadgeView.setPadding(dp(9), dp(3), dp(9), dp(3));
+        topStatusBadgeView.setPadding(dp(8), dp(3), dp(8), dp(3));
         topStatusBadgeView.setOnClickListener(v -> {
             fetchMobileOverview();
             Toast.makeText(this, "Refreshing bot status...", Toast.LENGTH_SHORT).show();
@@ -605,38 +631,34 @@ public class MainActivity extends Activity implements SensorEventListener {
         reloadWebBtn = new FrameLayout(this);
         reloadWebBtn.setVisibility(View.GONE);
         reloadWebIcon = new ImageView(this);
-        reloadWebBtn.addView(reloadWebIcon, new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER));
+        reloadWebBtn.addView(reloadWebIcon, new FrameLayout.LayoutParams(dp(15), dp(15), Gravity.CENTER));
         reloadWebBtn.setOnClickListener(v -> {
             if (webView != null) {
                 webView.reload();
                 Toast.makeText(this, "Refreshing dashboard...", Toast.LENGTH_SHORT).show();
             }
         });
-        LinearLayout.LayoutParams relLp = new LinearLayout.LayoutParams(dp(34), dp(34));
-        relLp.rightMargin = dp(8);
+        LinearLayout.LayoutParams relLp = new LinearLayout.LayoutParams(dp(32), dp(32));
+        relLp.rightMargin = dp(6);
         topBar.addView(reloadWebBtn, relLp);
 
         topThemePill = new LinearLayout(this);
         topThemePill.setOrientation(LinearLayout.HORIZONTAL);
         topThemePill.setGravity(Gravity.CENTER_VERTICAL);
-        topThemePill.setPadding(dp(11), dp(6), dp(12), dp(6));
+        topThemePill.setPadding(dp(10), dp(6), dp(11), dp(6));
         topThemeIcon = new ImageView(this);
-        LinearLayout.LayoutParams ttiLp = new LinearLayout.LayoutParams(dp(14), dp(14));
-        ttiLp.rightMargin = dp(6);
+        LinearLayout.LayoutParams ttiLp = new LinearLayout.LayoutParams(dp(13), dp(13));
+        ttiLp.rightMargin = dp(5);
         topThemePill.addView(topThemeIcon, ttiLp);
         topThemeLabel = new TextView(this);
-        topThemeLabel.setTextSize(12);
+        topThemeLabel.setTextSize(11.5f);
         topThemeLabel.setTypeface(Typeface.DEFAULT_BOLD);
         topThemePill.addView(topThemeLabel);
         topThemePill.setOnClickListener(v -> applyTheme(!isDarkTheme, true, true));
         topBar.addView(topThemePill, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)));
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)));
 
-        topBarDivider = new View(this);
-        rootLayout.addView(topBarDivider, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
-
-        // --- MAIN CONTENT STACK ---
+        // --- MAIN CONTENT + FLOATING DETACHED BOTTOM DOCK OVERLAY ---
         FrameLayout content = new FrameLayout(this);
         rootLayout.addView(content, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -645,34 +667,31 @@ public class MainActivity extends Activity implements SensorEventListener {
         buildDashboardTab(content);
         buildSettingsTab(content);
 
-        // --- ICON-LED 3-TAB BOTTOM NAVIGATION BAR ---
-        bottomNavDivider = new View(this);
-        rootLayout.addView(bottomNavDivider, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
-
         bottomNavBar = new LinearLayout(this);
         bottomNavBar.setOrientation(LinearLayout.HORIZONTAL);
         bottomNavBar.setGravity(Gravity.CENTER_VERTICAL);
-        bottomNavBar.setPadding(dp(10), dp(7), dp(10), dp(9));
-        ThemePalette.elevate(bottomNavBar, 6);
-        rootLayout.addView(bottomNavBar, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        bottomNavBar.setPadding(dp(6), dp(6), dp(6), dp(6));
+        ThemePalette.elevate(bottomNavBar, 12);
+        FrameLayout.LayoutParams dockLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        dockLp.setMargins(dp(16), 0, dp(16), dp(12));
+        content.addView(bottomNavBar, dockLp);
 
         navHubItem = makeNavTabItem("Hub & GPS", UdoIcons.Icon.HUB, () -> showTab(TAB_HUB));
         navDashItem = makeNavTabItem("Dashboard", UdoIcons.Icon.DASHBOARD, () -> showTab(TAB_DASHBOARD));
         navSettingsItem = makeNavTabItem("Settings", UdoIcons.Icon.SETTINGS, () -> showTab(TAB_SETTINGS));
 
         LinearLayout.LayoutParams bn1 = new LinearLayout.LayoutParams(0, dp(48), 1f);
-        bn1.rightMargin = dp(6);
+        bn1.rightMargin = dp(4);
         LinearLayout.LayoutParams bn2 = new LinearLayout.LayoutParams(0, dp(48), 1f);
-        bn2.rightMargin = dp(6);
+        bn2.rightMargin = dp(4);
         LinearLayout.LayoutParams bn3 = new LinearLayout.LayoutParams(0, dp(48), 1f);
 
         bottomNavBar.addView(navHubItem.root, bn1);
         bottomNavBar.addView(navDashItem.root, bn2);
         bottomNavBar.addView(navSettingsItem.root, bn3);
 
-        setContentView(rootLayout);
+        setContentView(spatialRoot);
         showTab(TAB_HUB, false, 0);
     }
 
@@ -701,22 +720,23 @@ public class MainActivity extends Activity implements SensorEventListener {
     private void buildHubTab(FrameLayout content) {
         hubTabView = new ScrollView(this);
         hubTabView.setFillViewport(true);
+        hubTabView.setClipToPadding(false);
         hubTabView.setVerticalScrollBarEnabled(false);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(14), dp(12), dp(14), dp(26));
+        col.setPadding(dp(14), dp(14), dp(14), dp(96));
         hubTabView.addView(col);
         content.addView(hubTabView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // 1. NANO BANANA 2.5D PARALLAX COMMAND HERO
-        hubHeroView = new ParallaxHeroView(this, 16, 20);
+        // 1. OPEN-AIR FLOATING 2028 SPATIAL COMMAND HERO
+        LinearLayout heroBody = new LinearLayout(this);
+        heroBody.setOrientation(LinearLayout.VERTICAL);
+        heroBody.setPadding(dp(2), dp(2), dp(2), dp(4));
         LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        heroLp.bottomMargin = dp(12);
-        col.addView(hubHeroView, heroLp);
-
-        LinearLayout heroBody = hubHeroView.getContentContainer();
+        heroLp.bottomMargin = dp(14);
+        col.addView(heroBody, heroLp);
 
         // Top row: Kicker + Title/Telemetry on left, 1-tap Bot Power Pill on right
         LinearLayout heroTopRow = new LinearLayout(this);
@@ -730,15 +750,15 @@ public class MainActivity extends Activity implements SensorEventListener {
         heroTopRow.addView(heroTitleCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         hubKickerView = new TextView(this);
-        hubKickerView.setText("✦ NANO BANANA · 2.5D PARALLAX");
-        hubKickerView.setTextSize(9);
+        hubKickerView.setText("✦ SPATIAL OS · LIVE TELEMETRY");
+        hubKickerView.setTextSize(9.5f);
         hubKickerView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        hubKickerView.setLetterSpacing(0.08f);
+        hubKickerView.setLetterSpacing(0.10f);
         heroTitleCol.addView(hubKickerView);
 
         hubHeroTitleView = new TextView(this);
         hubHeroTitleView.setText("Project Udo");
-        hubHeroTitleView.setTextSize(21);
+        hubHeroTitleView.setTextSize(26);
         hubHeroTitleView.setTypeface(Typeface.DEFAULT_BOLD);
         LinearLayout.LayoutParams htLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -1114,8 +1134,10 @@ public class MainActivity extends Activity implements SensorEventListener {
         placesCard.addView(savedPlacesContainer, spcLp);
 
         hubTabView.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
-            hubScrollNorm = Math.max(-1f, Math.min(1f, scrollY / (float) dp(240)));
-            hubHeroView.updateMotion(hubScrollNorm, tiltX, tiltY);
+            hubScrollNorm = Math.max(-1f, Math.min(1f, scrollY / (float) dp(340)));
+            if (spatialBackdrop != null) {
+                spatialBackdrop.updateMotion(hubScrollNorm, tiltX, tiltY);
+            }
         });
     }
 
@@ -1301,8 +1323,10 @@ public class MainActivity extends Activity implements SensorEventListener {
     private void buildDashboardTab(FrameLayout content) {
         dashboardTabView = new FrameLayout(this);
         dashboardTabView.setVisibility(View.GONE);
-        content.addView(dashboardTabView, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        FrameLayout.LayoutParams dashLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
+        dashLp.bottomMargin = dp(76);
+        content.addView(dashboardTabView, dashLp);
 
         webView = new WebView(this);
         WebSettings ws = webView.getSettings();
@@ -1406,23 +1430,24 @@ public class MainActivity extends Activity implements SensorEventListener {
     private void buildSettingsTab(FrameLayout content) {
         settingsTabView = new ScrollView(this);
         settingsTabView.setFillViewport(true);
+        settingsTabView.setClipToPadding(false);
         settingsTabView.setVerticalScrollBarEnabled(false);
         settingsTabView.setVisibility(View.GONE);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(14), dp(12), dp(14), dp(28));
+        col.setPadding(dp(14), dp(14), dp(14), dp(96));
         settingsTabView.addView(col);
         content.addView(settingsTabView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // 1. NANO BANANA 2.5D PARALLAX SETTINGS HEADER
-        settingsHeroView = new ParallaxHeroView(this, 16, 20);
+        // 1. OPEN-AIR FLOATING 2028 SPATIAL SETTINGS HEADER
+        LinearLayout sHeroBody = new LinearLayout(this);
+        sHeroBody.setOrientation(LinearLayout.VERTICAL);
+        sHeroBody.setPadding(dp(4), dp(4), dp(4), dp(6));
         LinearLayout.LayoutParams shLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         shLp.bottomMargin = dp(12);
-        col.addView(settingsHeroView, shLp);
-
-        LinearLayout sHeroBody = settingsHeroView.getContentContainer();
+        col.addView(sHeroBody, shLp);
 
         LinearLayout sTopRow = new LinearLayout(this);
         sTopRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1436,14 +1461,14 @@ public class MainActivity extends Activity implements SensorEventListener {
 
         settingsKickerView = new TextView(this);
         settingsKickerView.setText("✦ SYSTEM CONFIGURATION");
-        settingsKickerView.setTextSize(9);
+        settingsKickerView.setTextSize(9.5f);
         settingsKickerView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        settingsKickerView.setLetterSpacing(0.08f);
+        settingsKickerView.setLetterSpacing(0.10f);
         sLeftCol.addView(settingsKickerView);
 
         settingsHeroTitleView = new TextView(this);
         settingsHeroTitleView.setText("Settings & Setup");
-        settingsHeroTitleView.setTextSize(20);
+        settingsHeroTitleView.setTextSize(24);
         settingsHeroTitleView.setTypeface(Typeface.DEFAULT_BOLD);
         LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -1462,7 +1487,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         settingsVersionPill.setText(APP_VERSION_LABEL);
         settingsVersionPill.setTextSize(11);
         settingsVersionPill.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        settingsVersionPill.setPadding(dp(10), dp(5), dp(10), dp(5));
+        settingsVersionPill.setPadding(dp(11), dp(5), dp(11), dp(5));
         sTopRow.addView(settingsVersionPill);
 
         // 2. APPEARANCE & NANO BANANA FLOW CARD
@@ -1635,8 +1660,10 @@ public class MainActivity extends Activity implements SensorEventListener {
         permCard.addView(permChecklistContainer, pcLp);
 
         settingsTabView.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
-            settingsScrollNorm = Math.max(-1f, Math.min(1f, scrollY / (float) dp(240)));
-            settingsHeroView.updateMotion(settingsScrollNorm, tiltX, tiltY);
+            settingsScrollNorm = Math.max(-1f, Math.min(1f, scrollY / (float) dp(340)));
+            if (spatialBackdrop != null) {
+                spatialBackdrop.updateMotion(settingsScrollNorm, tiltX, tiltY);
+            }
         });
     }
 
@@ -1685,11 +1712,11 @@ public class MainActivity extends Activity implements SensorEventListener {
     private LinearLayout makeCard() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(15), dp(15), dp(15), dp(15));
-        ThemePalette.elevate(card, 2);
+        card.setPadding(dp(16), dp(15), dp(16), dp(16));
+        ThemePalette.elevate(card, 4);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(12);
+        lp.bottomMargin = dp(13);
         card.setLayoutParams(lp);
         cardViews.add(card);
         return card;
@@ -1749,38 +1776,43 @@ public class MainActivity extends Activity implements SensorEventListener {
         ThemePalette p = ThemePalette.of(dark);
         ThemePalette.applySystemBars(this, dark);
 
-        rootLayout.setBackgroundColor(p.bg);
-        topBar.setBackgroundColor(p.headerBg);
-        topBarDivider.setBackgroundColor(p.border);
+        if (spatialBackdrop != null) {
+            spatialBackdrop.setDarkTheme(dark, animate);
+        }
+        rootLayout.setBackgroundColor(Color.TRANSPARENT);
+        topBar.setBackground(ThemePalette.spatialGlass(
+                this, p.headerBg, p.borderTop, p.borderBottom, p.specularSheen, 24));
         appTitleView.setTextColor(p.text);
 
-        reloadWebBtn.setBackground(ThemePalette.rippleRounded(this, p.surfaceAlt, p.border, 10, p.ripple));
+        reloadWebBtn.setBackground(ThemePalette.spatialGlassRipple(
+                this, p.surfaceAlt, p.borderTop, p.borderBottom, p.specularSheen, 999, p.ripple));
         reloadWebIcon.setImageDrawable(UdoIcons.of(this, UdoIcons.Icon.REFRESH, 16, p.text));
 
-        topThemePill.setBackground(ThemePalette.rippleRounded(this, p.surfaceAlt, p.border, 999, p.ripple));
+        topThemePill.setBackground(ThemePalette.spatialGlassRipple(
+                this, p.surfaceAlt, p.borderTop, p.borderBottom, p.specularSheen, 999, p.ripple));
         topThemeIcon.setImageDrawable(UdoIcons.of(this, dark ? UdoIcons.Icon.SUN : UdoIcons.Icon.MOON, 14,
                 dark ? p.amberText : p.violetText));
         topThemeLabel.setText(dark ? "Light" : "Dark");
         topThemeLabel.setTextColor(p.text);
 
-        bottomNavDivider.setBackgroundColor(p.border);
-        bottomNavBar.setBackgroundColor(p.headerBg);
+        bottomNavBar.setBackground(ThemePalette.spatialGlass(
+                this, p.dockBg, p.borderTop, p.borderBottom, p.specularSheen, 28));
 
-        hubHeroView.setDarkTheme(dark, animate);
         hubKickerView.setTextColor(p.kicker);
         hubHeroTitleView.setTextColor(p.heroTitle);
         hubStatsSummaryView.setTextColor(p.heroSub);
 
-        settingsHeroView.setDarkTheme(dark, animate);
         settingsKickerView.setTextColor(p.kicker);
         settingsHeroTitleView.setTextColor(p.heroTitle);
         settingsHeroSubView.setTextColor(p.heroSub);
         settingsVersionPill.setTextColor(p.glassText);
-        settingsVersionPill.setBackground(ThemePalette.pill(this, p.glassBgStrong, p.glassBorder));
+        settingsVersionPill.setBackground(ThemePalette.spatialGlass(
+                this, p.glassBgStrong, p.borderTop, p.borderBottom, p.specularSheen, 999));
 
         for (KpiTile k : hubKpiTiles) {
             int fg = accentFg(p, k.accent);
-            k.root.setBackground(ThemePalette.rippleRounded(this, p.glassBgStrong, p.glassBorder, 12, p.ripple));
+            k.root.setBackground(ThemePalette.spatialGlassRipple(
+                    this, p.glassBgStrong, p.borderTop, p.borderBottom, p.specularSheen, 16, p.ripple));
             k.dot.setBackground(ThemePalette.pill(this, fg, 0));
             k.label.setTextColor(p.muted);
             k.value.setTextColor(p.glassText);
@@ -1788,8 +1820,9 @@ public class MainActivity extends Activity implements SensorEventListener {
 
         for (LauncherTile t : hubLauncherTiles) {
             int fg = accentFg(p, t.accent);
-            t.root.setBackground(ThemePalette.rippleRounded(this, p.glassBg, p.glassBorder, 13, p.ripple));
-            t.iconBox.setBackground(ThemePalette.rounded(this, accentBg(p, t.accent), 0, 9));
+            t.root.setBackground(ThemePalette.spatialGlassRipple(
+                    this, p.glassBg, p.borderTop, p.borderBottom, p.specularSheen, 16, p.ripple));
+            t.iconBox.setBackground(ThemePalette.rounded(this, accentBg(p, t.accent), accentBorder(p, t.accent), 10));
             t.iconView.setImageDrawable(UdoIcons.of(this, t.icon, 15, fg));
             t.labelView.setTextColor(p.glassText);
             if (t.chevronView != null) {
@@ -1798,7 +1831,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         }
 
         for (LinearLayout card : cardViews) {
-            card.setBackground(ThemePalette.rounded(this, p.surface, p.border, 18));
+            card.setBackground(ThemePalette.spatialGlass(
+                    this, p.surface, p.borderTop, p.borderBottom, p.specularSheen, 22));
         }
         for (TextView tv : primaryTextViews) {
             tv.setTextColor(p.text);
@@ -2033,11 +2067,12 @@ public class MainActivity extends Activity implements SensorEventListener {
     private void styleNavTabItem(NavTabItem item, boolean active, ThemePalette p) {
         if (item == null) return;
         if (active) {
-            item.root.setBackground(ThemePalette.rippleRounded(this, p.greenSoft, p.greenBorder, 14, p.ripple));
+            item.root.setBackground(ThemePalette.spatialGlassRipple(
+                    this, p.greenSoft, p.greenBorder, p.greenBorder, p.specularSheen, 22, p.ripple));
             item.iconView.setImageDrawable(UdoIcons.of(this, item.icon, 18, p.greenText));
             item.labelView.setTextColor(p.greenText);
         } else {
-            item.root.setBackground(ThemePalette.rippleRounded(this, Color.TRANSPARENT, 0, 14, p.ripple));
+            item.root.setBackground(ThemePalette.rippleRounded(this, Color.TRANSPARENT, 0, 22, p.ripple));
             item.iconView.setImageDrawable(UdoIcons.of(this, item.icon, 18, p.muted));
             item.labelView.setTextColor(p.muted);
         }

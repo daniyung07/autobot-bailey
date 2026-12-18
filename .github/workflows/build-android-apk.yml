@@ -62,16 +62,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cp android-app/app/build/outputs/apk/release/app-release.apk ProjectUdo.apk
-          cp android-app/app/build/outputs/apk/release/app-release.apk ProjectUdo-v1.4.0.apk
+          cp android-app/app/build/outputs/apk/release/app-release.apk ProjectUdo-v1.5.0.apk
           cp android-app/app/build/outputs/apk/release/app-release.apk ProjectBailey-Udo.apk
           if gh release view v1.0.0 >/dev/null 2>&1; then
-            gh release upload v1.0.0 ProjectUdo.apk ProjectUdo-v1.4.0.apk ProjectBailey-Udo.apk --clobber
+            gh release upload v1.0.0 ProjectUdo.apk ProjectUdo-v1.5.0.apk ProjectBailey-Udo.apk --clobber
             gh release edit v1.0.0 \
-              --title "Project Udo Android App v1.4.0 (Flagship Command Center)" \
-              --notes "Native Android companion app v1.4.0 for Project Udo: Flagship Command Center UI with custom vector icon engine, pulsing live telemetry dot, 4-column frosted glass HUD KPI strip inside Nano Banana 2.5D Parallax hero, 1-tap Bot Active/Pause control, WhatsApp-style Live Presence card, AI Engine & Live Replies pulse feed, active-highlighted Quick Places, icon-led bottom navigation, Swipe Left/Right across every tab & sub-tab, and Back-by-1 history."
+              --title "Project Udo Android App v1.5.0 (2028 Spatial Glass & New Orb Icon)" \
+              --notes "Native Android companion app v1.5.0: Full-screen living 2.5D Nano Banana spatial parallax backdrop (scroll + tilt + ambient drift), translucent frosted cut-glass bento cards with directional specular rims, floating glass HUD capsule top bar with NEW sculpted 3D glass 'U' orb icon, floating detached spatial bottom dock, 1-tap Bot Active/Pause control, live AI replies pulse, Swipe Left/Right navigation, and Back-by-1 history."
           else
-            gh release create v1.0.0 ProjectUdo.apk ProjectUdo-v1.4.0.apk ProjectBailey-Udo.apk \
+            gh release create v1.0.0 ProjectUdo.apk ProjectUdo-v1.5.0.apk ProjectBailey-Udo.apk \
               --target main \
-              --title "Project Udo Android App v1.4.0 (Flagship Command Center)" \
-              --notes "Native Android companion app v1.4.0 for Project Udo: Flagship Command Center UI with custom vector icon engine, pulsing live telemetry dot, 4-column frosted glass HUD KPI strip inside Nano Banana 2.5D Parallax hero, 1-tap Bot Active/Pause control, WhatsApp-style Live Presence card, AI Engine & Live Replies pulse feed, active-highlighted Quick Places, icon-led bottom navigation, Swipe Left/Right across every tab & sub-tab, and Back-by-1 history."
+              --title "Project Udo Android App v1.5.0 (2028 Spatial Glass & New Orb Icon)" \
+              --notes "Native Android companion app v1.5.0: Full-screen living 2.5D Nano Banana spatial parallax backdrop (scroll + tilt + ambient drift), translucent frosted cut-glass bento cards with directional specular rims, floating glass HUD capsule top bar with NEW sculpted 3D glass 'U' orb icon, floating detached spatial bottom dock, 1-tap Bot Active/Pause control, live AI replies pulse, Swipe Left/Right navigation, and Back-by-1 history."
           fi
