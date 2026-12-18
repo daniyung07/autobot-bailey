@@ -269,6 +269,8 @@ class Config:
     MY_NAME = "Udo"
     # STRICT NICKNAMES (User Request)
     MY_NICKNAMES = ["Udo", "Dani Eze", "Dani"]
+    MY_FULL_NAME = "Eze Udochukwu"
+    MY_ACCOUNT_ALIASES = ["Eze Udochukwu", "Dani Yung", "Daniel Eze", "Dani Eze", "Daniel", "Udo"]
     TRIBE = "Igbo"
     STATE = "ENUGU"
     VIBE = "Nigerian student (Mirror the user: reply in clean casual English when they use English, and natural simple Pidgin when they use Pidgin — never broken/confusing Pidgin, and strictly zero Pidgin in forbidden/VIP/Elder chats)"

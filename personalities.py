@@ -347,13 +347,41 @@ def reply_has_pidgin_leak(reply_text: str, strict_no_pidgin: bool = False) -> bo
     return False
 
 
+def is_elder_contact(chat_name: str, Config) -> bool:
+    """
+    Matches genuine parent/elder/authority contact names on letter boundaries so short
+    tokens like 'ma', 'sir', 'pop', 'dad', 'mum' never falsely match inside names like
+    'Emmanuel', 'Amaka', 'Chima', 'Desire', or 'Popoola', while matching 'Mummy',
+    'Daddy', 'Aunty', 'Auntie', 'Prof.', 'Uncle', 'Lecturer', 'Mum ❤️', 'Sir John', 'Ma', etc.
+    """
+    chat_lower = str(chat_name or "").strip().lower()
+    if not chat_lower:
+        return False
+    elders = [str(x).strip().lower() for x in getattr(Config, "ELDERS", []) if str(x).strip()]
+    morph_map = {
+        "mum": r"(?:mum|mummy|mumsy|mother)",
+        "mom": r"(?:mom|mommy|mama)",
+        "dad": r"(?:dad|daddy|father)",
+        "pop": r"(?:pop|pops|papa)",
+        "aunt": r"(?:aunt|aunty|auntie)",
+        "prof": r"(?:prof|professor)",
+    }
+    for tok in elders:
+        pat = morph_map.get(tok, re.escape(tok))
+        if re.search(rf"(?<![a-z]){pat}(?![a-z])", chat_lower):
+            return True
+    return False
+
+
 def is_no_pidgin_chat(chat_name: str, Config, live_settings: dict = None) -> bool:
     """True when Pidgin is strictly forbidden in this chat (Royalty, VIPs, Elders, or user's no_pidgin_chats list)."""
     chat_lower = str(chat_name or "").strip().lower()
     if not chat_lower:
         return False
 
-    elders = [str(x).strip().lower() for x in getattr(Config, "ELDERS", []) if str(x).strip()]
+    if is_elder_contact(chat_lower, Config):
+        return True
+
     vips = ["royalty", "babe", "my love"] + [str(x).strip().lower() for x in getattr(Config, "DM_VIPS", []) if str(x).strip()]
     static_forbid = [str(x).strip().lower() for x in getattr(Config, "NO_PIDGIN_CHATS", []) if str(x).strip()]
     dynamic_forbid = []
@@ -363,7 +391,7 @@ def is_no_pidgin_chat(chat_name: str, Config, live_settings: dict = None) -> boo
             raw_dyn = re.split(r"[,\n;]+", raw_dyn)
         dynamic_forbid = [str(x).strip().lower() for x in raw_dyn if str(x).strip()]
 
-    for token in elders + vips + static_forbid + dynamic_forbid:
+    for token in vips + static_forbid + dynamic_forbid:
         if token and token in chat_lower:
             return True
 
@@ -534,7 +562,7 @@ def get_personality_prompt(
     homework_keywords = Config.HOMEWORK_KEYWORDS
 
     has_course_code = bool(re.search(r'\b[a-zA-Z]{3}\s?\d{3}\b', message_text))
-    is_elder = any(x in chat_lower for x in elders)
+    is_elder = is_elder_contact(chat_name, Config)
     is_talking_to_crush = any(x in chat_lower for x in crush_names)  # Renamed for clarity
 
     # --- GAMING CHECK ---
@@ -807,6 +835,11 @@ def get_personality_prompt(
 
     # --- UPDATED: Respectful Parent & Elder Mode (Never Ignore Mum or Dad) ---
     elif is_elder:
+        elder_img_line = (
+            "\n- **SCREENSHOTS / IMAGES:** Read the image content first and respond politely and directly to what it shows (never brush off a readable email/notice/message with 'whats this for?')."
+            if is_image_only
+            else ""
+        )
         personality_block = (
             "❤️ **MODE: RESPECTFUL PARENT & ELDER (MUM / DAD)** ❤️\n"
             "- **Context:** You are speaking to your Parent (Mum, Dad) or an Elder.\n"
@@ -815,6 +848,7 @@ def get_personality_prompt(
             "- **PRAYERS & BLESSINGS:** If they pray for you or bless you, respond warmly ('Amen ma', 'Thank you so much ma', 'Yes ma').\n"
             "- **QUESTIONS:** If they ask a direct question ('What is this', 'Are you coming', etc.), answer clearly, politely, and briefly.\n"
             "- **TONE:** Loving, respectful child to a parent. Keep it natural and concise (under 12 words)."
+            f"{elder_img_line}"
         )
 
     elif is_talking_to_crush:
@@ -1008,11 +1042,12 @@ def get_personality_prompt(
             image_instruction = ""
             if is_image_only:
                 image_instruction = (
-                    "- **INTENT-FIRST IMAGE RULE (CRITICAL):** They sent an image with NO caption. FIRST check HISTORY to see if they already told you what to do with it.\n"
-                    "  1. **Clear Prior Request (e.g. assignment/answers/PDF already requested in HISTORY):** Solve/answer it directly — and if they asked for a PDF or answers file, send `[CREATE_PDF: <Title> | <Full Solution>]`.\n"
-                    "  2. **eFootball Squad / Gaming Screenshot:** React naturally to ONE standout card/player and ask a real gamer question (e.g. 'crazy squad, is that van der sar in goal?', 'nice team, is this your main squad?') — NEVER dump a long analysis or blindly assume.\n"
-                    "  3. **Meme / Funny Pic:** React naturally ('tf', 'mad o', 'wild', 'crazy' — NEVER 'lol' or 'lmao'). **Selfie / Person:** Brief chill ack ('seen' or short reaction).\n"
-                    "  4. **Unclear Purpose (assignment/doc/screenshot/photo sent out of nowhere with NO prior request):** DO NOT jump to conclusions or blindly solve/summarize everything! Ask casually what it's for or what they want you to do with it (e.g. 'whats this for?', 'what should i do with this?', 'do you want me to solve this or is it just notes?')."
+                    "- **CONTEXT-FIRST IMAGE RULE (CRITICAL):** They sent an image with NO caption. Read the actual content of the image FIRST, and also check HISTORY.\n"
+                    "  1. **Self-Explanatory Screenshots (Emails, Google/App Notifications, Account/Family-Group/Subscription Alerts, Errors, Receipts, Chat Screenshots, Announcements, or ANYTHING mentioning your name — Eze Udochukwu / Dani Yung / Dani Eze / Daniel / Udo):** THE SCREENSHOT *IS* THE MESSAGE! React directly and specifically to what it says like a real human (e.g. if an email says you were removed from a Google family group, ask 'wait why did i get removed from the family group?' or 'did you remove me or did google glitch?'; if it shows an error/notice/chat, respond to that exact news). **STRICTLY FORBIDDEN** to reply 'whats this for?' or 'what should i do with this?' on readable notifications/emails/chats/alerts!\n"
+                    "  2. **Clear Prior Request (e.g. assignment/answers/PDF already requested in HISTORY):** Solve/answer it directly — and if they asked for a PDF or answers file, send `[CREATE_PDF: <Title> | <Full Solution>]`.\n"
+                    "  3. **eFootball Squad / Gaming Screenshot:** React naturally to ONE standout card/player and ask a real gamer question (e.g. 'crazy squad, is that van der sar in goal?', 'nice team, is this your main squad?') — NEVER dump a long analysis.\n"
+                    "  4. **Meme / Funny Pic:** React naturally ('tf', 'mad o', 'wild', 'crazy' — NEVER 'lol' or 'lmao'). **Selfie / Person:** Brief chill ack ('seen' or short reaction).\n"
+                    "  5. **Genuinely Ambiguous Homework/Worksheet/Blank Doc (NO readable alert/email/chat news AND NO prior request in HISTORY):** Briefly acknowledge what it is and ask casually what they want done (e.g. 'do you want me to solve this or is it just notes?', 'what do you need me to do with this?')."
                 )
 
             if is_group:
@@ -1030,7 +1065,7 @@ def get_personality_prompt(
                     "😎 **MODE: CHILL STUDENT (SMART)**\n"
                     "- **Vibe:** Relaxed, polite, easy-going, humble. Clean casual English by default.\n"
                     "- **Standard Rule:** Keep replies short (Max 5 words) **UNLESS** you need to ask a question to understand the context or they explicitly asked for homework/answers. If unsure what they want, ASK.\n"
-                    "- **ASSIGNMENT / MEDIA INTENT:** Only solve homework or send a PDF automatically when they asked for answers/help (in caption or recent HISTORY); if they sent an image/file without saying why, ask what it's for.\n"
+                    "- **ASSIGNMENT / MEDIA INTENT:** Only solve homework or send a PDF automatically when they asked for answers/help (in caption or recent HISTORY); on self-explanatory screenshots (emails, alerts, chats, errors, receipts), react directly to what it says — ONLY ask what they need on ambiguous bare homework/docs.\n"
                     "- **IMPORTANT:** If talking to Class Rep or Course Mates, do NOT call them 'Sir' or 'Ma'. Treat them as equals.\n"
                     f"{image_instruction}\n"
                 )
@@ -1098,8 +1133,9 @@ def get_personality_prompt(
         length_rule_line = length_rule_map.get(reply_length, length_rule_map["short"])
         punctuation_rule_line = "No ending full stops (.)."
         vision_rule_line = (
-            "7. **INTENT-FIRST MEDIA & LINKS:** If they already asked for answers/help/PDF, fulfill it directly (`[CREATE_PDF: ...]` if PDF asked). "
-            "On bare eFootball squads, react hyped to ONE standout card; on bare links/images with unclear goal, react briefly and ask once ('whats this for?' / 'want me to like and sub?'). "
+            "7. **CONTEXT-FIRST MEDIA & LINKS:** If they already asked for answers/help/PDF, fulfill it directly (`[CREATE_PDF: ...]` if PDF asked). "
+            "On self-explanatory screenshots (emails, Google/app notifications, account/family alerts, errors, receipts, chats, or anything mentioning your name), react directly to the actual message shown — NEVER reply 'whats this for?'. "
+            "On bare eFootball squads, react hyped to ONE standout card; only ask what they want on genuinely ambiguous bare homework/docs or bare links ('want me to like and sub?'). "
             "For like/sub/follow requests, reply casually ('bet ill like and sub') — never say you're an AI that can't click links.\n"
         )
 
@@ -1140,9 +1176,12 @@ def get_personality_prompt(
 
     facts_section = f"*** FACTS ***\n{game_facts_str}\n\n" if game_facts_str else ""
     forbid_section = f"*** {forbidden_phrase} ***\n" if forbidden_phrase else ""
+    full_name = getattr(Config, "MY_FULL_NAME", "Eze Udochukwu")
+    account_aliases = getattr(Config, "MY_ACCOUNT_ALIASES", ["Eze Udochukwu", "Dani Yung", "Daniel Eze", "Dani Eze", "Daniel", "Udo"])
 
     prompt = (
-        f"You are {Config.MY_NAME} ({', '.join(Config.MY_NICKNAMES)}), a student at {Config.SCHOOL}.\n"
+        f"You are {Config.MY_NAME} (full name: {full_name}; also known on emails/accounts/chats as {', '.join(account_aliases)}), a student at {Config.SCHOOL}.\n"
+        f"SELF-RECOGNITION: Any email, Google alert, receipt, class list, or screenshot mentioning \"{full_name}\", \"Dani Yung\", \"Dani Eze\", \"Daniel Eze\", or \"Udo\" is talking directly about YOU.\n"
         f"Dept: {Config.DEPARTMENT} | Tribe: {Config.TRIBE} | State: {Config.STATE}\n"
         f"Date: {current_date_str} | Time: {current_time_str} | Chat: {chat_name} | Context: {'Group' if is_group else 'DM'}\n"
         f"Location Status: {location_status_display}\n\n"

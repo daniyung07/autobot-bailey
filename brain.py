@@ -700,7 +700,7 @@ class AIBrain:
                     card_lines.append(f"🤖 *Model:* `{model_name}` (Key #{int(key_num or 0)}) · {lat_s:.1f}s")
 
                     if clean_summary:
-                        clip = clean_summary if len(clean_summary) <= 650 else (clean_summary[:647] + "...")
+                        clip = clean_summary if len(clean_summary) <= 1000 else (clean_summary[:997] + "...")
                         if is_audio_card:
                             if " | Delivery: " in clip:
                                 tr_part, del_part = clip.split(" | Delivery: ", 1)
@@ -7605,21 +7605,22 @@ class AIBrain:
                         )
                     elif is_bare_image:
                         bare_img_intent_note = (
-                            "INTENT CHECK (NO CAPTION — USE COMMON SENSE!): Check HISTORY first! "
-                            "If they ALREADY asked for answers/solution/PDF, fulfill it directly (send `[CREATE_PDF: ...]` if PDF was asked). "
-                            "If it's a calculator/budget/receipt screenshot, NEVER grade the calculator ('that math is correct') — react to the real-world figure/meaning in context or ask casually what the calculation is for. "
-                            "If it's an eFootball squad or gaming pic, react naturally to ONE standout player/card + ask (e.g. 'crazy squad, is that van der sar in goal?' or 'is this your main team?'). "
-                            "If it's a meme, laugh naturally; if a selfie, keep it brief. "
-                            "If you are NOT sure why they sent this image/assignment/screenshot, DO NOT conclude or state obvious things — ask casually in clean English what it's for ('whats this for?', 'what should i do with this?'). "
+                            "CONTEXT CHECK (NO CAPTION — READ CONTENT FIRST, USE COMMON SENSE!): Read EVERY word of the image FIRST and check HISTORY.\n"
+                            "- **Self-Explanatory Screenshots (Emails, Google/App Notifications, Family-Group/Account Alerts, Errors, Receipts, Chats, or ANYTHING mentioning your name — Eze Udochukwu / Dani Yung / Dani Eze / Daniel / Udo):** THE SCREENSHOT *IS* THE MESSAGE! React directly and naturally in 1 brief sentence to what it actually says (e.g. 'wait why did i get removed from the family group?' or 'wait what happened to the google family group?') — NEVER brush it off with 'whats this for?' or 'what should i do with this?'!\n"
+                            "- If they ALREADY asked for answers/solution/PDF in HISTORY, fulfill it directly (`[CREATE_PDF: ...]` if PDF was asked).\n"
+                            "- If it's a calculator/budget/receipt screenshot, NEVER grade the calculator ('that math is correct') — react to the real-world figure/meaning in context or ask casually what an unclear multiplier means.\n"
+                            "- If it's an eFootball squad or gaming pic, react naturally to ONE standout player/card + ask (e.g. 'crazy squad, is that van der sar in goal?' or 'is this your main team?').\n"
+                            "- If it's a meme, laugh naturally; if a selfie, keep it brief.\n"
+                            "- ONLY if it is a genuinely ambiguous homework sheet/document/photo with NO readable alert/news/email AND NO prior request in HISTORY, ask casually in clean English what it's for ('do you want me to solve this or is it just notes?', 'what should i do with this?').\n"
                         )
                     else:
                         bare_img_intent_note = ""
                     final_context_msg += (
-                        f" [Photo Attached - {bare_img_intent_note}Respond naturally in your reply as Udo. "
-                        "CRITICAL: At the VERY END of your reply, ALWAYS include a hidden exhaustive visual memory tag: "
-                        "[VISUAL_ANALYSIS: Complete, unsummarized breakdown of EVERY visible detail in this image — "
-                        "if a scene/photo: setting, foreground/midground/background, every person/clothing/pose/expression, every object & location, colors, lighting, signs/text, atmosphere; "
-                        "if a screenshot/document/UI: every readable heading, button, timestamp, log line, username, badge, and text verbatim from top to bottom].]"
+                        f" [Photo Attached - {bare_img_intent_note}"
+                        "REQUIRED 2-STEP OUTPUT FORMAT (STRICT ORDER):\n"
+                        "1. ALWAYS START your output with the hidden visual memory tag: "
+                        "[VISUAL_ANALYSIS: Lead IMMEDIATELY with the core content — for emails/notifications/chats/docs/screenshots, transcribe the exact subject/banner, sender/recipient names, full main message/body text, errors, numbers, and prices verbatim FIRST (DO NOT waste words listing phone status bar time, battery %, signal/Wi-Fi/4G icons, network speed, app toolbar arrows, or bottom navigation buttons unless directly relevant); for real-world photos/scenes, describe the main people, actions, objects, setting, and any visible text clearly.]\n"
+                        "2. IMMEDIATELY AFTER the closing ']' of [VISUAL_ANALYSIS: ...], on a new line, write ONLY your natural WhatsApp reply as Udo reacting directly to the core meaning you just read in [VISUAL_ANALYSIS] (no 'Reply:' label, no narration of UI icons).]"
                     )
 
         # --- YOUTUBE VIDEO & WEB LINK INSPECTION (ZERO BLUFFING + INTENT-AWARE) ---
@@ -8542,18 +8543,28 @@ class AIBrain:
             )
             if not reply_text:
                 if _owner_aborted():
-                    print("   ✋ [Abort Guard] Owner replied manually while Gemma ran — cancelling Antigravity fallback.")
+                    print("   ✋ [Abort Guard] Owner replied manually while Gemma ran — cancelling fallback.")
                     return "[IGNORE]"
-                print(f"   🚀 [Token Offload] Gemma 4 unavailable for '{offload_reason}' — routing to Antigravity (0 flagship burn)...")
-                reply_text = self.run_antigravity_agent(
-                    prompt_text=prompt,
-                    image_data=image_data,
-                    system_instruction=agent_sys_instr,
-                    task_label=f"Antigravity:{offload_reason}",
-                    timeout=ag_timeout_b,
-                    category=call_category,
-                    abort_check=abort_check,
-                )
+                if offload_reason == "bare_image":
+                    print("   🛟 [Token Offload] Gemma 4 unavailable for 'bare_image' — routing directly to fast Flash-Lite (0 flagship burn)...")
+                    reply_text = self._generate_emergency_lifeboat(
+                        prompt,
+                        image_data=image_data,
+                        long_output=True,
+                        deep_work=False,
+                        category=call_category,
+                    )
+                else:
+                    print(f"   🚀 [Token Offload] Gemma 4 unavailable for '{offload_reason}' — routing to Antigravity (0 flagship burn)...")
+                    reply_text = self.run_antigravity_agent(
+                        prompt_text=prompt,
+                        image_data=image_data,
+                        system_instruction=agent_sys_instr,
+                        task_label=f"Antigravity:{offload_reason}",
+                        timeout=ag_timeout_b,
+                        category=call_category,
+                        abort_check=abort_check,
+                    )
 
         # --- LANE C: NORMAL FAST TEXT CHAT (OR LAST-RESORT FALLBACK IF BOTH ANTIGRAVITY & GEMMA 4 FAILED) ---
         if not reply_text:
@@ -8616,7 +8627,8 @@ class AIBrain:
         print(f"   🧠 AI Raw Output: '{reply_text}'")
 
         # --- PARENT / ELDER SAFEGUARD (MUM / DAD CAN NEVER BE IGNORED) ---
-        is_parent_elder = any(p in chat_name.lower() or p in sender.lower() for p in ("mum", "mom", "mother", "dad", "father", "mama", "papa"))
+        _parent_pat = r"(?<![a-z])(?:mum|mummy|mumsy|mom|mommy|mother|dad|daddy|father|mama|papa)(?![a-z])"
+        is_parent_elder = bool(re.search(_parent_pat, chat_name.lower()) or re.search(_parent_pat, sender.lower()))
         if is_parent_elder and (not reply_text or "[IGNORE]" in reply_text):
             print("   ❤️ [Parent Safeguard Activated] Suppressing [IGNORE] for Mum/Dad. Generating respectful fallback.")
             reply_text = random.choice([
@@ -8632,19 +8644,99 @@ class AIBrain:
 
         # --- POST PROCESSING ---
         # 1. Visual Analysis Memory Extraction & Caching (Balanced Bracket Safe)
+        extracted_visual_breakdown = ""
         if reply_text and re.search(r"\[VISUAL_ANALYSIS\s*:", reply_text, re.IGNORECASE):
             try:
                 visual_breakdown, full_span = self.extract_bracket_tag(reply_text, "VISUAL_ANALYSIS")
                 if visual_breakdown and full_span:
+                    extracted_visual_breakdown = visual_breakdown
                     self.set_image_analysis(chat_name, visual_breakdown)
                     self.history.save_chat(chat_name, "System", f"[Visual Memory]: {visual_breakdown}")
                     print(f"   🖼️ [Visual Memory Saved]: {visual_breakdown[:100]}...")
                     reply_text = reply_text.replace(full_span, "").strip()
+                    reply_text = re.sub(
+                        r"^(?:whatsapp\s+reply|reply|response|udo)\s*:\s*",
+                        "",
+                        reply_text,
+                        flags=re.IGNORECASE,
+                    ).strip()
             except Exception as e:
                 print(f"   ⚠️ Visual analysis extraction note: {e}")
         elif reply_text and image_data is not None and wants_full_detail and "[CREATE_PDF:" not in reply_text.upper() and "[GENERATE_IMAGE:" not in reply_text.upper():
             # Cache rich full-detail direct visual replies too so later turns remember every single detail
             self.set_image_analysis(chat_name, reply_text.strip())
+
+        # 1A. Bare-Screenshot Context Rescue Guard (0 extra image tokens)
+        if (
+            image_data is not None
+            and extracted_visual_breakdown
+            and not wants_full_detail
+            and not any(tag in (reply_text or "") for tag in ("[IGNORE]", "[SILENT_ALARM]", "[PERSONAL_ALARM]", "[GAME_MANUAL_HOLD]"))
+        ):
+            rep_cur = (reply_text or "").strip()
+            rep_clean = re.sub(r"[^\w\s']", "", rep_cur.lower()).strip()
+            vis_low = extracted_visual_breakdown.lower()
+            is_clueless_dodge = bool(
+                len(rep_clean.split()) <= 8
+                and re.match(
+                    r"^(?:whats this for|what is this for|whats this|what is this|what should i do with this|what do you want me to do with this|why did you send this)$",
+                    rep_clean,
+                )
+            )
+            has_self_explanatory_ctx = bool(
+                re.search(
+                    r"\b(?:eze udochukwu|dani yung|dani eze|daniel eze|family group|no longer|removed|email|notification|alert|error|failed|receipt|transfer|account|google|message|chat|invoice|order|suspended|expired|confirm|approved|rejected|password|login|security|warning|notice|announcement)\b",
+                    vis_low,
+                )
+            )
+            looks_like_homework = bool(
+                re.search(
+                    r"\b(?:assignment|homework|question\s+\d+|exercise\s+\d+|solve\s+for|calculate\s+the|exam\s+paper|past\s+question)\b",
+                    vis_low,
+                )
+            )
+            needs_visual_rescue = (not rep_cur) or (
+                is_clueless_dodge and has_self_explanatory_ctx and not looks_like_homework
+            )
+            if needs_visual_rescue and not _owner_aborted():
+                full_name_ref = getattr(Config, "MY_FULL_NAME", "Eze Udochukwu")
+                rescue_prompt = (
+                    f"You are {Config.MY_NAME} (real name: {full_name_ref}; also Dani Yung / Dani Eze / Daniel / Udo).\n"
+                    f"Chat: {chat_name} ({'Group' if is_group else 'DM'}) | Sender: {sender}\n"
+                    f"Screenshot content you ALREADY read:\n{extracted_visual_breakdown[:900]}\n\n"
+                    "Recent chat history:\n"
+                    f"{full_history[-800:]}{quote_context}\n\n"
+                    "TASK: The sender dropped this screenshot with no caption and you just read what it says above. "
+                    f"React directly and specifically in ONE brief, natural lowercase WhatsApp line ({lang_style_hint}) to the actual news/message in that screenshot "
+                    f"(if it mentions {full_name_ref} or Dani Yung, remember that is YOU!).\n"
+                    "STRICT RULES: NEVER say 'whats this for', NEVER say 'what should i do with this', NEVER output [VISUAL_ANALYSIS], NEVER use 'lol'/'lmao', no ending full stop (.)."
+                )
+                print(
+                    f"   🛡️ [Screenshot Rescue] Rewriting missed context reply ('{rep_cur or 'EMPTY'}') "
+                    "from extracted visual memory..."
+                )
+                rescued = self._generate_emergency_lifeboat(
+                    rescue_prompt,
+                    image_data=None,
+                    long_output=False,
+                    deep_work=False,
+                    category="text_reply",
+                )
+                if rescued and rescued.strip():
+                    rescued_clean = rescued.strip()
+                    if re.search(r"\[VISUAL_ANALYSIS\s*:", rescued_clean, re.IGNORECASE):
+                        _, r_span = self.extract_bracket_tag(rescued_clean, "VISUAL_ANALYSIS")
+                        if r_span:
+                            rescued_clean = rescued_clean.replace(r_span, "").strip()
+                    rescued_clean = re.sub(
+                        r"^(?:whatsapp\s+reply|reply|response|udo)\s*:\s*",
+                        "",
+                        rescued_clean,
+                        flags=re.IGNORECASE,
+                    ).strip()
+                    if rescued_clean:
+                        reply_text = rescued_clean
+                        print(f"   ✅ [Screenshot Rescue] New contextual reply: '{reply_text[:90]}'")
 
         # 1B. YouTube / Video Analysis Memory Extraction & Caching
         if reply_text and re.search(r"\[VIDEO_ANALYSIS\s*:", reply_text, re.IGNORECASE):
@@ -8804,9 +8896,10 @@ class AIBrain:
                 and not is_coding_or_assignment
                 and not re.search(r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|QUOTE_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD)", reply_text, re.IGNORECASE)
             ):
+                from personalities import is_elder_contact
                 _chat_l = str(chat_name or "").lower()
                 _is_crush = any(v in _chat_l for v in (["royalty", "babe", "my love"] + [x.lower() for x in Config.DM_VIPS]))
-                _is_elder = any(e in _chat_l for e in Config.ELDERS)
+                _is_elder = is_elder_contact(chat_name, Config)
                 rewritten = self._rewrite_robotic_location_refusal(
                     reply_text,
                     user_message=message,
