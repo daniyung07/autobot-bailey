@@ -1,0 +1,145 @@
+package com.daniyung.projectbailey;
+
+import android.content.Context;
+import android.graphics.Outline;
+import android.graphics.drawable.GradientDrawable;
+import android.view.View;
+import android.view.ViewOutlineProvider;
+import android.view.animation.DecelerateInterpolator;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+
+/**
+ * Native Android 2.5D Multi-Plane Nano Banana Parallax Hero with seamless Light/Dark crossfade.
+ */
+public class ParallaxHeroView extends FrameLayout {
+
+    private final FrameLayout lightStack;
+    private final FrameLayout darkStack;
+    private final ImageView lightBg, lightMid, lightFg;
+    private final ImageView darkBg, darkMid, darkFg;
+    private final View scrimView;
+    private final LinearLayout contentContainer;
+    private final int cornerRadiusPx;
+    private boolean isDark = true;
+
+    public ParallaxHeroView(Context context, int paddingDp, int cornerRadiusDp) {
+        super(context);
+        this.cornerRadiusPx = ThemePalette.dp(context, cornerRadiusDp);
+
+        setClipToOutline(true);
+        setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), cornerRadiusPx);
+            }
+        });
+
+        lightStack = new FrameLayout(context);
+        lightBg = makeLayer(context, R.drawable.parallax_light_bg, 0.98f);
+        lightMid = makeLayer(context, R.drawable.parallax_light_mid, 0.92f);
+        lightFg = makeLayer(context, R.drawable.parallax_light_fg, 0.78f);
+        lightStack.addView(lightBg);
+        lightStack.addView(lightMid);
+        lightStack.addView(lightFg);
+        addView(lightStack, matchParent());
+
+        darkStack = new FrameLayout(context);
+        darkBg = makeLayer(context, R.drawable.parallax_dark_bg, 0.98f);
+        darkMid = makeLayer(context, R.drawable.parallax_dark_mid, 0.92f);
+        darkFg = makeLayer(context, R.drawable.parallax_dark_fg, 0.78f);
+        darkStack.addView(darkBg);
+        darkStack.addView(darkMid);
+        darkStack.addView(darkFg);
+        addView(darkStack, matchParent());
+
+        scrimView = new View(context);
+        addView(scrimView, matchParent());
+
+        contentContainer = new LinearLayout(context);
+        contentContainer.setOrientation(LinearLayout.VERTICAL);
+        int pad = ThemePalette.dp(context, paddingDp);
+        contentContainer.setPadding(pad, pad, pad, pad);
+        addView(contentContainer, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+    }
+
+    private LayoutParams matchParent() {
+        return new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
+    }
+
+    private ImageView makeLayer(Context ctx, int resId, float alpha) {
+        ImageView iv = new ImageView(ctx);
+        iv.setImageResource(resId);
+        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        iv.setAlpha(alpha);
+        iv.setScaleX(1.18f);
+        iv.setScaleY(1.24f);
+        iv.setLayoutParams(matchParent());
+        return iv;
+    }
+
+    public LinearLayout getContentContainer() {
+        return contentContainer;
+    }
+
+    public void setDarkTheme(boolean dark, boolean animate) {
+        this.isDark = dark;
+        ThemePalette p = ThemePalette.of(dark);
+        setBackground(ThemePalette.rounded(getContext(), dark ? 0xFF060D11 : 0xFFE9EEEC, p.border, 16));
+
+        GradientDrawable scrim = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{p.scrimStart, p.scrimMid, p.scrimEnd}
+        );
+        scrim.setCornerRadius(cornerRadiusPx);
+        scrimView.setBackground(scrim);
+
+        float targetDark = dark ? 1f : 0f;
+        float targetLight = dark ? 0f : 1f;
+        if (animate) {
+            DecelerateInterpolator interp = new DecelerateInterpolator();
+            darkStack.animate().alpha(targetDark).scaleX(dark ? 1f : 1.04f).scaleY(dark ? 1f : 1.04f)
+                    .setDuration(420).setInterpolator(interp).start();
+            lightStack.animate().alpha(targetLight).scaleX(dark ? 1.04f : 1f).scaleY(dark ? 1.04f : 1f)
+                    .setDuration(420).setInterpolator(interp).start();
+        } else {
+            darkStack.setAlpha(targetDark);
+            darkStack.setScaleX(1f);
+            darkStack.setScaleY(1f);
+            lightStack.setAlpha(targetLight);
+            lightStack.setScaleX(1f);
+            lightStack.setScaleY(1f);
+        }
+    }
+
+    /**
+     * Drives 2.5D multi-plane motion from scroll offset (-1..1) and device tilt (-1..1).
+     */
+    public void updateMotion(float scrollNorm, float tiltX, float tiltY) {
+        float density = getResources().getDisplayMetrics().density;
+        float maxX = 16f * density;
+        float maxY = 18f * density;
+
+        applyDepth(lightBg, darkBg, 0.16f, scrollNorm, tiltX, tiltY, maxX, maxY);
+        applyDepth(lightMid, darkMid, 0.36f, scrollNorm, tiltX, tiltY, maxX, maxY);
+        applyDepth(lightFg, darkFg, 0.58f, scrollNorm, tiltX, tiltY, maxX, maxY);
+    }
+
+    private void applyDepth(
+            ImageView lightIv, ImageView darkIv, float depth,
+            float scrollNorm, float tiltX, float tiltY, float maxX, float maxY
+    ) {
+        float tx = clamp(tiltX * depth * maxX * 1.45f, -maxX, maxX);
+        float ty = clamp((scrollNorm * depth * maxY * 1.35f) + (tiltY * depth * maxY * 0.9f), -maxY, maxY);
+        darkIv.setTranslationX(tx);
+        darkIv.setTranslationY(ty);
+        lightIv.setTranslationX(tx);
+        lightIv.setTranslationY(ty);
+    }
+
+    private float clamp(float v, float min, float max) {
+        return Math.max(min, Math.min(max, v));
+    }
+}

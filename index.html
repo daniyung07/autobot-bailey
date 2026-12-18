@@ -2,112 +2,206 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" id="meta-theme-color" content="#f4f7f6" />
   <title>Project Udo — Live Monitor</title>
   <meta property="og:title" content="Project Udo — Live Monitor" />
   <meta property="og:description" content="Project Udo live dashboard &amp; autonomous WhatsApp assistant." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #f8fafc;
-      --surface: #ffffff;
-      --surface-alt: #f1f5f9;
-      --surface-2: #f1f5f9;
-      --text: #0f172a;
-      --muted: #475569;
-      --border: #e2e8f0;
+      --bg: #f3f6f5;
+      --surface: rgba(255, 255, 255, 0.86);
+      --surface-solid: #ffffff;
+      --surface-alt: rgba(241, 246, 244, 0.9);
+      --surface-2: rgba(244, 248, 246, 0.92);
+      --header-bg: rgba(249, 251, 250, 0.82);
+      --text: #0d1b1e;
+      --muted: #4b6166;
+      --border: rgba(13, 38, 35, 0.10);
+      --border-strong: rgba(13, 38, 35, 0.18);
       --green: #047857;
       --accent: #047857;
-      --green-soft: #ecfdf5;
-      --green-border: #a7f3d0;
+      --green-soft: rgba(4, 120, 87, 0.10);
+      --green-border: rgba(4, 120, 87, 0.26);
       --blue: #1d4ed8;
-      --blue-soft: #eff6ff;
-      --blue-border: #bfdbfe;
+      --blue-soft: rgba(29, 78, 216, 0.09);
+      --blue-border: rgba(29, 78, 216, 0.24);
       --red: #b91c1c;
+      --shadow-card: 0 2px 12px rgba(13, 27, 30, 0.045), 0 1px 2px rgba(13, 27, 30, 0.04);
+      --shadow-hero: 0 16px 36px rgba(13, 27, 30, 0.09);
     }
 
     body.dark {
-      --bg: #0b1117;
-      --surface: #161b22;
-      --surface-alt: #0f172a;
-      --surface-2: #0f172a;
-      --text: #f8fafc;
+      --bg: #070d11;
+      --surface: rgba(16, 24, 32, 0.84);
+      --surface-solid: #101820;
+      --surface-alt: rgba(11, 18, 25, 0.90);
+      --surface-2: rgba(12, 20, 28, 0.92);
+      --header-bg: rgba(9, 15, 20, 0.82);
+      --text: #f1f5f9;
       --muted: #94a3b8;
-      --border: #30363d;
+      --border: rgba(148, 163, 184, 0.15);
+      --border-strong: rgba(148, 163, 184, 0.26);
       --green: #10b981;
       --accent: #10b981;
-      --green-soft: rgba(16, 185, 129, 0.14);
-      --green-border: rgba(16, 185, 129, 0.4);
+      --green-soft: rgba(16, 185, 129, 0.15);
+      --green-border: rgba(16, 185, 129, 0.36);
       --blue: #60a5fa;
-      --blue-soft: rgba(59, 130, 246, 0.14);
-      --blue-border: rgba(59, 130, 246, 0.4);
-      --red: #ef4444;
+      --blue-soft: rgba(59, 130, 246, 0.15);
+      --blue-border: rgba(59, 130, 246, 0.36);
+      --red: #f87171;
+      --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.28);
+      --shadow-hero: 0 18px 42px rgba(0, 0, 0, 0.44);
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html { scroll-behavior: smooth; overflow-x: clip; }
 
     body {
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: var(--bg);
       color: var(--text);
       line-height: 1.5;
       padding-bottom: 3rem;
       overflow-x: clip;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body.theme-flowing,
+    body.theme-flowing header,
+    body.theme-flowing .card,
+    body.theme-flowing .tabs,
+    body.theme-flowing .settings-subnav,
+    body.theme-flowing .btn,
+    body.theme-flowing .badge,
+    body.theme-flowing .inbox-chat-item,
+    body.theme-flowing .cmd-row,
+    body.theme-flowing .pair-box,
+    body.theme-flowing .feed {
+      transition: background-color 0.42s cubic-bezier(0.22, 1, 0.36, 1),
+                  color 0.34s ease,
+                  border-color 0.34s ease,
+                  box-shadow 0.42s ease;
+    }
+
+    /* Full-page ambient Nano Banana parallax backdrop */
+    .ambient-parallax {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    .ambient-layer {
+      position: absolute;
+      inset: -12% -6%;
+      width: 112%;
+      height: 124%;
+      object-fit: cover;
+      will-change: transform, opacity;
+      transition: opacity 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+      filter: blur(26px) saturate(1.08);
+    }
+
+    .ambient-light { opacity: 0.24; }
+    .ambient-dark { opacity: 0; }
+    body.dark .ambient-light { opacity: 0; }
+    body.dark .ambient-dark { opacity: 0.30; }
+
+    .ambient-wash {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(110% 70% at 85% 0%, rgba(16, 185, 129, 0.08) 0%, transparent 56%),
+                  linear-gradient(180deg, rgba(243, 246, 245, 0.55) 0%, rgba(243, 246, 245, 0.92) 55%, var(--bg) 100%);
+      transition: background 0.5s ease;
+    }
+
+    body.dark .ambient-wash {
+      background: radial-gradient(110% 70% at 85% 0%, rgba(16, 185, 129, 0.12) 0%, transparent 56%),
+                  linear-gradient(180deg, rgba(7, 13, 17, 0.52) 0%, rgba(7, 13, 17, 0.88) 55%, var(--bg) 100%);
     }
 
     header {
       position: sticky;
       top: 0;
-      z-index: 20;
-      background: var(--surface);
+      z-index: 25;
+      background: var(--header-bg);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
       border-bottom: 1px solid var(--border);
     }
 
     .nav-wrap {
       max-width: 960px;
       margin: 0 auto;
-      padding: 0.85rem 1.25rem;
+      padding: 0.72rem 1.15rem;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 0.75rem;
-      flex-wrap: wrap;
+      gap: 0.6rem;
+      flex-wrap: nowrap;
     }
 
     .brand {
       display: flex;
       align-items: center;
-      gap: 0.55rem;
-      font-weight: 700;
-      font-size: 1rem;
+      gap: 0.5rem;
+      font-weight: 800;
+      font-size: 0.98rem;
+      letter-spacing: -0.02em;
+      min-width: 0;
+    }
+
+    #brand-title {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .dot {
-      width: 10px;
-      height: 10px;
+      width: 9px;
+      height: 9px;
       border-radius: 50%;
       background: var(--green);
       display: inline-block;
+      flex-shrink: 0;
     }
 
     .nav-right {
       display: flex;
       align-items: center;
-      gap: 0.5rem;
-      flex-wrap: wrap;
+      gap: 0.42rem;
+      flex-shrink: 0;
+    }
+
+    /* Native Android APK embedded mode — removes duplicate top branding & theme buttons */
+    body.in-native-app header .brand .dot,
+    body.in-native-app #brand-title,
+    body.in-native-app #btn-nav-settings,
+    body.in-native-app #themeBtn {
+      display: none !important;
+    }
+
+    body.in-native-app .nav-wrap {
+      padding: 0.48rem 0.75rem;
     }
 
     .badge {
       display: inline-flex;
       align-items: center;
-      padding: 0.22rem 0.65rem;
+      padding: 0.2rem 0.58rem;
       border-radius: 999px;
-      font-size: 0.72rem;
+      font-size: 0.7rem;
       font-weight: 700;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       border: 1px solid var(--blue-border);
       background: var(--blue-soft);
       color: var(--blue);
+      letter-spacing: 0.01em;
     }
 
     .badge.ok {
@@ -123,36 +217,51 @@
     }
 
     .btn {
-      border: 1px solid var(--border);
-      background: var(--surface-alt);
+      border: 1px solid var(--border-strong);
+      background: var(--surface-solid);
       color: var(--text);
-      padding: 0.45rem 0.85rem;
-      border-radius: 0.5rem;
-      font-size: 0.8125rem;
+      padding: 0.44rem 0.8rem;
+      border-radius: 0.58rem;
+      font-size: 0.8rem;
       font-weight: 600;
+      font-family: inherit;
       cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.35rem;
+      transition: transform 0.12s ease, border-color 0.16s ease, color 0.16s ease, background-color 0.16s ease, opacity 0.16s ease;
     }
 
+    .btn:active { transform: scale(0.98); }
     .btn:hover { border-color: var(--green); color: var(--green); }
     .btn-primary { background: var(--green); border-color: var(--green); color: #ffffff; }
     .btn-primary:hover { opacity: 0.92; color: #ffffff; }
     .btn-blue { background: var(--blue); border-color: var(--blue); color: #ffffff; }
     .btn-blue:hover { opacity: 0.92; color: #ffffff; }
 
+    main, #auth-screen, footer {
+      position: relative;
+      z-index: 1;
+    }
+
     main {
       max-width: 960px;
       margin: 0 auto;
-      padding: 1.5rem 1.25rem 0;
+      padding: 1.15rem 1.1rem 0;
       display: flex;
       flex-direction: column;
-      gap: 1.35rem;
+      gap: 1.1rem;
     }
 
     .card {
       background: var(--surface);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
       border: 1px solid var(--border);
-      border-radius: 0.9rem;
-      padding: 1.25rem;
+      border-radius: 1rem;
+      padding: 1.2rem;
+      box-shadow: var(--shadow-card);
     }
 
     .hero-top {
@@ -282,35 +391,57 @@
     .cmd-list {
       display: flex;
       flex-direction: column;
-      gap: 0.55rem;
-      margin-top: 0.75rem;
+      gap: 0.5rem;
+      margin-top: 0.85rem;
     }
 
     .cmd-row {
-      display: flex;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
       align-items: center;
-      justify-content: space-between;
-      gap: 0.75rem;
-      flex-wrap: wrap;
-      padding: 0.65rem 0.85rem;
-      border-radius: 0.6rem;
+      gap: 0.38rem 0.75rem;
+      padding: 0.7rem 0.85rem;
+      border-radius: 0.75rem;
       background: var(--surface-alt);
       border: 1px solid var(--border);
       font-size: 0.82rem;
     }
 
+    .cmd-row > code {
+      grid-column: 1;
+      justify-self: start;
+      font-weight: 700;
+      color: var(--green);
+      background: var(--green-soft);
+      border-color: var(--green-border);
+    }
+
+    .cmd-row > .sub {
+      grid-column: 1;
+      line-height: 1.4;
+      font-size: 0.78rem;
+    }
+
+    .cmd-row > .btn {
+      grid-column: 2;
+      grid-row: 1 / span 2;
+      align-self: center;
+      padding: 0.38rem 0.72rem;
+      font-size: 0.76rem;
+    }
+
     code {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      background: var(--surface);
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      background: var(--surface-solid);
       border: 1px solid var(--border);
-      padding: 0.15rem 0.45rem;
-      border-radius: 0.35rem;
-      font-size: 0.8rem;
+      padding: 0.14rem 0.42rem;
+      border-radius: 0.38rem;
+      font-size: 0.78rem;
     }
 
     .notice {
       padding: 0.65rem 0.85rem;
-      border-radius: 0.6rem;
+      border-radius: 0.75rem;
       border: 1px solid var(--blue-border);
       background: var(--blue-soft);
       color: var(--blue);
@@ -354,35 +485,54 @@
 
     .tabs {
       display: flex;
-      gap: 0.38rem;
+      gap: 0.26rem;
       flex-wrap: nowrap;
       overflow-x: auto;
+      scroll-snap-type: x proximity;
       -webkit-overflow-scrolling: touch;
       scrollbar-width: none;
-      padding: 0.35rem;
+      padding: 0.3rem;
       background: var(--surface);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
       border: 1px solid var(--border);
-      border-radius: 0.85rem;
+      border-radius: 0.9rem;
+      box-shadow: var(--shadow-card);
     }
 
     .tabs::-webkit-scrollbar { display: none; }
 
     .tab-btn {
       flex: 0 0 auto;
+      scroll-snap-align: center;
       white-space: nowrap;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 0.4rem;
-      padding: 0.5rem 0.8rem;
+      gap: 0.34rem;
+      padding: 0.46rem 0.72rem;
       border: 1px solid transparent;
-      border-radius: 0.6rem;
+      border-radius: 0.65rem;
       background: transparent;
       color: var(--muted);
-      font-size: 0.82rem;
+      font-size: 0.8rem;
       font-weight: 700;
+      font-family: inherit;
       cursor: pointer;
-      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+      transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease, transform 0.12s ease;
+    }
+
+    @media (max-width: 520px) {
+      .tab-btn {
+        padding: 0.42rem 0.62rem;
+        font-size: 0.77rem;
+        gap: 0.28rem;
+      }
+      .tab-pill {
+        min-width: 19px;
+        padding: 0.05rem 0.36rem;
+        font-size: 0.68rem;
+      }
     }
 
     .tab-btn:hover {
@@ -913,10 +1063,10 @@
     }
 
     .inbox-sidebar {
-      background: var(--surface-2);
+      background: var(--surface-alt);
       border: 1px solid var(--border);
       border-radius: 14px;
-      padding: 0.7rem;
+      padding: 0.65rem;
       max-height: 580px;
       display: flex;
       flex-direction: column;
@@ -924,6 +1074,19 @@
       min-width: 0;
       max-width: 100%;
       overflow: hidden;
+    }
+
+    @media (max-width: 820px) {
+      .inbox-sidebar {
+        background: transparent;
+        border: none;
+        border-radius: 0;
+        padding: 0;
+        max-height: none;
+      }
+      .inbox-chat-list {
+        max-height: none;
+      }
     }
 
     .inbox-direct-open {
@@ -959,7 +1122,7 @@
       -webkit-overflow-scrolling: touch;
       display: flex;
       flex-direction: column;
-      gap: 0.45rem;
+      gap: 0.4rem;
       max-height: 500px;
       min-width: 0;
     }
@@ -973,17 +1136,22 @@
       min-width: 0;
       min-height: 54px;
       border: 1px solid var(--border);
-      background: var(--surface);
+      background: var(--surface-solid);
       color: var(--text);
-      border-radius: 11px;
-      padding: 0.62rem 0.75rem;
+      border-radius: 12px;
+      padding: 0.68rem 0.82rem;
       cursor: pointer;
       display: flex;
       flex-direction: column;
       justify-content: center;
-      gap: 0.24rem;
-      line-height: 1.3;
+      gap: 0.22rem;
+      line-height: 1.32;
       overflow: hidden;
+      transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.12s ease;
+    }
+
+    .inbox-chat-item:active {
+      transform: scale(0.992);
     }
 
     .inbox-chat-item:hover,
@@ -1343,32 +1511,67 @@
     }
 
     .badge.grp {
-      background: rgba(168, 85, 247, 0.16);
-      border-color: rgba(168, 85, 247, 0.38);
-      color: #d8b4fe;
+      background: rgba(20, 184, 166, 0.14);
+      border-color: rgba(20, 184, 166, 0.34);
+      color: var(--green);
     }
 
-    /* --- NANO BANANA 2.5D MULTI-PLANE PARALLAX STAGE --- */
+    /* --- NANO BANANA 2.5D MULTI-PLANE PARALLAX STAGE (DUAL LIGHT/DARK FLOW) --- */
     .parallax-hero {
       position: relative;
       overflow: hidden;
-      border-radius: 1.05rem;
-      min-height: 168px;
-      background: #060d11;
-      border: 1px solid rgba(16, 185, 129, 0.24);
-      padding: 1.25rem;
+      border-radius: 1.15rem;
+      min-height: 172px;
+      background: #e9eeec;
+      border: 1px solid var(--border);
+      padding: 1.3rem;
       display: flex;
       align-items: center;
-      box-shadow: 0 12px 30px rgba(2, 6, 12, 0.22);
+      box-shadow: var(--shadow-hero);
+      transition: background-color 0.5s ease, border-color 0.4s ease, box-shadow 0.45s ease;
+    }
+
+    body.dark .parallax-hero {
+      background: #060d11;
     }
 
     @media (min-width: 720px) {
-      .parallax-hero { min-height: 196px; padding: 1.5rem; }
+      .parallax-hero { min-height: 204px; padding: 1.55rem 1.65rem; }
     }
 
     .parallax-hero.parallax-compact {
-      min-height: 118px;
-      padding: 1.1rem 1.25rem;
+      min-height: 122px;
+      padding: 1.12rem 1.3rem;
+    }
+
+    .parallax-stack {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      transition: opacity 0.58s cubic-bezier(0.22, 1, 0.36, 1), transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+      isolation: isolate;
+    }
+
+    .parallax-stack-light {
+      z-index: 1;
+      opacity: 1;
+      transform: scale(1);
+    }
+
+    .parallax-stack-dark {
+      z-index: 2;
+      opacity: 0;
+      transform: scale(1.03);
+    }
+
+    body.dark .parallax-stack-light {
+      opacity: 0;
+      transform: scale(1.03);
+    }
+
+    body.dark .parallax-stack-dark {
+      opacity: 1;
+      transform: scale(1);
     }
 
     .parallax-layer {
@@ -1380,19 +1583,30 @@
       pointer-events: none;
       will-change: transform;
       user-select: none;
-      transition: transform 0.08s cubic-bezier(0.22, 1, 0.36, 1);
+      transition: transform 0.1s cubic-bezier(0.22, 1, 0.36, 1);
     }
 
-    .parallax-bg { z-index: 1; opacity: 0.94; }
-    .parallax-mid { z-index: 2; mix-blend-mode: screen; opacity: 0.78; }
-    .parallax-fg { z-index: 3; mix-blend-mode: screen; opacity: 0.62; }
+    /* Dark-mode optical screen composite */
+    .parallax-stack-dark .parallax-bg { z-index: 1; opacity: 0.96; }
+    .parallax-stack-dark .parallax-mid { z-index: 2; mix-blend-mode: screen; opacity: 0.80; }
+    .parallax-stack-dark .parallax-fg { z-index: 3; mix-blend-mode: screen; opacity: 0.64; }
+
+    /* Light-mode sunlit sea-glass multiply composite */
+    .parallax-stack-light .parallax-bg { z-index: 1; opacity: 0.98; }
+    .parallax-stack-light .parallax-mid { z-index: 2; mix-blend-mode: multiply; opacity: 0.88; }
+    .parallax-stack-light .parallax-fg { z-index: 3; mix-blend-mode: multiply; opacity: 0.72; }
 
     .parallax-scrim {
       position: absolute;
       inset: 0;
       z-index: 4;
       pointer-events: none;
-      background: linear-gradient(100deg, rgba(5, 11, 15, 0.92) 0%, rgba(5, 11, 15, 0.72) 52%, rgba(5, 11, 15, 0.28) 100%);
+      background: linear-gradient(100deg, rgba(247, 250, 249, 0.90) 0%, rgba(247, 250, 249, 0.68) 54%, rgba(247, 250, 249, 0.14) 100%);
+      transition: background 0.55s ease;
+    }
+
+    body.dark .parallax-scrim {
+      background: linear-gradient(100deg, rgba(5, 11, 15, 0.90) 0%, rgba(5, 11, 15, 0.70) 54%, rgba(5, 11, 15, 0.24) 100%);
     }
 
     .parallax-content {
@@ -1404,57 +1618,100 @@
       align-items: center;
       gap: 0.9rem;
       flex-wrap: wrap;
+      color: #0d1b1e;
+      transition: color 0.35s ease;
+    }
+
+    body.dark .parallax-content {
       color: #f8fafc;
     }
 
-    .parallax-content h1 {
-      color: #ffffff;
-      font-size: 1.38rem;
+    .parallax-content h1,
+    .parallax-title {
+      color: #091519;
+      font-size: 1.4rem;
       font-weight: 800;
-      letter-spacing: -0.02em;
-      line-height: 1.2;
+      letter-spacing: -0.025em;
+      line-height: 1.18;
       margin: 0;
+      transition: color 0.35s ease;
+    }
+
+    .parallax-title {
+      font-size: 1.28rem;
+    }
+
+    body.dark .parallax-content h1,
+    body.dark .parallax-title {
+      color: #ffffff;
     }
 
     .parallax-kicker {
-      font-size: 0.7rem;
-      font-weight: 700;
-      letter-spacing: 0.08em;
+      font-size: 0.68rem;
+      font-weight: 800;
+      letter-spacing: 0.09em;
       text-transform: uppercase;
-      color: #34d399;
+      color: #047857;
       margin-bottom: 0.22rem;
+      transition: color 0.35s ease;
+    }
+
+    body.dark .parallax-kicker {
+      color: #34d399;
     }
 
     .parallax-sub {
-      color: rgba(226, 232, 240, 0.86);
+      color: #334e53;
       font-size: 0.84rem;
-      margin-top: 0.25rem;
+      margin-top: 0.26rem;
+      max-width: 56ch;
+      transition: color 0.35s ease;
+    }
+
+    body.dark .parallax-sub {
+      color: rgba(226, 232, 240, 0.86);
     }
 
     .btn-glass {
-      border: 1px solid rgba(255, 255, 255, 0.2);
-      background: rgba(15, 23, 42, 0.56);
-      backdrop-filter: blur(8px);
-      -webkit-backdrop-filter: blur(8px);
-      color: #f8fafc;
-      padding: 0.45rem 0.85rem;
-      border-radius: 0.55rem;
+      border: 1px solid rgba(13, 38, 35, 0.16);
+      background: rgba(255, 255, 255, 0.72);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      color: #0d1b1e;
+      padding: 0.46rem 0.88rem;
+      border-radius: 0.6rem;
       font-size: 0.8125rem;
-      font-weight: 600;
+      font-weight: 700;
+      font-family: inherit;
       cursor: pointer;
       text-decoration: none;
       display: inline-flex;
       align-items: center;
       gap: 0.35rem;
+      transition: background-color 0.25s ease, border-color 0.2s ease, color 0.2s ease, transform 0.12s ease;
     }
 
+    .btn-glass:active { transform: scale(0.97); }
     .btn-glass:hover {
+      border-color: #047857;
+      color: #047857;
+      background: rgba(255, 255, 255, 0.92);
+    }
+
+    body.dark .btn-glass {
+      border-color: rgba(255, 255, 255, 0.2);
+      background: rgba(15, 23, 42, 0.56);
+      color: #f8fafc;
+    }
+
+    body.dark .btn-glass:hover {
       border-color: #34d399;
       color: #6ee7b7;
+      background: rgba(15, 23, 42, 0.78);
     }
 
     @media (prefers-reduced-motion: reduce) {
-      .parallax-layer {
+      .parallax-layer, .ambient-layer {
         transform: none !important;
         transition: none !important;
       }
@@ -1463,33 +1720,40 @@
     /* --- DEDICATED SETTINGS SUB-PAGE NAV & LAYOUT --- */
     .settings-subnav {
       display: flex;
-      gap: 0.4rem;
+      gap: 0.32rem;
       flex-wrap: nowrap;
       overflow-x: auto;
+      scroll-snap-type: x proximity;
       -webkit-overflow-scrolling: touch;
       scrollbar-width: none;
-      padding: 0.35rem;
+      padding: 0.3rem;
       background: var(--surface);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
       border: 1px solid var(--border);
-      border-radius: 0.85rem;
+      border-radius: 0.9rem;
+      box-shadow: var(--shadow-card);
     }
 
     .settings-subnav::-webkit-scrollbar { display: none; }
 
     .settings-subbtn {
       flex: 0 0 auto;
+      scroll-snap-align: center;
       white-space: nowrap;
       display: inline-flex;
       align-items: center;
       gap: 0.38rem;
-      padding: 0.48rem 0.82rem;
+      padding: 0.46rem 0.8rem;
       border: 1px solid transparent;
-      border-radius: 0.55rem;
+      border-radius: 0.6rem;
       background: transparent;
       color: var(--muted);
       font-size: 0.8rem;
       font-weight: 700;
+      font-family: inherit;
       cursor: pointer;
+      transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
     }
 
     .settings-subbtn:hover {
@@ -1498,15 +1762,15 @@
     }
 
     .settings-subbtn.active {
-      background: var(--blue-soft);
-      border-color: var(--blue-border);
-      color: var(--blue);
+      background: var(--green-soft);
+      border-color: var(--green-border);
+      color: var(--green);
     }
 
     .settings-subpanel {
       display: none;
       flex-direction: column;
-      gap: 1.25rem;
+      gap: 1.1rem;
     }
 
     .settings-subpanel.active {
@@ -1536,6 +1800,11 @@
   </style>
 </head>
 <body>
+  <div class="ambient-parallax" aria-hidden="true">
+    <img class="ambient-layer ambient-light" data-ambient-parallax="1" src="/assets/parallax/udo_light_bg.webp" alt="" loading="eager" decoding="async" />
+    <img class="ambient-layer ambient-dark" data-ambient-parallax="1" src="/assets/parallax/udo_bg.webp" alt="" loading="eager" decoding="async" />
+    <div class="ambient-wash"></div>
+  </div>
   <header>
     <div class="nav-wrap">
       <div class="brand">
@@ -1552,11 +1821,28 @@
   </header>
 
   <section id="auth-screen" class="auth-wrap" style="display:none;">
+    <section class="parallax-hero parallax-compact" data-parallax-stage="auth" style="margin-bottom:1rem;">
+      <div class="parallax-stack parallax-stack-light" aria-hidden="true">
+        <img class="parallax-layer parallax-bg" data-depth="0.14" src="/assets/parallax/udo_light_bg.webp" alt="" loading="eager" decoding="async" />
+        <img class="parallax-layer parallax-mid" data-depth="0.30" src="/assets/parallax/udo_light_mid.webp" alt="" loading="eager" decoding="async" />
+        <img class="parallax-layer parallax-fg" data-depth="0.48" src="/assets/parallax/udo_light_fg.webp" alt="" loading="eager" decoding="async" />
+      </div>
+      <div class="parallax-stack parallax-stack-dark" aria-hidden="true">
+        <img class="parallax-layer parallax-bg" data-depth="0.14" src="/assets/parallax/udo_bg.webp" alt="" loading="eager" decoding="async" />
+        <img class="parallax-layer parallax-mid" data-depth="0.30" src="/assets/parallax/udo_mid.webp" alt="" loading="eager" decoding="async" />
+        <img class="parallax-layer parallax-fg" data-depth="0.48" src="/assets/parallax/udo_fg.webp" alt="" loading="eager" decoding="async" />
+      </div>
+      <div class="parallax-scrim" aria-hidden="true"></div>
+      <div class="parallax-content">
+        <div>
+          <div class="parallax-kicker">Nano Banana Studio &middot; Autonomous Assistant</div>
+          <h1 id="auth-title" class="parallax-title">Sign In to Project Udo</h1>
+          <p id="auth-sub" class="parallax-sub">Your location, saved places, and API keys are stored privately under your unique account.</p>
+        </div>
+      </div>
+    </section>
     <div class="card">
-      <h1 id="auth-title" style="font-size:1.35rem;">Sign In to Project Udo</h1>
-      <p id="auth-sub" class="sub" style="margin-top:0.25rem;">Your location, saved places, and API keys are stored privately under your unique account.</p>
-
-      <div class="tabs" style="margin-top:1rem;">
+      <div class="tabs" style="margin-top:0;">
         <button type="button" id="auth-tab-login" class="tab-btn active" onclick="setAuthMode('login')">Sign In</button>
         <button type="button" id="auth-tab-register" class="tab-btn" onclick="setAuthMode('register')">Create Account</button>
       </div>
@@ -1628,9 +1914,16 @@
 
     <div id="tab-monitor" class="tab-panel active" role="tabpanel" aria-labelledby="tab-btn-monitor">
       <section class="parallax-hero" data-parallax-stage="monitor">
-        <img class="parallax-layer parallax-bg" data-depth="0.16" src="/assets/parallax/udo_bg.webp" alt="" aria-hidden="true" loading="eager" decoding="async" />
-        <img class="parallax-layer parallax-mid" data-depth="0.34" src="/assets/parallax/udo_mid.webp" alt="" aria-hidden="true" loading="eager" decoding="async" />
-        <img class="parallax-layer parallax-fg" data-depth="0.56" src="/assets/parallax/udo_fg.webp" alt="" aria-hidden="true" loading="eager" decoding="async" />
+        <div class="parallax-stack parallax-stack-light" aria-hidden="true">
+          <img class="parallax-layer parallax-bg" data-depth="0.16" src="/assets/parallax/udo_light_bg.webp" alt="" loading="eager" decoding="async" />
+          <img class="parallax-layer parallax-mid" data-depth="0.34" src="/assets/parallax/udo_light_mid.webp" alt="" loading="eager" decoding="async" />
+          <img class="parallax-layer parallax-fg" data-depth="0.56" src="/assets/parallax/udo_light_fg.webp" alt="" loading="eager" decoding="async" />
+        </div>
+        <div class="parallax-stack parallax-stack-dark" aria-hidden="true">
+          <img class="parallax-layer parallax-bg" data-depth="0.16" src="/assets/parallax/udo_bg.webp" alt="" loading="eager" decoding="async" />
+          <img class="parallax-layer parallax-mid" data-depth="0.34" src="/assets/parallax/udo_mid.webp" alt="" loading="eager" decoding="async" />
+          <img class="parallax-layer parallax-fg" data-depth="0.56" src="/assets/parallax/udo_fg.webp" alt="" loading="eager" decoding="async" />
+        </div>
         <div class="parallax-scrim" aria-hidden="true"></div>
         <div class="parallax-content">
           <div>
@@ -1638,7 +1931,7 @@
             <h1 id="hero-title">Project Udo Live Monitor</h1>
             <p id="hero-status-sub" class="parallax-sub">Direct Baileys WebSocket engine &middot; Unlimited replies &middot; Live activity monitor.</p>
           </div>
-          <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+          <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
             <button type="button" class="btn-glass" onclick="refreshMonitor()">Refresh</button>
             <button type="button" class="btn-glass" onclick="switchTab('settings', 'device')">Settings</button>
           </div>
@@ -1820,18 +2113,26 @@
 
     <div id="tab-settings" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-settings">
       <section class="parallax-hero parallax-compact" data-parallax-stage="settings">
-        <img class="parallax-layer parallax-bg" data-depth="0.14" src="/assets/parallax/udo_bg.webp" alt="" aria-hidden="true" loading="lazy" decoding="async" />
-        <img class="parallax-layer parallax-mid" data-depth="0.28" src="/assets/parallax/udo_mid.webp" alt="" aria-hidden="true" loading="lazy" decoding="async" />
-        <img class="parallax-layer parallax-fg" data-depth="0.46" src="/assets/parallax/udo_fg.webp" alt="" aria-hidden="true" loading="lazy" decoding="async" />
+        <div class="parallax-stack parallax-stack-light" aria-hidden="true">
+          <img class="parallax-layer parallax-bg" data-depth="0.14" src="/assets/parallax/udo_light_bg.webp" alt="" loading="lazy" decoding="async" />
+          <img class="parallax-layer parallax-mid" data-depth="0.28" src="/assets/parallax/udo_light_mid.webp" alt="" loading="lazy" decoding="async" />
+          <img class="parallax-layer parallax-fg" data-depth="0.46" src="/assets/parallax/udo_light_fg.webp" alt="" loading="lazy" decoding="async" />
+        </div>
+        <div class="parallax-stack parallax-stack-dark" aria-hidden="true">
+          <img class="parallax-layer parallax-bg" data-depth="0.14" src="/assets/parallax/udo_bg.webp" alt="" loading="lazy" decoding="async" />
+          <img class="parallax-layer parallax-mid" data-depth="0.28" src="/assets/parallax/udo_mid.webp" alt="" loading="lazy" decoding="async" />
+          <img class="parallax-layer parallax-fg" data-depth="0.46" src="/assets/parallax/udo_fg.webp" alt="" loading="lazy" decoding="async" />
+        </div>
         <div class="parallax-scrim" aria-hidden="true"></div>
         <div class="parallax-content">
           <div>
             <div class="parallax-kicker">Project Udo Configuration</div>
-            <h2 style="color:#ffffff;font-size:1.28rem;font-weight:800;letter-spacing:-0.02em;line-height:1.2;margin:0;">Settings &amp; Setup</h2>
+            <h2 class="parallax-title">Settings &amp; Setup</h2>
             <p class="parallax-sub">Manage your linked device, bot persona, Gemini API keys, and built-in automations.</p>
           </div>
-          <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
-            <button type="button" class="btn-glass" onclick="switchTab('monitor')">&larr; Back to Monitor</button>
+          <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+            <button type="button" id="btn-settings-theme" class="btn-glass" onclick="toggleTheme()">Dark Mode</button>
+            <button type="button" class="btn-glass" onclick="switchTab('monitor')">&larr; Monitor</button>
           </div>
         </div>
       </section>
@@ -3026,15 +3327,67 @@
       }
     }
 
-    if (localStorage.getItem('bailey_theme') === 'dark') {
-      document.body.classList.add('dark');
-      document.getElementById('themeBtn').textContent = 'Light Mode';
+    let themeFlowTimer = null;
+
+    function detectInitialTheme() {
+      try {
+        if (window.BaileyNative && typeof window.BaileyNative.getTheme === 'function') {
+          const nt = String(window.BaileyNative.getTheme() || '').trim().toLowerCase();
+          if (nt === 'dark' || nt === 'light') return nt;
+        }
+      } catch (e) {}
+      const saved = String(localStorage.getItem('bailey_theme') || '').trim().toLowerCase();
+      if (saved === 'dark' || saved === 'light') return saved;
+      if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+        return 'dark';
+      }
+      return 'light';
     }
 
+    function applyTheme(mode, opts = {}) {
+      const dark = String(mode || '').toLowerCase() === 'dark';
+      const animate = opts.animate !== false;
+      const syncNative = opts.syncNative !== false;
+      if (animate) {
+        document.body.classList.add('theme-flowing');
+        clearTimeout(themeFlowTimer);
+        themeFlowTimer = setTimeout(() => document.body.classList.remove('theme-flowing'), 520);
+      }
+      document.body.classList.toggle('dark', dark);
+      const label = dark ? 'Light Mode' : 'Dark Mode';
+      const themeBtn = document.getElementById('themeBtn');
+      if (themeBtn) themeBtn.textContent = label;
+      const setThemeBtn = document.getElementById('btn-settings-theme');
+      if (setThemeBtn) setThemeBtn.textContent = label;
+      const metaTheme = document.getElementById('meta-theme-color');
+      if (metaTheme) metaTheme.setAttribute('content', dark ? '#070d11' : '#f3f6f5');
+      try { localStorage.setItem('bailey_theme', dark ? 'dark' : 'light'); } catch (e) {}
+      if (syncNative) {
+        try {
+          if (window.BaileyNative && typeof window.BaileyNative.onThemeChanged === 'function') {
+            window.BaileyNative.onThemeChanged(dark ? 'dark' : 'light');
+          }
+        } catch (e) {}
+      }
+      if (typeof scheduleParallaxUpdate === 'function') {
+        scheduleParallaxUpdate();
+      }
+    }
+
+    window.setThemeFromNative = function (mode) {
+      applyTheme(mode, { animate: true, syncNative: false });
+    };
+
+    try {
+      if (window.BaileyNative) {
+        document.body.classList.add('in-native-app');
+      }
+    } catch (e) {}
+    applyTheme(detectInitialTheme(), { animate: false, syncNative: false });
+
     function toggleTheme() {
-      const dark = document.body.classList.toggle('dark');
-      document.getElementById('themeBtn').textContent = dark ? 'Light Mode' : 'Dark Mode';
-      localStorage.setItem('bailey_theme', dark ? 'dark' : 'light');
+      const next = document.body.classList.contains('dark') ? 'light' : 'dark';
+      applyTheme(next, { animate: true, syncNative: true });
     }
 
     function showToast(msg) {
@@ -3104,6 +3457,9 @@
         if (btn) {
           btn.classList.toggle('active', on);
           btn.setAttribute('aria-selected', on ? 'true' : 'false');
+          if (on && btn.scrollIntoView) {
+            try { btn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }); } catch (e) {}
+          }
         }
         if (panel) {
           panel.classList.toggle('active', on);
@@ -3149,6 +3505,11 @@
     }
 
     function switchTab(tab, settingsSubSection) {
+      if (typeof tab === 'string' && tab.includes(':')) {
+        const parts = tab.split(':');
+        tab = parts[0];
+        settingsSubSection = settingsSubSection || parts[1];
+      }
       if (tab === 'keys') {
         tab = 'settings';
         settingsSubSection = settingsSubSection || 'keys';
@@ -3168,6 +3529,9 @@
         if (btn) {
           btn.classList.toggle('active', on);
           btn.setAttribute('aria-selected', on ? 'true' : 'false');
+          if (on && btn.scrollIntoView) {
+            try { btn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }); } catch (e) {}
+          }
         }
         if (panel) {
           panel.classList.toggle('active', on);
@@ -6780,24 +7144,34 @@
     }
 
     const parallaxPointer = new WeakMap();
+    const parallaxTilt = { x: 0, y: 0 };
     let parallaxRafId = 0;
 
     function applyParallaxTransforms() {
       parallaxRafId = 0;
       if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
       const vh = window.innerHeight || 800;
+      const sy = window.scrollY || window.pageYOffset || 0;
+      const ambientY = Math.max(-28, Math.min(28, -(sy * 0.04)));
+      const ambientX = Math.max(-12, Math.min(12, parallaxTilt.x * 10));
+      const ambientEls = document.querySelectorAll('[data-ambient-parallax]');
+      for (const el of ambientEls) {
+        el.style.transform = `translate3d(${ambientX.toFixed(2)}px, ${ambientY.toFixed(2)}px, 0) scale(1.06)`;
+      }
       const stages = document.querySelectorAll('[data-parallax-stage]');
       for (const stage of stages) {
         if (stage.offsetParent === null) continue;
         const rect = stage.getBoundingClientRect();
         const centerNorm = Math.max(-1, Math.min(1, ((rect.top + rect.height * 0.5) - vh * 0.5) / (vh * 0.75)));
         const ptr = parallaxPointer.get(stage) || { x: 0, y: 0 };
+        const mixX = Math.max(-1, Math.min(1, ptr.x + parallaxTilt.x * 0.85));
+        const mixY = Math.max(-1, Math.min(1, ptr.y + parallaxTilt.y * 0.75));
         const layers = stage.querySelectorAll('.parallax-layer[data-depth]');
         for (const layer of layers) {
           const depth = Math.max(0, Math.min(1, parseFloat(layer.getAttribute('data-depth') || '0.2') || 0.2));
-          const tx = Math.max(-18, Math.min(18, ptr.x * depth * 22));
-          const ty = Math.max(-20, Math.min(20, centerNorm * depth * 26 + ptr.y * depth * 14));
-          layer.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(1.04)`;
+          const tx = Math.max(-20, Math.min(20, mixX * depth * 24));
+          const ty = Math.max(-22, Math.min(22, centerNorm * depth * 28 + mixY * depth * 15));
+          layer.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(1.05)`;
         }
       }
     }
@@ -6833,6 +7207,16 @@
       }
       window.addEventListener('scroll', scheduleParallaxUpdate, { passive: true });
       window.addEventListener('resize', scheduleParallaxUpdate, { passive: true });
+      if (window.DeviceOrientationEvent && typeof DeviceOrientationEvent.requestPermission !== 'function') {
+        window.addEventListener('deviceorientation', (e) => {
+          if (typeof e.gamma !== 'number' || typeof e.beta !== 'number') return;
+          const gx = Math.max(-1, Math.min(1, e.gamma / 28));
+          const gy = Math.max(-1, Math.min(1, (e.beta - 42) / 32));
+          parallaxTilt.x = parallaxTilt.x * 0.82 + gx * 0.18;
+          parallaxTilt.y = parallaxTilt.y * 0.82 + gy * 0.18;
+          scheduleParallaxUpdate();
+        }, { passive: true });
+      }
       scheduleParallaxUpdate();
     }
 

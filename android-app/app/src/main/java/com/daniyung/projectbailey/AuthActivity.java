@@ -4,10 +4,8 @@ import android.app.Activity;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.InputType;
-import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
@@ -19,29 +17,27 @@ import android.widget.Toast;
 
 import org.json.JSONObject;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class AuthActivity extends Activity {
 
-    private static final int BG = Color.parseColor("#0B1117");
-    private static final int SURFACE = Color.parseColor("#161B22");
-    private static final int SURFACE_ALT = Color.parseColor("#0F172A");
-    private static final int BORDER = Color.parseColor("#30363D");
-    private static final int TEXT = Color.parseColor("#F8FAFC");
-    private static final int MUTED = Color.parseColor("#94A3B8");
-    private static final int GREEN = Color.parseColor("#047857");
-    private static final int GREEN_TEXT = Color.parseColor("#10B981");
-    private static final int RED_BG = Color.parseColor("#3F1D1D");
-    private static final int RED_TEXT = Color.parseColor("#FCA5A5");
-
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private boolean isRegisterMode = false;
+    private boolean isDarkTheme = true;
 
-    private Button tabLogin;
-    private Button tabRegister;
+    private ScrollView scrollView;
+    private ParallaxHeroView authHero;
+    private TextView heroKickerView;
     private TextView titleView;
     private TextView subView;
+    private Button themeToggleBtn;
+    private LinearLayout cardView;
+    private LinearLayout tabRowView;
+    private Button tabLogin;
+    private Button tabRegister;
     private LinearLayout displayNameWrap;
     private EditText displayNameInput;
     private EditText usernameInput;
@@ -49,6 +45,9 @@ public class AuthActivity extends Activity {
     private EditText serverUrlInput;
     private TextView errorView;
     private Button submitBtn;
+
+    private final List<TextView> fieldLabels = new ArrayList<>();
+    private final List<EditText> fieldInputs = new ArrayList<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -60,83 +59,103 @@ public class AuthActivity extends Activity {
             return;
         }
 
+        isDarkTheme = Prefs.isDarkTheme(this);
         buildUi();
+        applyTheme(isDarkTheme, false);
         checkServerUsers();
     }
 
     private int dp(int v) {
-        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
-    }
-
-    private GradientDrawable rounded(int fill, int stroke, int radiusDp) {
-        GradientDrawable gd = new GradientDrawable();
-        gd.setColor(fill);
-        gd.setCornerRadius(dp(radiusDp));
-        if (stroke != 0) gd.setStroke(dp(1), stroke);
-        return gd;
+        return ThemePalette.dp(this, v);
     }
 
     private void buildUi() {
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(BG);
-        scroll.setFillViewport(true);
-        scroll.setFitsSystemWindows(true);
+        scrollView = new ScrollView(this);
+        scrollView.setFillViewport(true);
+        scrollView.setFitsSystemWindows(true);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER_VERTICAL);
-        root.setPadding(dp(20), dp(36), dp(20), dp(36));
-        scroll.addView(root);
+        root.setPadding(dp(18), dp(24), dp(18), dp(32));
+        scrollView.addView(root);
 
-        // Brand badge
-        TextView brand = new TextView(this);
-        brand.setText("PROJECT UDO");
-        brand.setTextColor(GREEN_TEXT);
-        brand.setTextSize(12);
-        brand.setTypeface(Typeface.DEFAULT_BOLD);
-        brand.setGravity(Gravity.CENTER);
-        root.addView(brand);
-
-        // Card
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(rounded(SURFACE, BORDER, 14));
-        card.setPadding(dp(20), dp(22), dp(20), dp(22));
-        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+        // Top utility row with subtle theme toggle
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams topLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        cardLp.topMargin = dp(14);
-        root.addView(card, cardLp);
+        topLp.bottomMargin = dp(12);
+        root.addView(topRow, topLp);
+
+        View spacer = new View(this);
+        topRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        themeToggleBtn = new Button(this);
+        themeToggleBtn.setAllCaps(false);
+        themeToggleBtn.setTextSize(12);
+        themeToggleBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        themeToggleBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        themeToggleBtn.setOnClickListener(v -> {
+            isDarkTheme = !isDarkTheme;
+            Prefs.setTheme(this, isDarkTheme ? "dark" : "light");
+            applyTheme(isDarkTheme, true);
+        });
+        topRow.addView(themeToggleBtn, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)));
+
+        // Nano Banana 2.5D Parallax Hero Banner
+        authHero = new ParallaxHeroView(this, 18, 18);
+        LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        heroLp.bottomMargin = dp(14);
+        root.addView(authHero, heroLp);
+
+        LinearLayout heroBody = authHero.getContentContainer();
+
+        heroKickerView = new TextView(this);
+        heroKickerView.setText("PROJECT UDO · NANO BANANA 2.5D");
+        heroKickerView.setTextSize(10);
+        heroKickerView.setTypeface(Typeface.DEFAULT_BOLD);
+        heroKickerView.setLetterSpacing(0.08f);
+        heroBody.addView(heroKickerView);
 
         titleView = new TextView(this);
         titleView.setText("Sign In");
-        titleView.setTextColor(TEXT);
         titleView.setTextSize(22);
         titleView.setTypeface(Typeface.DEFAULT_BOLD);
-        card.addView(titleView);
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tLp.topMargin = dp(4);
+        heroBody.addView(titleView, tLp);
 
         subView = new TextView(this);
-        subView.setText("Sign in to sync your 24/7 lock-screen location privately under your unique account.");
-        subView.setTextColor(MUTED);
+        subView.setText("Sign in to sync your 24/7 lock-screen location and manage Udo privately.");
         subView.setTextSize(13);
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        subLp.topMargin = dp(6);
-        card.addView(subView, subLp);
+        subLp.topMargin = dp(4);
+        heroBody.addView(subView, subLp);
+
+        // Card
+        cardView = new LinearLayout(this);
+        cardView.setOrientation(LinearLayout.VERTICAL);
+        cardView.setPadding(dp(18), dp(20), dp(18), dp(20));
+        root.addView(cardView, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         // Mode Tabs
-        LinearLayout tabRow = new LinearLayout(this);
-        tabRow.setOrientation(LinearLayout.HORIZONTAL);
-        tabRow.setBackground(rounded(SURFACE_ALT, BORDER, 10));
-        tabRow.setPadding(dp(4), dp(4), dp(4), dp(4));
-        LinearLayout.LayoutParams tabRowLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        tabRowLp.topMargin = dp(16);
-        card.addView(tabRow, tabRowLp);
+        tabRowView = new LinearLayout(this);
+        tabRowView.setOrientation(LinearLayout.HORIZONTAL);
+        tabRowView.setPadding(dp(4), dp(4), dp(4), dp(4));
+        cardView.addView(tabRowView, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         tabLogin = makeTabButton("Sign In");
         tabRegister = makeTabButton("Create Account");
-        tabRow.addView(tabLogin, new LinearLayout.LayoutParams(0, dp(40), 1f));
-        tabRow.addView(tabRegister, new LinearLayout.LayoutParams(0, dp(40), 1f));
+        tabRowView.addView(tabLogin, new LinearLayout.LayoutParams(0, dp(40), 1f));
+        tabRowView.addView(tabRegister, new LinearLayout.LayoutParams(0, dp(40), 1f));
         tabLogin.setOnClickListener(v -> setMode(false));
         tabRegister.setOnClickListener(v -> setMode(true));
 
@@ -147,35 +166,33 @@ public class AuthActivity extends Activity {
         displayNameWrap.addView(makeLabel("Your Name (sets app name -> Project <Name>)"));
         displayNameInput = makeInput("e.g. Udo or Daniel", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PERSON_NAME);
         displayNameWrap.addView(displayNameInput);
-        card.addView(displayNameWrap);
+        cardView.addView(displayNameWrap);
 
         // Username
-        card.addView(makeLabel("Username"));
+        cardView.addView(makeLabel("Username"));
         usernameInput = makeInput("e.g. daniyung", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-        card.addView(usernameInput);
+        cardView.addView(usernameInput);
 
         // Password
-        card.addView(makeLabel("Password (min 6 chars)"));
+        cardView.addView(makeLabel("Password (min 6 chars)"));
         passwordInput = makeInput("Enter your password", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        card.addView(passwordInput);
+        cardView.addView(passwordInput);
 
-        // Server URL (advanced, pre-filled)
-        card.addView(makeLabel("Server URL"));
+        // Server URL
+        cardView.addView(makeLabel("Server URL"));
         serverUrlInput = makeInput(Prefs.DEFAULT_SERVER_URL, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         serverUrlInput.setText(Prefs.getServerUrl(this));
-        card.addView(serverUrlInput);
+        cardView.addView(serverUrlInput);
 
         // Error box
         errorView = new TextView(this);
-        errorView.setTextColor(RED_TEXT);
-        errorView.setBackground(rounded(RED_BG, Color.parseColor("#7F1D1D"), 8));
         errorView.setPadding(dp(12), dp(10), dp(12), dp(10));
         errorView.setTextSize(13);
         errorView.setVisibility(View.GONE);
         LinearLayout.LayoutParams errLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         errLp.topMargin = dp(12);
-        card.addView(errorView, errLp);
+        cardView.addView(errorView, errLp);
 
         // Submit button
         submitBtn = new Button(this);
@@ -184,15 +201,52 @@ public class AuthActivity extends Activity {
         submitBtn.setTextColor(Color.WHITE);
         submitBtn.setTextSize(15);
         submitBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        submitBtn.setBackground(rounded(GREEN, 0, 10));
         LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
         btnLp.topMargin = dp(16);
-        card.addView(submitBtn, btnLp);
+        cardView.addView(submitBtn, btnLp);
         submitBtn.setOnClickListener(v -> submit());
 
-        setContentView(scroll);
+        scrollView.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
+            float norm = Math.max(-1f, Math.min(1f, scrollY / (float) dp(240)));
+            authHero.updateMotion(norm, 0f, 0f);
+        });
+
+        setContentView(scrollView);
         setMode(false);
+    }
+
+    private void applyTheme(boolean dark, boolean animate) {
+        ThemePalette p = ThemePalette.of(dark);
+        ThemePalette.applySystemBars(this, dark);
+
+        scrollView.setBackgroundColor(p.bg);
+        authHero.setDarkTheme(dark, animate);
+        heroKickerView.setTextColor(p.kicker);
+        titleView.setTextColor(p.heroTitle);
+        subView.setTextColor(p.heroSub);
+
+        themeToggleBtn.setText(dark ? "☀ Light Mode" : "☾ Dark Mode");
+        themeToggleBtn.setTextColor(p.text);
+        themeToggleBtn.setBackground(ThemePalette.rounded(this, p.surface, p.border, 10));
+
+        cardView.setBackground(ThemePalette.rounded(this, p.surface, p.border, 16));
+        tabRowView.setBackground(ThemePalette.rounded(this, p.surfaceAlt, p.border, 10));
+
+        for (TextView lbl : fieldLabels) {
+            lbl.setTextColor(p.muted);
+        }
+        for (EditText et : fieldInputs) {
+            et.setTextColor(p.text);
+            et.setHintTextColor(p.hint);
+            et.setBackground(ThemePalette.rounded(this, p.surfaceAlt, p.border, 10));
+        }
+
+        errorView.setTextColor(p.redText);
+        errorView.setBackground(ThemePalette.rounded(this, p.redBg, p.redBorder, 10));
+        submitBtn.setBackground(ThemePalette.rounded(this, p.green, 0, 10));
+
+        updateModeTabColors();
     }
 
     private Button makeTabButton(String text) {
@@ -208,7 +262,6 @@ public class AuthActivity extends Activity {
     private TextView makeLabel(String text) {
         TextView tv = new TextView(this);
         tv.setText(text);
-        tv.setTextColor(MUTED);
         tv.setTextSize(12);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -216,20 +269,27 @@ public class AuthActivity extends Activity {
         lp.topMargin = dp(14);
         lp.bottomMargin = dp(5);
         tv.setLayoutParams(lp);
+        fieldLabels.add(tv);
         return tv;
     }
 
     private EditText makeInput(String hint, int inputType) {
         EditText et = new EditText(this);
         et.setHint(hint);
-        et.setHintTextColor(Color.parseColor("#64748B"));
-        et.setTextColor(TEXT);
         et.setTextSize(14);
         et.setInputType(inputType);
         et.setSingleLine(true);
-        et.setBackground(rounded(SURFACE_ALT, BORDER, 8));
         et.setPadding(dp(12), dp(11), dp(12), dp(11));
+        fieldInputs.add(et);
         return et;
+    }
+
+    private void updateModeTabColors() {
+        ThemePalette p = ThemePalette.of(isDarkTheme);
+        tabLogin.setBackground(ThemePalette.rounded(this, isRegisterMode ? Color.TRANSPARENT : p.green, 0, 8));
+        tabLogin.setTextColor(isRegisterMode ? p.muted : Color.WHITE);
+        tabRegister.setBackground(ThemePalette.rounded(this, isRegisterMode ? p.green : Color.TRANSPARENT, 0, 8));
+        tabRegister.setTextColor(isRegisterMode ? Color.WHITE : p.muted);
     }
 
     private void setMode(boolean register) {
@@ -237,10 +297,7 @@ public class AuthActivity extends Activity {
         displayNameWrap.setVisibility(register ? View.VISIBLE : View.GONE);
         titleView.setText(register ? "Create Account" : "Sign In");
         submitBtn.setText(register ? "Create Account" : "Sign In");
-        tabLogin.setBackground(rounded(register ? Color.TRANSPARENT : GREEN, 0, 8));
-        tabLogin.setTextColor(register ? MUTED : Color.WHITE);
-        tabRegister.setBackground(rounded(register ? GREEN : Color.TRANSPARENT, 0, 8));
-        tabRegister.setTextColor(register ? Color.WHITE : MUTED);
+        updateModeTabColors();
         errorView.setVisibility(View.GONE);
     }
 

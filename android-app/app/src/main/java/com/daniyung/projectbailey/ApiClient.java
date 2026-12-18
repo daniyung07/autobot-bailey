@@ -46,7 +46,7 @@ public final class ApiClient {
             conn.setConnectTimeout(12000);
             conn.setReadTimeout(15000);
             conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("User-Agent", "ProjectUdo-Android/1.1");
+            conn.setRequestProperty("User-Agent", "ProjectUdo-Android/1.3");
             if (includeAuth) {
                 String tok = Prefs.getAuthToken(ctx);
                 if (tok != null && !tok.isEmpty()) {

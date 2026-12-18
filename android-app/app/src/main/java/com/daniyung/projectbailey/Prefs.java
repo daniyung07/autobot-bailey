@@ -2,6 +2,7 @@ package com.daniyung.projectbailey;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 
 public final class Prefs {
     public static final String DEFAULT_SERVER_URL = "https://autobot-web-production-215cee2a.up.railway.app";
@@ -128,5 +129,27 @@ public final class Prefs {
         String s = sp(ctx).getString("last_lon", null);
         if (s == null) return null;
         try { return Double.parseDouble(s); } catch (Exception e) { return null; }
+    }
+
+    public static String getTheme(Context ctx) {
+        String saved = sp(ctx).getString("theme_mode", "");
+        if ("dark".equalsIgnoreCase(saved) || "light".equalsIgnoreCase(saved)) {
+            return saved.toLowerCase(java.util.Locale.US);
+        }
+        try {
+            int uiMode = ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+            return uiMode == Configuration.UI_MODE_NIGHT_YES ? "dark" : "light";
+        } catch (Exception e) {
+            return "dark";
+        }
+    }
+
+    public static void setTheme(Context ctx, String mode) {
+        String clean = "light".equalsIgnoreCase(mode) ? "light" : "dark";
+        sp(ctx).edit().putString("theme_mode", clean).apply();
+    }
+
+    public static boolean isDarkTheme(Context ctx) {
+        return "dark".equalsIgnoreCase(getTheme(ctx));
     }
 }
