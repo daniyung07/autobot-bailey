@@ -3976,8 +3976,23 @@ def _start_callback_and_monitor_server(
                     return
                 st = bot.get_status()
                 st_counts = db.get_whatsapp_status_counts() if hasattr(db, "get_whatsapp_status_counts") else {}
-                _, br_counts = db.list_bot_replies(limit=1) if hasattr(db, "list_bot_replies") else ([], {})
+                br_list, br_counts = db.list_bot_replies(limit=4) if hasattr(db, "list_bot_replies") else ([], {})
                 _, al_counts = db.list_admin_alerts_vault(limit=1) if hasattr(db, "list_admin_alerts_vault") else ([], {})
+                key_st = processor.brain.get_key_status() if hasattr(processor, "brain") else {}
+                user_keys = Config.get_api_key_entries(db=db, user_id=user["id"])
+                live_settings = Config.get_bot_settings(db=db, user_id=user["id"])
+                tok_sum = db.get_token_usage_summary(limit_recent=1) if hasattr(db, "get_token_usage_summary") else {}
+                tok_today = (tok_sum or {}).get("today") or {}
+                recent_replies = []
+                for row in (br_list or [])[:3]:
+                    recent_replies.append({
+                        "chat_name": str(row.get("chat_name") or ""),
+                        "sender": str(row.get("sender") or ""),
+                        "is_group": bool(row.get("is_group")),
+                        "reply_text": str(row.get("reply_text") or "")[:140],
+                        "wat_time": str(row.get("wat_time") or ""),
+                        "reply_kind": str(row.get("reply_kind") or "text"),
+                    })
                 return self._send_json(200, {
                     "ok": True,
                     "worker_status": st.get("status", "STARTING"),
@@ -3988,6 +4003,13 @@ def _start_callback_and_monitor_server(
                     "open_commitments": int(db.count_open_commitments() if hasattr(db, "count_open_commitments") else 0),
                     "bot_replies_today": int((br_counts or {}).get("today", 0) or 0),
                     "alerts_total": int((al_counts or {}).get("total", 0) or 0),
+                    "active_model": str((key_st or {}).get("active_model") or ""),
+                    "api_keys_count": len(user_keys or []),
+                    "tokens_today": int(tok_today.get("total_tokens", 0) or 0),
+                    "calls_today": int(tok_today.get("calls", 0) or 0),
+                    "status_saver_enabled": bool(live_settings.get("status_saver_enabled", False)),
+                    "status_stealth_mode": bool(live_settings.get("status_stealth_mode", False)),
+                    "recent_replies": recent_replies,
                 })
 
             if path_only.startswith("/assets/parallax/"):

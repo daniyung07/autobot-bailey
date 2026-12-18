@@ -188,4 +188,8 @@ public final class ApiClient {
     public static ApiResult getMobileOverview(Context ctx) {
         return request(ctx, "GET", "/api/mobile/overview", null, true);
     }
+
+    public static ApiResult setBotPaused(Context ctx, boolean pause) {
+        return request(ctx, "POST", pause ? "/api/pause" : "/api/resume", new JSONObject(), true);
+    }
 }
