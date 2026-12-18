@@ -2673,7 +2673,7 @@ class AIBrain:
         if include_thinking and hasattr(types, "ThinkingConfig"):
             t_level = None
             if low_m.startswith("gemma-4"):
-                t_level = "MINIMAL"
+                t_level = "HIGH" if deep_work else "MINIMAL"
             elif "flash-lite" in low_m:
                 if deep_work:
                     t_level = "MEDIUM"
@@ -2732,7 +2732,7 @@ class AIBrain:
         if include_thinking:
             t_level = None
             if low_m.startswith("gemma-4"):
-                t_level = "minimal"
+                t_level = "high" if deep_work else "minimal"
             elif "flash-lite" in low_m:
                 if deep_work:
                     t_level = "medium"
@@ -4902,8 +4902,8 @@ class AIBrain:
             gemma_timeout_ms = 14_000
             max_gemma_budget = 22.0
         elif clean_images:
-            gemma_timeout_ms = 10_000
-            max_gemma_budget = 13.0
+            gemma_timeout_ms = 8_500
+            max_gemma_budget = 11.5
         else:
             gemma_timeout_ms = 10_000
             max_gemma_budget = 16.0
@@ -7577,20 +7577,24 @@ class AIBrain:
                     print("   👀 Visual photo detected. Feeding directly into unified multimodal reply (exhaustive hidden visual memory).")
                     if is_bare_image and is_group:
                         bare_img_intent_note = (
-                            "GROUP IMAGE CONTEXT (NO CAPTION — USE COMMON SENSE!): Inspect what is shown in this image in light of recent HISTORY (what were they just discussing or calculating?). "
-                            "Reply in ONE brief natural sentence addressing the REAL-WORLD point in context (e.g., if it's a calculator screenshot showing savings/cost like 2000x52x6=624,000, NEVER say 'that math is correct' — a calculator app obviously does arithmetic right! React to the money/plan itself or ask what an unclear multiplier means like '624k is actually decent, whats the 6 for?'; if it's a screenshot showing the wrong plan/price/option, tell them what to check; if it's a meme or eFootball squad, drop a sharp casual reaction). "
-                            "STRICTLY NEVER state dumb/obvious facts ('that math is correct', 'this is a screenshot', 'nice pic') or transcribe status bars/battery/UI headers. "
-                            "If you only have an obvious robotic observation or it's unrelated to the chat and nobody tagged you directly, output `[IGNORE]`. "
+                            "GROUP IMAGE CONTEXT (NO CAPTION — USE COMMON SENSE & SHARP SOCIAL IQ!): Read EVERY visible word/bubble in this image in light of recent HISTORY. "
+                            "Reply in ONE sharp, natural friend-level line addressing the ACTUAL drama, punchline, attitude, or real-world point:\n"
+                            "- **WhatsApp/DM/Chat Screenshots:** Look straight at the funniest, wildest, rudest, or most dramatic line inside the chat bubbles! React directly to that attitude/energy like a real Nigerian friend (e.g. if someone snapped 'What the hell is that' over a small favor, roast that energy like 'why she dey vex with what the hell is that like say you insult her' or 'that what the hell is that get serious attitude o'). "
+                            "STRICTLY NEVER drop dry, lazy, Captain-Obvious filler that just echoes history or narrates that a chat exists ('so na this person you text', 'so you texted them', 'oh they replied', 'this is what they said')!\n"
+                            "- **Calculator/Budget/Price Screenshots:** NEVER say 'that math is correct' — react to the real money/plan or ask what an unclear multiplier means (e.g. '624k is actually decent, whats the 6 for?'); if it shows the wrong plan/price/option, tell them what to check.\n"
+                            "- **Memes / eFootball Squads:** Drop a sharp casual reaction to ONE specific standout detail.\n"
+                            "STRICTLY NEVER state dumb/obvious facts ('so na this person you text', 'that math is correct', 'this is a screenshot', 'nice pic') or transcribe phone status bars/battery/UI headers. "
+                            "Silence (`[IGNORE]`) is ALWAYS cooler than a dead/obvious bot line — if you missed the backstory or have nothing genuinely sharp/funny/useful to add and nobody tagged you directly, output `[IGNORE]`. "
                         )
                     elif is_bare_image:
                         bare_img_intent_note = (
-                            "CONTEXT CHECK (NO CAPTION — READ CONTENT FIRST, USE COMMON SENSE!): Read EVERY word of the image FIRST and check HISTORY.\n"
-                            "- **Self-Explanatory Screenshots (Emails, Google/App Notifications, Family-Group/Account Alerts, Errors, Receipts, Chats, or ANYTHING mentioning your name — Eze Udochukwu / Dani Yung / Dani Eze / Daniel / Udo):** THE SCREENSHOT *IS* THE MESSAGE! React directly and naturally in 1 brief sentence to what it actually says (e.g. 'wait why did i get removed from the family group?' or 'wait what happened to the google family group?') — NEVER brush it off with 'whats this for?' or 'what should i do with this?'!\n"
+                            "CONTEXT CHECK (NO CAPTION — READ EVERY BUBBLE/WORD FIRST, USE COMMON SENSE!): Read EVERY word of the image FIRST and check HISTORY.\n"
+                            "- **Self-Explanatory Screenshots (Emails, Google/App Notifications, Family-Group/Account Alerts, Errors, Receipts, Chats, or ANYTHING mentioning your name — Eze Udochukwu / Dani Yung / Dani Eze / Daniel / Udo):** THE SCREENSHOT *IS* THE MESSAGE! React directly and naturally in 1 sharp sentence to what it actually says (e.g. 'wait why did i get removed from the family group?' or if it's a chat screenshot where someone gave an aggressive/funny reply like 'What the hell is that', react straight to THAT line/attitude!) — NEVER brush it off with 'whats this for?' and NEVER drop empty Captain-Obvious narration like 'so na this person you text' or 'oh they replied'!\n"
                             "- If they ALREADY asked for answers/solution/PDF in HISTORY, fulfill it directly (`[CREATE_PDF: ...]` if PDF was asked).\n"
                             "- If it's a calculator/budget/receipt screenshot, NEVER grade the calculator ('that math is correct') — react to the real-world figure/meaning in context or ask casually what an unclear multiplier means.\n"
                             "- If it's an eFootball squad or gaming pic, react naturally to ONE standout player/card + ask (e.g. 'crazy squad, is that van der sar in goal?' or 'is this your main team?').\n"
-                            "- If it's a meme, laugh naturally; if a selfie, keep it brief.\n"
-                            "- ONLY if it is a genuinely ambiguous homework sheet/document/photo with NO readable alert/news/email AND NO prior request in HISTORY, ask casually in clean English what it's for ('do you want me to solve this or is it just notes?', 'what should i do with this?').\n"
+                            "- If it's a meme, react naturally to the punchline; if a selfie, keep it brief.\n"
+                            "- ONLY if it is a genuinely ambiguous homework sheet/document/photo with NO readable alert/news/email/chat AND NO prior request in HISTORY, ask casually in clean English what it's for ('do you want me to solve this or is it just notes?', 'what should i do with this?').\n"
                         )
                     else:
                         bare_img_intent_note = ""
@@ -7598,8 +7602,8 @@ class AIBrain:
                         f" [Photo Attached - {bare_img_intent_note}"
                         "REQUIRED 2-STEP OUTPUT FORMAT (STRICT ORDER):\n"
                         "1. ALWAYS START your output with the hidden visual memory tag: "
-                        "[VISUAL_ANALYSIS: Lead IMMEDIATELY with the core content — for emails/notifications/chats/docs/screenshots, transcribe the exact subject/banner, sender/recipient names, full main message/body text, errors, numbers, and prices verbatim FIRST (DO NOT waste words listing phone status bar time, battery %, signal/Wi-Fi/4G icons, network speed, app toolbar arrows, or bottom navigation buttons unless directly relevant); for real-world photos/scenes, describe the main people, actions, objects, setting, and any visible text clearly.]\n"
-                        "2. IMMEDIATELY AFTER the closing ']' of [VISUAL_ANALYSIS: ...], on a new line, write ONLY your natural WhatsApp reply as Udo reacting directly to the core meaning you just read in [VISUAL_ANALYSIS] (no 'Reply:' label, no narration of UI icons).]"
+                        "[VISUAL_ANALYSIS: Lead IMMEDIATELY with the core content — for WhatsApp/DM/SMS chat screenshots, transcribe EVERY visible message bubble word-for-word in chronological order with speaker side (e.g. 'Quoted: \"...\" | Other person (left/grey): \"What the hell is that\" | Sender (right/green): \"...\"') — NEVER summarize away blunt, funny, angry, sarcastic, or dramatic lines; for emails/notifications/docs/receipts, transcribe the exact subject/banner, sender/recipient names, full main message/body text, errors, numbers, and prices verbatim FIRST (DO NOT waste words listing phone status bar time, battery %, signal/Wi-Fi/4G icons, network speed, app toolbar arrows, or bottom navigation buttons unless directly relevant); for real-world photos/scenes, describe the main people, actions, objects, setting, and any visible text clearly.]\n"
+                        "2. IMMEDIATELY AFTER the closing ']' of [VISUAL_ANALYSIS: ...], on a new line, write ONLY your natural WhatsApp reply as Udo reacting directly to the sharpest/funniest/most important line you just transcribed in [VISUAL_ANALYSIS] (no 'Reply:' label, no narration of UI icons, no dry Captain-Obvious filler).]"
                     )
 
         # --- YOUTUBE VIDEO & WEB LINK INSPECTION (ZERO BLUFFING + INTENT-AWARE) ---
@@ -8515,7 +8519,7 @@ class AIBrain:
             reply_text = self._generate_gemma_fallback(
                 prompt,
                 image_data=image_data,
-                long_output=bool(is_long_output or image_data),
+                long_output=bool(is_long_output),
                 deep_work=is_coding_or_assignment,
                 category=call_category,
                 reason=offload_reason,
@@ -8525,14 +8529,11 @@ class AIBrain:
                     print("   ✋ [Abort Guard] Owner replied manually while Gemma ran — cancelling fallback.")
                     return "[IGNORE]"
                 if offload_reason in ("bare_image", "casual_image"):
-                    print(f"   🛟 [Token Offload] Gemma 4 unavailable for '{offload_reason}' — routing directly to fast Flash-Lite (0 flagship burn)...")
-                    reply_text = self._generate_emergency_lifeboat(
-                        prompt,
-                        image_data=image_data,
-                        long_output=True,
-                        deep_work=False,
-                        category=call_category,
+                    print(
+                        f"   🧠 [Token Offload] Gemma 4 unavailable for '{offload_reason}' — "
+                        "stepping into Main Gemini (Hydrogen/3.8 Flash) for sharp visual/social reply..."
                     )
+                    # Falls naturally into Lane C (self._safe_generate across all 6 keys, with Flash-Lite only as Tier-3 emergency overflow)
                 else:
                     print(f"   🚀 [Token Offload] Gemma 4 unavailable for '{offload_reason}' — routing to Antigravity (0 flagship burn)...")
                     reply_text = self.run_antigravity_agent(
@@ -8647,7 +8648,7 @@ class AIBrain:
             # Cache rich full-detail direct visual replies too so later turns remember every single detail
             self.set_image_analysis(chat_name, reply_text.strip())
 
-        # 1A. Bare-Screenshot Context Rescue Guard (0 extra image tokens)
+        # 1A. Bare-Screenshot Context Rescue & Anti-Captain-Obvious Guard (0 extra image tokens)
         if (
             image_data is not None
             and extracted_visual_breakdown
@@ -8664,6 +8665,19 @@ class AIBrain:
                     rep_clean,
                 )
             )
+            is_dry_obvious_filler = bool(
+                len(rep_clean.split()) <= 10
+                and re.match(
+                    r"^(?:(?:so\s+)?(?:na\s+)?this\s+(?:person|one|guy|girl|babe|bro|dude)\s+(?:you|u)\s+(?:text|texted|message|messaged|dm|send|sent)|"
+                    r"(?:so\s+)?(?:na\s+)?(?:them|him|her)\s+(?:you|u)\s+(?:text|texted|message|messaged)|"
+                    r"(?:so|oh)\s+(?:you|u)\s+(?:texted|messaged|dm'?d)\s+(?:them|him|her|this\s+person)|"
+                    r"(?:so\s+)?this\s+is\s+(?:who\s+(?:you|u)\s+texted|the\s+person\s+(?:you|u)\s+texted|what\s+(?:they|he|she)\s+(?:said|replied)|a\s+screenshot)|"
+                    r"(?:oh|so)\s+(?:they|he|she)\s+replied|"
+                    r"(?:that|the)\s+math(?:s)?\s+(?:is|looks)\s+(?:correct|right)|"
+                    r"nice\s+(?:screenshot|pic|picture|photo))$",
+                    rep_clean,
+                )
+            )
             has_self_explanatory_ctx = bool(
                 re.search(
                     r"\b(?:eze udochukwu|dani yung|dani eze|daniel eze|family group|no longer|removed|email|notification|alert|error|failed|receipt|transfer|account|google|message|chat|invoice|order|suspended|expired|confirm|approved|rejected|password|login|security|warning|notice|announcement)\b",
@@ -8676,32 +8690,42 @@ class AIBrain:
                     vis_low,
                 )
             )
-            needs_visual_rescue = (not rep_cur) or (
+            needs_visual_rescue = (not rep_cur) or is_dry_obvious_filler or (
                 is_clueless_dodge and has_self_explanatory_ctx and not looks_like_homework
             )
             if needs_visual_rescue and not _owner_aborted():
                 full_name_ref = getattr(Config, "MY_FULL_NAME", "Eze Udochukwu")
+                group_opt = (
+                    " If this is a group chat and you have nothing genuinely funny, sharp, or useful to say about a specific line/detail inside the screenshot, output ONLY `[IGNORE]`."
+                    if is_group
+                    else ""
+                )
                 rescue_prompt = (
                     f"You are {Config.MY_NAME} (real name: {full_name_ref}; also Dani Yung / Dani Eze / Daniel / Udo).\n"
                     f"Chat: {chat_name} ({'Group' if is_group else 'DM'}) | Sender: {sender}\n"
-                    f"Screenshot content you ALREADY read:\n{extracted_visual_breakdown[:900]}\n\n"
+                    f"Screenshot content you ALREADY read:\n{extracted_visual_breakdown[:1000]}\n\n"
                     "Recent chat history:\n"
                     f"{full_history[-800:]}{quote_context}\n\n"
-                    "TASK: The sender dropped this screenshot with no caption and you just read what it says above. "
-                    f"React directly and specifically in ONE brief, natural lowercase WhatsApp line ({lang_style_hint}) to the actual news/message in that screenshot "
-                    f"(if it mentions {full_name_ref} or Dani Yung, remember that is YOU!).\n"
-                    "STRICT RULES: NEVER say 'whats this for', NEVER say 'what should i do with this', NEVER output [VISUAL_ANALYSIS], NEVER use 'lol'/'lmao', no ending full stop (.)."
+                    f"Rejected weak draft (DO NOT repeat anything similar): \"{rep_cur or 'EMPTY'}\"\n"
+                    "TASK: React directly like a sharp Nigerian friend in ONE brief, natural lowercase WhatsApp line "
+                    f"({lang_style_hint}) to the FUNNIEST, WILDEST, OR MOST IMPORTANT specific line/detail inside that screenshot "
+                    f"(if it's a chat screenshot, roast/react to the other person's actual attitude or punchline; if it mentions {full_name_ref} or Dani Yung, remember that is YOU!).{group_opt}\n"
+                    "STRICT RULES: NEVER say 'whats this for', NEVER say 'so na this person you text' or dry narration like 'oh they replied', "
+                    "NEVER output [VISUAL_ANALYSIS], NEVER use 'lol'/'lmao', no ending full stop (.)."
                 )
+                reason_lbl = "dry obvious filler" if is_dry_obvious_filler else "missed context reply"
                 print(
-                    f"   🛡️ [Screenshot Rescue] Rewriting missed context reply ('{rep_cur or 'EMPTY'}') "
-                    "from extracted visual memory..."
+                    f"   🛡️ [Screenshot Rescue] Rewriting {reason_lbl} ('{rep_cur or 'EMPTY'}') "
+                    "from extracted visual memory via flagship text brain..."
                 )
-                rescued = self._generate_emergency_lifeboat(
+                rescued = self._safe_generate(
                     rescue_prompt,
                     image_data=None,
+                    use_search=False,
                     long_output=False,
                     deep_work=False,
                     category="text_reply",
+                    abort_check=abort_check,
                 )
                 if rescued and rescued.strip():
                     rescued_clean = rescued.strip()
@@ -8717,7 +8741,10 @@ class AIBrain:
                     ).strip()
                     if rescued_clean:
                         reply_text = rescued_clean
-                        print(f"   ✅ [Screenshot Rescue] New contextual reply: '{reply_text[:90]}'")
+                        print(f"   ✅ [Screenshot Rescue] New sharp reply: '{reply_text[:90]}'")
+                elif is_dry_obvious_filler and is_group:
+                    print("   🤫 [Screenshot Rescue] Suppressing dry obvious group filler -> [IGNORE].")
+                    reply_text = "[IGNORE]"
 
         # 1B. YouTube / Video Analysis Memory Extraction & Caching
         if reply_text and re.search(r"\[VIDEO_ANALYSIS\s*:", reply_text, re.IGNORECASE):

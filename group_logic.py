@@ -1461,15 +1461,18 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
             if media_priority == "MUST":
                 full_context += (
                     " [System Note: You were following this group conversation and downloaded this image to look at it. "
-                    "Reply briefly and naturally in ONE casual sentence based on the recent chat context "
-                    "(e.g. if it's a screenshot showing the wrong plan/option, briefly tell them what to check instead — "
-                    "NO markdown, NO UI/status-bar transcription; output [IGNORE] only if it's unrelated or nothing natural to add).]"
+                    "React sharply and naturally in ONE casual line to the ACTUAL punchline, drama, attitude, or real point inside the image "
+                    "(e.g. if it's a chat screenshot, react to the funniest/wildest reply inside it — NEVER dry obvious narration like 'so na this person you text', 'oh they replied', or 'that math is correct'; "
+                    "NO markdown, NO UI/status-bar transcription; output [IGNORE] if you have nothing genuinely sharp to add).]"
                 )
             else:
                 full_context += (
-                    " [System Note: You downloaded this group image out of curiosity. "
-                    "React briefly and naturally in ONE casual sentence ONLY if it connects to the group chat or is funny/interesting "
-                    "(NO markdown, NO UI/status-bar breakdown) — otherwise output [IGNORE].]"
+                    " [System Note: You downloaded this group image out of curiosity — you are NOT required to reply. "
+                    "Silence ([IGNORE]) is ALWAYS better than a dry, obvious, or clueless line. "
+                    "Reply in ONE sharp, natural casual line ONLY if you spot a genuinely funny, dramatic, or specific detail inside the image and have a real friend-level reaction "
+                    "(e.g. roasting a wild/rude reply inside a chat screenshot, reacting to a meme punchline, or catching an obvious error — "
+                    "STRICTLY NEVER drop empty obvious filler like 'so na this person you text' or 'oh they replied'; NO markdown, NO UI/status-bar breakdown). "
+                    "If you missed the backstory or only have an obvious observation, output [IGNORE].]"
                 )
         elif not is_mentioned and intent:
             full_context += (
