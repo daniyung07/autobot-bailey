@@ -215,6 +215,10 @@ _FINANCIAL_ACTION_PHRASES = (
     "paste 2k", "paste 5k", "paste 1k", "paste 10k", "paste money",
     "drop 2k", "drop 5k", "drop 1k", "drop 10k",
     "give me 2k", "give me 5k", "give me money",
+    "pay through transfer", "pay like through transfer", "pay via transfer", "pay by transfer",
+    "way i can pay", "other way to pay", "how can i pay", "card has expired", "card expired",
+    "cvv", "debit card", "atm card", "bank card", "virtual card", "use my card",
+    "pay through the card", "pay with card", "pay with my card", "pay by card",
 )
 
 _FINANCIAL_MONEY_VERB_RE = re.compile(

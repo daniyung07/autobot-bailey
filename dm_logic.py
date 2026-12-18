@@ -1447,7 +1447,13 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         abort_check=getattr(bot, "should_abort_reply", None),
     )
 
-    # --- 5. EXECUTE REPLY (With Silent Ignore, Closer Restraint & Newer-Message Supersede Guard) ---
+    # --- 5. EXECUTE REPLY (With Manual Takeover Guard, Silent Ignore, Closer Restraint & Financial Safety) ---
+    # CRITICAL: If Daniel already replied manually while Udo was thinking/transcribing, abort silently
+    # (NEVER mark unread or fire a misleading "Unreplied Message / Bot stayed silent" admin alert!).
+    if not is_super_admin and hasattr(bot, "should_abort_reply") and bot.should_abort_reply():
+        print("   ✋ [DM] Owner already replied manually while Udo was thinking — stepping back quietly (no alert).")
+        return "[OWNER_MANUAL_REPLY]"
+
     if not reply or "[IGNORE]" in reply or "[GAME_MANUAL_HOLD]" in reply:
         if reply and "[GAME_MANUAL_HOLD]" in reply:
             try:
@@ -1543,6 +1549,83 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                     meta=_dm_alert_meta(),
                 )
                 return "[PERSONAL_ALARM]"
+
+    # --- HARD VOICE-NOTE, VISUAL RECEIPT & OUTGOING CASH-PROMISE FINANCIAL GUARD ---
+    if not is_super_admin:
+        # 0) If an incoming DM voice note's transcript is about cards/CVV/payments/transfers/accounts -> hold unread & alert Admin!
+        if audio_path and hasattr(brain, "get_last_audio_cached"):
+            _vn_cache = brain.get_last_audio_cached(contact) or {}
+            _vn_tr = str(_vn_cache.get("transcript") or "").strip()
+            if _vn_tr and is_financial_or_payment_request(_vn_tr, quote_text=quote_text):
+                print(f"   💰 [VN Financial Guard] Payment/card/account voice note from '{contact}' ({sender}). Holding unread & alerting Admin.")
+                try:
+                    bot.mark_as_unread()
+                except Exception:
+                    pass
+                AdminNotifier.queue_notification(
+                    f"💰 *Payment / Card Voice Note Held Unread!*\n"
+                    f"From: *{sender}* ({contact})\n"
+                    f"VN Transcript: \"{_vn_tr[:260]}\"\n\n"
+                    f"👆 *Udo suppressed auto-reply so you handle card/payment/transfer details personally!*",
+                    meta=_dm_alert_meta(_vn_tr[:160]),
+                )
+                return "[SILENT_ALARM]"
+
+        # A) If incoming DM photo is a bank/OPay/PalmPay/Moniepoint transfer receipt -> hold unread & alert Admin!
+        if img_to_analyze and hasattr(brain, "get_image_analysis"):
+            _vis_txt = str(brain.get_image_analysis(contact) or "")
+            _vis_low = _vis_txt.lower()
+            _is_receipt_img = bool(
+                any(k in _vis_low for k in ("transaction receipt", "transfer receipt", "payment receipt", "successful transfer", "transaction no", "session id"))
+                and any(b in _vis_low for b in ("opay", "palmpay", "moniepoint", "kuda", "gtbank", "zenith", "access", "uba", "first bank", "ngn", "₦", "recipient", "sender"))
+            )
+            if _is_receipt_img:
+                print(f"   💰 [Visual Receipt Guard] Payment receipt detected in DM from '{contact}' ({sender}). Holding unread & alerting Admin.")
+                try:
+                    bot.mark_as_unread()
+                except Exception:
+                    pass
+                AdminNotifier.queue_notification(
+                    f"💰 *Payment Receipt Received — Held Unread!*\n"
+                    f"From: *{sender}* ({contact})\n"
+                    f"Caption: \"{str(message or '')[:120]}\"\n"
+                    f"Receipt: {_vis_txt[:260]}\n\n"
+                    f"👆 *Udo held silently so you confirm the bank alert personally before replying!*",
+                    meta=_dm_alert_meta(),
+                )
+                return "[SILENT_ALARM]"
+
+        # B) Never allow Udo to autonomously promise sending/paying/transferring money or asking for bank/aza details
+        _rep_low = str(reply or "").lower()
+        _promises_cash_or_transfer = bool(
+            re.search(
+                r"\b(?:make\s+i\s+(?:send|transfer|pay|drop|paste)|"
+                r"i['’]?ll\s+(?:send|transfer|pay|wire|credit|refund)|"
+                r"i\s+(?:will|go)\s+(?:send|transfer|pay|wire|credit|refund)|"
+                r"sending\s+(?:the\s+)?(?:money|cash|funds|transfer|it\s+now)|"
+                r"(?:send|drop|paste)\s+(?:me\s+)?(?:your|ur)\s+(?:aza|acct|account|opay|palmpay|moniepoint|kuda))\b",
+                _rep_low,
+            )
+            and re.search(
+                r"\b(?:money|cash|transfer|pay|funds|aza|acct|account|opay|palmpay|moniepoint|kuda|ngn|naira|\d+\s*k)\b",
+                _rep_low,
+            )
+        )
+        if _promises_cash_or_transfer:
+            print(f"   🛑 [Outgoing Financial Guard] Blocked autonomous money promise to '{contact}' ({sender}): '{reply[:90]}'")
+            try:
+                bot.mark_as_unread()
+            except Exception:
+                pass
+            AdminNotifier.queue_notification(
+                f"💰 *Blocked Autonomous Cash/Transfer Promise!*\n"
+                f"To: *{sender}* ({contact})\n"
+                f"Their Msg: \"{str(message or '')[:120]}\"\n"
+                f"Blocked Draft: \"{reply[:160]}\"\n\n"
+                f"👆 *Udo suppressed this reply & kept chat unread* so it never promises money without your go-ahead!",
+                meta=_dm_alert_meta(),
+            )
+            return "[SILENT_ALARM]"
 
     # --- 5A. NEWER-MESSAGE SUPERSEDE GUARD (Never reply out-of-order underneath a newer DM!) ---
     if not is_super_admin and callable(newer_dm_probe):

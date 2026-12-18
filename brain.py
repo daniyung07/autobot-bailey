@@ -53,8 +53,8 @@ class AIBrain:
         # Emergency high-quota open-model safety net (Gemma 4: 30 RPM / 14,400 RPD FREE per key!).
         # Triggered ONLY if all flagship Gemini models across all configured keys are exhausted.
         self.gemma_fallback_models = [
-            "gemma-4-31b-it",
             "gemma-4-26b-a4b-it",
+            "gemma-4-31b-it",
         ]
         self.image_models = [
             "gemini-nano-banana-2.1",
@@ -75,6 +75,7 @@ class AIBrain:
         self.using_paid_key = True
         self.backup_key_index = 0
         self._pair_cooldown_until = {}   # (key_idx, model_idx) -> epoch seconds
+        self._pair_429_streak = {}       # (key_idx, model_idx) -> consecutive 429 count
         self._model_overload_until = {}  # model_idx -> epoch seconds (short global 503 cooldown)
 
         # Separate independent state for the "Message Analysis" Flash lane
@@ -2289,9 +2290,10 @@ class AIBrain:
         if has_explicit_homework_solve:
             return True, "assignment_ocr_solve"
 
-        # 3. Any image with a real caption/question OR full-detail request (token-heavy vision offloaded off main Gemini!)
-        if has_image and (wants_full_detail or len(low) >= 4):
-            return True, "deep_image_analysis" if wants_full_detail else "captioned_image_analysis"
+        # 3. Full-detail / deep image inspection goes to Antigravity; normal casual captioned chat photos
+        #    go to fast Lane B (Gemma 4 -> Flash-Lite) so everyday screenshots reply in 1-3s instead of stalling 48s+!
+        if has_image and wants_full_detail:
+            return True, "deep_image_analysis"
 
         # 4. ALL extracted PDF/DOCX/Excel document turns (always token-heavy — even quick low/medium effort questions!)
         if has_extracted_doc:
@@ -3170,6 +3172,7 @@ class AIBrain:
                 self._active_key_value = new_key
                 self.last_error = ""
                 self._pair_cooldown_until.clear()
+                self._pair_429_streak.clear()
                 self._model_overload_until.clear()
                 if was_offline or preferred_index is not None:
                     self.current_model_idx = 0
@@ -3296,7 +3299,7 @@ class AIBrain:
         return max(pair_cd, model_cd)
 
     def _mark_quota_or_overload(self, key_idx: int, model_idx: int, err_msg: str = ""):
-        """Records smart cooldown for daily 429s, RPM 429s, and transient 503/504/timeout spikes so we skip doomed slots immediately."""
+        """Records smart escalating cooldown for daily/billing/RPM 429s and transient 503/504/timeout spikes so doomed slots are skipped immediately."""
         now = time.time()
         low = str(err_msg or "").lower()
         retry_sec = 0
@@ -3309,10 +3312,20 @@ class AIBrain:
 
         with self._key_lock:
             if "429" in low or "resource_exhausted" in low or "quota" in low or "rate limit" in low:
-                if "perday" in low or "per_day" in low or "daily" in low or retry_sec > 300:
+                streak = int(self._pair_429_streak.get((key_idx, model_idx), 0)) + 1
+                self._pair_429_streak[(key_idx, model_idx)] = streak
+                is_hard_quota = any(
+                    tok in low
+                    for tok in ("perday", "per_day", "daily", "limit: 0", "limit:0", "free_tier", "free tier", "plan and billing")
+                ) or retry_sec > 300
+                if is_hard_quota:
                     cd = min(max(retry_sec or 1800, 1800), 21600)
+                elif streak >= 3:
+                    cd = max(retry_sec or 900, 900)
+                elif streak == 2:
+                    cd = max(retry_sec or 300, 300)
                 else:
-                    cd = max(retry_sec or 45, 30)
+                    cd = max(retry_sec or 90, 60)
                 self._pair_cooldown_until[(key_idx, model_idx)] = now + cd
                 self._stepped_down_on_503 = False
             elif ("503" in low or "504" in low or "unavailable" in low or "overloaded" in low or
@@ -3327,11 +3340,9 @@ class AIBrain:
 
     def _select_next_available_slot(self, excluded_pairs=None, invalid_keys=None, include_current=False, excluded_models=None):
         """
-        Finds the next healthy (key_idx, model_idx) in step-down order (models on current key first, then next keys),
-        automatically skipping daily-429 and currently-503 cooled-down slots.
-        On per-key 429 depletion: steps through all models on current key, then rotates to next key (all keys use all models).
-        On global 503/504 outage: skips models in `excluded_models` across all keys so Gemma 4 takes over in seconds.
-        Recovers cleanly to primary model (idx 0) once a transient 503 overload window expires (never bypasses 429 quota).
+        Finds the next healthy (key_idx, model_idx) in Model-First Key-Sweep order (K1..K6 on current model, then next model),
+        strictly skipping ANY slot currently in active 429 cooldown or global 503 overload so we hand off to Gemma 4 / Flash-Lite in <1ms
+        instead of hammering 18 dead 429 slots on every message.
         Returns (found: bool, rotated_key: bool).
         """
         excl = excluded_pairs or set()
@@ -3365,7 +3376,7 @@ class AIBrain:
                     for k in range(n_keys):
                         ordered.append((k, m))
 
-            # Pass 1: pick first completely healthy slot (cooldown == 0)
+            # Pick first completely healthy slot (cooldown == 0); if every slot is cooling down, return False immediately!
             for k, m in ordered:
                 if k in bad_keys or (k, m) in excl or m in excl_models:
                     continue
@@ -3373,27 +3384,6 @@ class AIBrain:
                     if k == cur_k and m == cur_m:
                         return True, False
                     return True, self._switch_to_slot_locked(k, m)
-
-            # Pass 2: if remaining slots have short per-key RPM cooldown (<300s), pick shortest —
-            # NEVER loop across keys on globally 503/504-overloaded models (hand straight off to Gemma 4 instead!)
-            best_cand = None
-            best_rem = float("inf")
-            for k, m in ordered:
-                if k in bad_keys or (k, m) in excl or m in excl_models:
-                    continue
-                pair_rem = max(0.0, float(self._pair_cooldown_until.get((k, m), 0.0)) - now)
-                model_rem = max(0.0, float(self._model_overload_until.get(m, 0.0)) - now)
-                if pair_rem >= 300.0 or model_rem > 0.0:
-                    continue
-                rem = self._slot_cooldown_remaining(k, m, now=now)
-                if rem < best_rem:
-                    best_rem = rem
-                    best_cand = (k, m)
-            if best_cand is not None:
-                k, m = best_cand
-                if k == cur_k and m == cur_m:
-                    return True, False
-                return True, self._switch_to_slot_locked(k, m)
 
             return False, False
 
@@ -3419,12 +3409,11 @@ class AIBrain:
 
     def handle_quota_or_capacity_error(self, err_msg="", excluded_pairs=None, invalid_keys=None, excluded_models=None):
         """
-        Smart step-down rotation strategy with cooldown awareness:
-        1. Records cooldown for daily 429 / RPM 429 / 503-504 spikes on the failed (key, model).
-        2. Steps down to the next healthy model on the CURRENT key first, then rotates to the next key,
-           skipping slots already known to be daily-exhausted or globally 503/504 overloaded.
-
-        Returns True if the API key rotated, False if only the model switched on the same key.
+        Smart Model-First, Key-Sweep rotation with strict cooldown awareness:
+        1. Records escalating cooldown for 429 / 503-504 spikes on the failed (key, model).
+        2. Selects the next healthy un-cooled slot in Model-First Key-Sweep order.
+        3. If ALL flagship (key, model) slots are currently in cooldown/overloaded, leaves them cooling
+           and returns False so the caller hands off immediately to Gemma 4 / Flash-Lite (<1ms).
         """
         with self._key_lock:
             failed_k = self.backup_key_index
@@ -3444,29 +3433,8 @@ class AIBrain:
         if found:
             return rotated_key
 
-        if len(excl_models) >= len(self.available_models):
-            return False
-
-        # Fallback: Model-First, Key-Sweep rotation
-        with self._key_lock:
-            n_keys = len(Config.ALL_KEYS)
-            n_models = len(self.available_models)
-            self.rotate_key()
-            if n_keys <= 1 or self.backup_key_index == 0:
-                if n_models > 1:
-                    self.current_model_idx = (self.current_model_idx + 1) % n_models
-                    self.model_name = self.available_models[self.current_model_idx]
-                print(
-                    f"   ⚠️ All keys tried on previous model. Stepping to {self.model_name} "
-                    f"on Key #{self.backup_key_index + 1}."
-                )
-            else:
-                print(
-                    f"   🔄 Rotating to Key #{self.backup_key_index + 1} "
-                    f"({self.model_name})."
-                )
-            self._save_model_to_memory()
-            return n_keys > 1
+        # Every flagship (key, model) slot is actively cooling down — do NOT force-rotate into another dead 429 slot!
+        return False
 
     def rotate_model(self):
         """Rotates the model if needed."""
@@ -4572,14 +4540,14 @@ class AIBrain:
                     elapsed_key = time.time() - t0
                     # Rotate to another key on first timeout; only trip short global breaker if 2+ keys consecutively time out
                     if timeout_hits >= 2:
-                        self._agent_timeout_until = time.time() + 60.0
+                        self._agent_timeout_until = time.time() + 300.0
                         print(
                             f"   ⏱️ [{task_label}] Antigravity timed out on Key #{key_idx + 1} after {elapsed_key:.1f}s "
-                            f"({timeout_hits} consecutive key timeouts) — cooling Antigravity for 60s and stepping to next lane."
+                            f"({timeout_hits} consecutive key timeouts) — cooling Antigravity for 300s and stepping to next lane."
                         )
                         return None
                     if not _rotate_after_failure(key_idx, f"timed out after {elapsed_key:.1f}s"):
-                        self._agent_timeout_until = time.time() + 60.0
+                        self._agent_timeout_until = time.time() + 300.0
                         return None
                     continue
 
@@ -5145,17 +5113,20 @@ class AIBrain:
                 break
 
             base_k = start_k if m_idx == 0 else home_k
+            use_reply_reasoning = (not category) or (
+                str(category).strip().lower() in ("text_reply", "image_analysis", "audio_analysis", "video_analysis")
+            )
             lb_cfg = self._build_generate_config(
                 lb_model,
                 use_search=False,
                 temperature=temperature,
-                deep_thinking=False,
+                deep_thinking=use_reply_reasoning,
                 deep_work=deep_work,
             )
             ix_cfg = self._build_interaction_generation_config(
                 lb_model,
                 temperature=temperature,
-                deep_thinking=False,
+                deep_thinking=use_reply_reasoning,
                 deep_work=deep_work,
             )
             lb_label = f"Flash-Lite:{category}" if category else "Tier-3 Emergency Lifeboat"
@@ -5968,6 +5939,8 @@ class AIBrain:
                     ),
                 )
                 self.last_error = ""
+                with self._key_lock:
+                    self._pair_429_streak.pop((key_idx, model_idx), None)
                 return text.strip() if text else None
 
             except Exception as e:
@@ -8535,9 +8508,9 @@ class AIBrain:
                     reason=agent_reason or "heavy_task",
                 )
 
-        # --- LANE B: BARE IMAGES & LOW/MEDIUM-EFFORT TOKEN-HEAVY TURNS -> Gemma 4 FIRST, then Antigravity ---
+        # --- LANE B: CASUAL IMAGES (BARE OR CAPTIONED) & LOW/MEDIUM-EFFORT TOKEN-HEAVY TURNS -> Gemma 4 FIRST ---
         elif can_use_offload_lanes and (bool(image_data) or is_long_output or len(prompt) >= 24000):
-            offload_reason = "bare_image" if image_data else ("long_output" if is_long_output else "large_context")
+            offload_reason = "casual_image" if image_data else ("long_output" if is_long_output else "large_context")
             print(f"   🦙 [Token Offload] Routing {offload_reason} directly to Gemma 4 (preserving flagship Gemini quota)...")
             reply_text = self._generate_gemma_fallback(
                 prompt,
@@ -8551,8 +8524,8 @@ class AIBrain:
                 if _owner_aborted():
                     print("   ✋ [Abort Guard] Owner replied manually while Gemma ran — cancelling fallback.")
                     return "[IGNORE]"
-                if offload_reason == "bare_image":
-                    print("   🛟 [Token Offload] Gemma 4 unavailable for 'bare_image' — routing directly to fast Flash-Lite (0 flagship burn)...")
+                if offload_reason in ("bare_image", "casual_image"):
+                    print(f"   🛟 [Token Offload] Gemma 4 unavailable for '{offload_reason}' — routing directly to fast Flash-Lite (0 flagship burn)...")
                     reply_text = self._generate_emergency_lifeboat(
                         prompt,
                         image_data=image_data,
@@ -8657,7 +8630,9 @@ class AIBrain:
                 if visual_breakdown and full_span:
                     extracted_visual_breakdown = visual_breakdown
                     self.set_image_analysis(chat_name, visual_breakdown)
-                    self.history.save_chat(chat_name, "System", f"[Visual Memory]: {visual_breakdown}")
+                    _vis_who = str(sender or chat_name or "").strip()
+                    _vis_tag = f"[Visual Memory from {_vis_who}]" if _vis_who else "[Visual Memory]"
+                    self.history.save_chat(chat_name, "System", f"{_vis_tag}: {visual_breakdown}")
                     print(f"   🖼️ [Visual Memory Saved]: {visual_breakdown[:100]}...")
                     reply_text = reply_text.replace(full_span, "").strip()
                     reply_text = re.sub(

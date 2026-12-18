@@ -613,19 +613,18 @@ class HistoryManager:
         is_group: bool = False,
         recent_chats_limit: int = 3,
         lines_per_recent_chat: int = 4,
-        max_search_hits: int = 8,
-        max_chars: int = 2400,
+        max_search_hits: int = 10,
+        max_chars: int = 3400,
     ) -> str:
         """
         Connects ALL chats (DMs + Groups + Admin) into shared live memory:
         1. Open cross-chat relays (so when a target replies, Udo reports back to the requester).
-        2. Bidirectional Person Link:
-           - In a DM with Person X -> pulls X's recent lines & surrounding replies from active groups (e.g. IT settings).
-           - In a Group replying to Sender X -> pulls recent DM lines with X (if a DM log exists).
-        3. Targeted cross-chat entity & keyword search (matches 4+ char names like 'emma', 'dave',
-           expands matched contact names like 'emmanuel' to also pull their recent group exchanges).
-        4. Deeper recent multi-chat pulse (last 12 substantive lines from the top 2 hottest chats,
-           last 6 from the next 3) so ongoing drama/context never scrolls out in 30 seconds.
+        2. Bidirectional Person Link (with nickname aliases like dave<->david, emma<->emmanuel)
+           plus recent Visual/Media memories from or involving that person across groups & DMs.
+        3. Semantic cross-chat entity & keyword search (expands money/receipt/plan/media cues so
+           e.g. 'Money wey I send nko?' finds an OPay ₦14,000 receipt posted earlier in IT settings).
+        4. Cross-chat Visual & Key Events pulse (recent [Visual Memory], receipts, transfers, voice notes)
+           + recent multi-chat pulse across top active chats.
         """
         sections = []
         cur_clean = re.sub(r"[^a-z0-9]", "", str(current_chat or "").lower())
@@ -672,12 +671,57 @@ class HistoryManager:
             "him", "her", "his", "our", "are", "was", "were", "will", "would", "could", "should",
             "can", "did", "does", "done", "been", "being", "about", "into", "over", "after", "then",
             "than", "also", "very", "much", "some", "more", "most", "make", "made", "know", "think",
-            "tell", "ask", "asked", "said", "says", "send", "sent", "please", "abeg", "wetin", "dey",
+            "tell", "ask", "asked", "said", "says", "please", "abeg", "wetin", "dey",
             "una", "wey", "don", "shey", "abi", "sef", "sha", "omo", "bro", "guy", "man", "boss",
             "okay", "yeah", "yes", "nah", "not", "but", "all", "any", "get", "got", "one", "two",
             "check", "help", "message", "text", "reply", "chat", "talk", "talking", "photo", "voice",
             "note", "image", "attached", "quoting", "replying", "ever", "want", "whatever", "class",
-            "rep", "group", "admin", "system", "unknown",
+            "rep", "group", "admin", "system", "unknown", "nko", "con", "oga", "ogaaa",
+        }
+
+        _NICKNAME_ALIASES = {
+            "dave": ("david",),
+            "david": ("dave",),
+            "emma": ("emmanuel", "oselukwue", "oselukwe"),
+            "emmanuel": ("emma", "oselukwue", "oselukwe"),
+            "oselukwe": ("oselukwue", "emmanuel", "emma"),
+            "oselukwue": ("oselukwe", "emmanuel", "emma"),
+            "dani": ("daniel", "udochukwu"),
+            "daniel": ("dani", "udochukwu"),
+            "chris": ("christian", "christopher"),
+            "sam": ("samuel", "sammy"),
+            "sammy": ("samuel", "sam"),
+            "samuel": ("sam", "sammy"),
+            "mike": ("michael",),
+            "joe": ("joseph",),
+            "joseph": ("joe",),
+            "ben": ("benjamin",),
+            "phil": ("philip", "phillip"),
+            "philip": ("phillip", "phil"),
+            "phillip": ("philip", "phil"),
+            "alex": ("alexander",),
+            "josh": ("joshua",),
+            "dan": ("daniel",),
+        }
+
+        _SEMANTIC_EXPANSIONS = {
+            "money": ("receipt", "opay", "palmpay", "moniepoint", "kuda", "transfer", "ngn", "₦", "amount", "successful", "payment", "sent", "paid"),
+            "cash": ("receipt", "opay", "palmpay", "moniepoint", "transfer", "ngn", "₦", "amount", "money", "paid"),
+            "pay": ("receipt", "opay", "palmpay", "moniepoint", "transfer", "ngn", "₦", "amount", "paid", "payment", "plan", "card"),
+            "paid": ("receipt", "opay", "palmpay", "moniepoint", "transfer", "ngn", "₦", "amount", "successful", "payment"),
+            "send": ("receipt", "opay", "transfer", "ngn", "₦", "amount", "sent"),
+            "sent": ("receipt", "opay", "transfer", "ngn", "₦", "amount", "successful"),
+            "transfer": ("receipt", "opay", "palmpay", "moniepoint", "kuda", "ngn", "₦", "amount", "successful", "bank"),
+            "alert": ("receipt", "opay", "palmpay", "moniepoint", "transfer", "ngn", "₦", "amount", "successful"),
+            "receipt": ("opay", "palmpay", "moniepoint", "kuda", "transfer", "ngn", "₦", "amount", "successful"),
+            "opay": ("receipt", "transfer", "ngn", "₦", "amount", "successful", "account"),
+            "aza": ("account", "opay", "palmpay", "moniepoint", "kuda", "bank", "transfer", "receipt"),
+            "card": ("expired", "payment", "google", "plan", "pay", "transfer"),
+            "plan": ("google", "family", "pro", "storage", "ngn", "14,250", "28,500", "invitation"),
+            "email": ("gmail", "family", "invitation", "google", "account"),
+            "gmail": ("email", "family", "invitation", "google", "account"),
+            "family": ("google", "invitation", "email", "plan", "oselukwue", "david", "joseph"),
+            "screenshot": ("visual memory", "image", "receipt", "google"),
         }
 
         def _extract_name_tokens(raw_name: str) -> list:
@@ -685,7 +729,10 @@ class HistoryManager:
             for w in re.findall(r"[a-zA-Z]{4,}", str(raw_name or "").lower()):
                 if w not in stopwords and w not in toks:
                     toks.append(w)
-            return toks[:3]
+                for alias in _NICKNAME_ALIASES.get(w, ()):
+                    if alias not in toks:
+                        toks.append(alias)
+            return toks[:6]
 
         raw_tokens = re.findall(r"[a-zA-Z0-9]{3,}", str(query_text or "").lower())
         query_tokens = []
@@ -695,7 +742,25 @@ class HistoryManager:
                 continue
             seen_tok.add(tok)
             query_tokens.append(tok)
-        query_tokens = query_tokens[:12]
+            for alias in _NICKNAME_ALIASES.get(tok, ()):
+                if alias not in seen_tok:
+                    seen_tok.add(alias)
+                    query_tokens.append(alias)
+        query_tokens = query_tokens[:14]
+
+        # Build semantic expansion tokens for money/receipt/plan/card queries
+        semantic_tokens = []
+        seen_sem = set(query_tokens)
+        q_low_full = str(query_text or "").lower()
+        for trigger_kw, extras in _SEMANTIC_EXPANSIONS.items():
+            if trigger_kw in query_tokens or re.search(rf"\b{re.escape(trigger_kw)}\b", q_low_full):
+                for ex in extras:
+                    if ex not in seen_sem:
+                        seen_sem.add(ex)
+                        semantic_tokens.append(ex)
+        is_money_query = any(
+            k in q_low_full for k in ("money", "cash", "pay", "paid", "transfer", "receipt", "opay", "alert", "aza", "14k", "14000", "14,000", "owe", "refund", "balance")
+        ) or bool(re.search(r"\b(?:send|sent)\b", q_low_full) and any(k in q_low_full for k in ("money", "cash", "am", "nko", "pay", "alert", "receipt")))
 
         other_files = []
         for f in files:
@@ -710,10 +775,16 @@ class HistoryManager:
         for c_name, c_path in other_files[:30]:
             try:
                 with open(c_path, "r", encoding="utf-8", errors="ignore") as fh:
-                    lines = [ln.strip() for ln in fh.readlines()[-150:] if ln.strip()]
+                    lines = [ln.strip() for ln in fh.readlines()[-200:] if ln.strip()]
                 loaded_chats.append((c_name, lines))
             except Exception:
                 continue
+
+        _KEY_EVENT_MARKERS = (
+            "[visual memory", "[video memory", "[owner photo", "receipt", "opay",
+            "palmpay", "moniepoint", "kuda", "₦", "ngn ", "transaction", "successful",
+            "invitation", "google family", "google one", "google ai pro",
+        )
 
         # --- 1B. BIDIRECTIONAL PERSON LINK (DM <-> GROUP FOR THE ACTIVE CONVERSATION PARTNER) ---
         person_link_blocks = []
@@ -731,37 +802,54 @@ class HistoryManager:
                     if (person_clean and c_clean == person_clean) or any(
                         pt in c_words or (len(pt) >= 4 and pt in c_clean) for pt in person_tokens
                     ):
-                        tail = [ln for ln in lines if not ln.endswith(": [Sticker]")][-8:]
-                        if tail:
+                        sub_dm = [ln for ln in lines if not ln.endswith(": [Sticker]")]
+                        key_dm = [ln for ln in sub_dm[-100:] if any(m in ln.lower() for m in _KEY_EVENT_MARKERS)][-3:]
+                        tail = sub_dm[-8:]
+                        merged_dm = []
+                        for ln in key_dm + tail:
+                            if ln not in merged_dm:
+                                merged_dm.append(ln)
+                        if merged_dm:
                             linked_chat_names.add(c_name)
                             person_link_blocks.append(
-                                f"--- DM with {c_name} ---\n" + "\n".join(ln[:240] for ln in tail)
+                                f"--- DM with {c_name} ---\n" + "\n".join(ln[:260] for ln in merged_dm[-10:])
                             )
                         break
             else:
-                # In a DM with Person X -> pull X's recent lines (+ adjacent replies) from recently active groups
-                for c_name, lines in loaded_chats[:12]:
+                # In a DM with Person X -> pull X's recent lines (+ adjacent replies & visual/receipt events) from active groups
+                for c_name, lines in loaded_chats[:15]:
                     sub_lines = [ln for ln in lines if not ln.endswith(": [Sticker]")]
                     if not sub_lines:
                         continue
-                    recent_slice = sub_lines[-80:]
+                    recent_slice = sub_lines[-150:]
                     hit_indices = []
+                    key_event_indices = []
                     for idx_ln, ln in enumerate(recent_slice):
                         ln_low = ln.lower()
-                        if any(pt in ln_low for pt in person_tokens):
+                        has_person = any(pt in ln_low for pt in person_tokens)
+                        is_key_ev = any(m in ln_low for m in _KEY_EVENT_MARKERS)
+                        if has_person:
                             hit_indices.append(idx_ln)
+                            if is_key_ev or "[image attached]" in ln_low:
+                                key_event_indices.append(idx_ln)
                     if hit_indices:
-                        # Grab a compact context window around the latest mentions/messages of this person
                         chosen_idx = set()
+                        # Always preserve key visual/receipt events from/mentioning this person even if 10+ messages passed after!
+                        for ki in key_event_indices[-4:]:
+                            for off in (-1, 0, 1, 2):
+                                j = ki + off
+                                if 0 <= j < len(recent_slice):
+                                    chosen_idx.add(j)
+                        # Plus their latest 4 conversational exchanges
                         for hi in hit_indices[-4:]:
                             for off in (-1, 0, 1):
                                 j = hi + off
                                 if 0 <= j < len(recent_slice):
                                     chosen_idx.add(j)
-                        snippet = [recent_slice[j][:240] for j in sorted(chosen_idx)[-8:]]
+                        snippet = [recent_slice[j][:260] for j in sorted(chosen_idx)[-12:]]
                         if snippet:
                             person_link_blocks.append(
-                                f"--- {c_name} (Recent exchanges with {person_name}) ---\n" + "\n".join(snippet)
+                                f"--- {c_name} (Recent exchanges & media with {person_name}) ---\n" + "\n".join(snippet)
                             )
                             if len(person_link_blocks) >= 2:
                                 break
@@ -774,6 +862,46 @@ class HistoryManager:
             )
             sections.append(hdr + "\n" + "\n".join(person_link_blocks))
 
+        # --- 1C. CROSS-CHAT VISUAL & RECEIPT / KEY-EVENT MEMORY (NEVER MISS RECEIPTS/SCREENSHOTS FROM OTHER CHATS) ---
+        visual_key_hits = []
+        for rank_idx, (c_name, lines) in enumerate(loaded_chats[:15]):
+            sub_lines = [ln for ln in lines if not ln.endswith(": [Sticker]")][-150:]
+            for pos_idx, ln in enumerate(sub_lines):
+                ln_low = ln.lower()
+                if not any(m in ln_low for m in ("[visual memory", "[video memory", "[owner photo", "receipt", "transaction no")):
+                    continue
+                rel_score = 0
+                if person_tokens and any(pt in ln_low for pt in person_tokens):
+                    rel_score += 5
+                if is_money_query and any(
+                    mk in ln_low for mk in ("receipt", "opay", "palmpay", "moniepoint", "kuda", "transfer", "ngn", "₦", "amount", "successful", "payment")
+                ):
+                    rel_score += 5
+                if query_tokens:
+                    rel_score += sum(2 for tok in query_tokens if tok in ln_low)
+                if semantic_tokens:
+                    rel_score += sum(1 for tok in semantic_tokens if tok in ln_low)
+                if rel_score >= 3:
+                    visual_key_hits.append((rel_score, -rank_idx, pos_idx, c_name, ln[:280]))
+
+        if visual_key_hits:
+            visual_key_hits.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+            v_picked = []
+            v_seen = set()
+            for _, _, _, c_name, ln in visual_key_hits:
+                sig = (c_name, ln[:90])
+                if sig in v_seen:
+                    continue
+                v_seen.add(sig)
+                v_picked.append(f"[{c_name}] {ln}")
+                if len(v_picked) >= 5:
+                    break
+            if v_picked:
+                sections.append(
+                    "*** 🖼️💰 CROSS-CHAT VISUAL & KEY EVENTS (RECEIPTS / SCREENSHOTS / MEDIA FROM OTHER CHATS) ***\n"
+                    + "\n".join(v_picked)
+                )
+
         # --- 2. TARGETED CROSS-CHAT ENTITY & KEYWORD SEARCH ---
         matched_chat_blocks = []
         matched_chat_names = set(linked_chat_names)
@@ -781,7 +909,7 @@ class HistoryManager:
         keyword_hits = []  # (score, recency_rank, pos_idx, chat_name, line_text)
         user_manager = UserManager()
 
-        if query_tokens:
+        if query_tokens or semantic_tokens:
             # First pass: identify referenced contact/group chats & expand their canonical name tokens
             # (e.g. 'emma' -> matches 'EMMANUEL Class Rep' -> also search 'emmanuel' inside groups like IT settings!)
             for c_name, lines in loaded_chats:
@@ -807,17 +935,25 @@ class HistoryManager:
                         block_lines.append(ln[:260])
                     matched_chat_blocks.append("\n".join(block_lines))
 
-            # Second pass: content search across the 25 most recently active chats using expanded tokens
+            # Second pass: content search across the 25 most recently active chats using expanded + semantic tokens
+            all_search_tokens = list(expanded_tokens)
+            for st in semantic_tokens[:10]:
+                if st not in all_search_tokens:
+                    all_search_tokens.append(st)
+
             for rank_idx, (c_name, lines) in enumerate(loaded_chats[:25]):
                 if c_name in matched_chat_names:
                     continue
-                sub_lines = [ln for ln in lines if not ln.endswith(": [Sticker]")][-100:]
+                sub_lines = [ln for ln in lines if not ln.endswith(": [Sticker]")][-150:]
                 for pos_idx, ln in enumerate(sub_lines):
                     ln_low = ln.lower()
-                    score = sum(1 for tok in expanded_tokens if tok in ln_low)
-                    if score >= 2 or (score == 1 and any(len(tok) >= 4 and tok in ln_low for tok in expanded_tokens)):
-                        # Prefer multi-token hits and fresher lines
-                        keyword_hits.append((score, -rank_idx, pos_idx, c_name, ln[:240]))
+                    direct_score = sum(2 for tok in expanded_tokens if tok in ln_low)
+                    sem_score = sum(1 for tok in semantic_tokens[:10] if tok in ln_low)
+                    score = direct_score + sem_score
+                    if direct_score >= 2 or sem_score >= 2:
+                        if person_tokens and any(pt in ln_low for pt in person_tokens):
+                            score += 3
+                        keyword_hits.append((score, -rank_idx, pos_idx, c_name, ln[:250]))
 
         if matched_chat_blocks:
             sections.append(
@@ -850,7 +986,6 @@ class HistoryManager:
                 continue
             if len(pulse_blocks) >= recent_chats_limit:
                 break
-            # Deeper context (8 lines) for the hottest active chat so live group threads stay fresh without bloating tokens
             depth = 8 if len(pulse_blocks) < 1 else lines_per_recent_chat
             substantive = [ln for ln in lines if not ln.endswith(": [Sticker]")][-depth:]
             if substantive:

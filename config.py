@@ -741,10 +741,10 @@ class Config:
     # --- PATHS ---
     DATA_DIR = os.path.abspath(os.getenv("UDO_DATA_DIR")) if os.getenv("UDO_DATA_DIR") else ""
     LOGS_DIR = os.path.join(DATA_DIR, "chat_logs") if DATA_DIR else "chat_logs"
-    MEMORY_FILE = "udo_memory.xlsx"
-    CONTACT_LIST_FILE = "contact_list.xlsx"
+    MEMORY_FILE = os.path.join(DATA_DIR, "udo_memory.xlsx") if DATA_DIR else "udo_memory.xlsx"
+    CONTACT_LIST_FILE = os.path.join(DATA_DIR, "contact_list.xlsx") if DATA_DIR else "contact_list.xlsx"
     CLASS_LIST_FILE = CONTACT_LIST_FILE  # Backwards compatibility alias
-    SCHEDULE_FILE = "schedule.xlsx"
+    SCHEDULE_FILE = os.path.join(DATA_DIR, "schedule.xlsx") if DATA_DIR else "schedule.xlsx"
 
     # --- ⛔ BANNED INPUTS ⛔ ---
     BANNED_INPUTS = [

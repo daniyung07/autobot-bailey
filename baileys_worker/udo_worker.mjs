@@ -1095,7 +1095,7 @@ async function recoverDeletedMediaIfNeeded(sock, targetId, cachedEntry) {
     if (!origRaw?.message) return { filePath: "", mediaType: cachedEntry?.mediaType || "", mediaPtt: Boolean(cachedEntry?.mediaPtt) };
 
     // If original was a View Once wrapper, unwrap it first
-    const voInfo = detectViewOncePayload(origRaw.message);
+    const voInfo = unwrapViewOnceContainer(origRaw.message);
     const inner = voInfo.isViewOnce && voInfo.innerMsg ? voInfo.innerMsg : unwrapNormalMessage(origRaw.message);
     let mType = "";
     let mObj = null;

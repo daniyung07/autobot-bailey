@@ -27,7 +27,7 @@ WAT_TZ = timezone(timedelta(hours=1))
 # Fast zero-token pre-filter for first-person promises / reminders (English + Nigerian Pidgin)
 _COMMITMENT_CUE_RE = re.compile(
     r"(?:"
-    r"\b(?:i['’]?ll|i\s+will|i\s+go|i\s+promise|remind\s+me|don['’]?t\s+let\s+me\s+forget|"
+    r"\b(?:i['’]?ll|i\s+will|i\s+go|make\s+i|i\s+promise|remind\s+me|don['’]?t\s+let\s+me\s+forget|"
     r"make\s+i\s+no\s+forget|i\s+need\s+to|i\s+have\s+to|let\s+me\s+(?:check|send|drop|call|confirm|ask|get\s+back)|"
     r"i['’]?m\s+going\s+to|i\s+gotta)\b"
     r")",
@@ -89,8 +89,8 @@ def looks_like_commitment(text: str) -> bool:
     # Require an action verb AND either a time hint or explicit strong promise phrasing
     if has_action and has_time:
         return True
-    if has_action and re.search(r"\b(?:i['’]?ll|i\s+will|i\s+go|i\s+promise)\b", raw, re.IGNORECASE):
-        # Skip plain questions ("will I send it?")
+    if has_action and re.search(r"\b(?:i['’]?ll|i\s+will|i\s+go|make\s+i|i\s+promise)\b", raw, re.IGNORECASE):
+        # Skip plain questions ("will I send it?", "make i send am?")
         if raw.endswith("?"):
             return False
         return True
