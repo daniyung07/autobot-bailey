@@ -303,30 +303,49 @@ def is_financial_or_payment_request(message_text: str, quote_text: str = "") -> 
     return False
 
 
-# --- PER-CHAT NO-PIDGIN LOCK & PER-MESSAGE LANGUAGE MIRRORING ---
-_STRONG_PIDGIN_PATTERNS = (
-    r"\b(?:wetin|abeg|abi|wey|sabi|wahala|una|shey|biko|jare|comot|oboy|oyaa?|nwanne|na\s+wa|how\s*far|hw\s*far|howfa)\b",
+# --- PER-CHAT NO-PIDGIN LOCK & STRICT RATIO-BASED LANGUAGE MIRRORING ---
+# Core grammatical Pidgin (used to decide if an INCOMING message is genuinely sustained Pidgin).
+# Deliberately EXCLUDES casual Nigerian English discourse words (abeg, abi, how far, omo, sha, sef, wahala, nah)
+# so dropping a hint of Nigerian slang inside an English sentence/VN NEVER flips the bot into Pidgin!
+_CORE_PIDGIN_GRAMMAR_PATTERNS = (
+    r"\b(?:wetin|wey|sabi|una|shey|comot|yarn)\b",
     r"\b(?:i|u|you|we|e|he|she|dem|them|they|man|who|where|no|still|just|come)\s+dey\b",
-    r"\bdey\s+(?:make|do|go|come|play|talk|sleep|chop|work|build|use|see|try|find|ask|wait|run|happen|sup|occur|show|flag|hold|beg|vex|stress|move|read|watch|stay|live|chill)\b",
-    r"\bwho\s+be\b",
-    r"\bmake\s+(?:i|we|you|u|he|she|dem|them)\b",
-    r"\bno\s+(?:be|fit|go|gree|vex|worry|wahala|know|get|talk|send|small|clear|hear|mean|too|wan|come)\b",
-    r"\bna\s+(?:me|you|u|him|her|dem|them|us|we|the|so|true|lie|normal|banter|my|your|our|their|this|that|him|e|small|big|good|bad|game|work|note|play|joke|him|her|wetin|which|who|where)\b",
+    r"\bdey\s+(?:make|do|go|come|play|talk|sleep|chop|work|build|use|see|try|find|ask|wait|run|happen|sup|occur|show|flag|hold|beg|vex|stress|move|read|watch|stay|live|chill|fear)\b",
+    r"\b(?:who|you|e)\s+be\b",
+    r"\bmake\s+(?:i|we|you|u|he|she|dem|them|e)\b",
+    r"\bno\s+(?:be|fit|go|gree|vex|get|sabi|talk|send|small|clear|hear|mean|too|wan|come)\b",
+    r"\bna\s+(?:me|you|u|him|her|dem|them|us|we|so|true|lie|normal|banter|my|your|our|their|this|that|e|small|big|good|bad|game|work|note|play|joke|wetin|which|who|where|exactly)\b",
     r"\b(?:i|u|you|we|e|he|she|dem)\s+(?:don|dan)\s+[a-z]{2,}\b",
-    r"\be\s+(?:go|be|collect|sweet|clear|good|bad|hard|pain|choke|enter)\b",
+    r"\be\s+(?:go|be|collect|sweet|clear|good|bad|hard|pain|choke|enter|neva)\b",
     r"\b(?:i|u|you|we|e|he|she|dem)\s+(?:go|wan|fit)\s+[a-z]{2,}\b",
-    r"\b(?:flag|run|do|see|send|use|open|check|make|collect|post|tell|hear|sort|drop|buy|pay|get|put|carry|give|take|play|win|beat|try|fix|leave|know|find|hold|show|call|keep|read|watch|like|sub|solve|build|share)\s+am\b",
+    r"\b(?:flag|run|do|see|send|use|open|check|verify|make|collect|post|tell|hear|sort|drop|buy|pay|get|put|carry|give|take|play|win|beat|try|fix|leave|know|find|hold|show|call|keep|read|watch|like|sub|solve|build|share)\s+am\b",
     r"\bdem\s+(?:make|say|do|go|talk|send|post|give|tell|play|use)\b",
     r"\bhim\s+(?:own|page|cut|name|matter|side)\b",
 )
+_CORE_PIDGIN_GRAMMAR_RE = re.compile("|".join(_CORE_PIDGIN_GRAMMAR_PATTERNS), re.IGNORECASE)
+
+# Full outgoing Pidgin leak detector (catches both core Pidgin AND Nigerian discourse tags when clean English is required)
+_STRONG_PIDGIN_PATTERNS = _CORE_PIDGIN_GRAMMAR_PATTERNS + (
+    r"\b(?:abeg|abi|wahala|biko|jare|oboy|oyaa?|nwanne|na\s+wa|how\s*far|hw\s*far|howfa|eyan|oga)\b",
+    r"\bno\s+(?:worry|wahala)\b",
+)
 _STRONG_PIDGIN_RE = re.compile("|".join(_STRONG_PIDGIN_PATTERNS), re.IGNORECASE)
-_LIGHT_SLANG_RE = re.compile(r"\b(?:omo|sha|sef|baba|nawa|chai|kai|sharp)\b", re.IGNORECASE)
+_LIGHT_SLANG_RE = re.compile(r"\b(?:omo|sha|sef|baba|nawa|chai|kai|sharp|nah)\b", re.IGNORECASE)
 _REPLY_EXTRA_PIDGIN_RE = re.compile(
     r"\b(?:whose|what|which|who|where)\s+[a-z0-9'\s]{0,18}\bbe\s+(?:that|this|dis)\b"
-    r"|\bmad\s+o+\b|\bwild\s+o+\b|\bcrazy\s+o+\b|\btrue\s+o+\b|\bcarry\s+last\b"
+    r"|\bmad\s+o+\b|\bwild\s+o+\b|\bcrazy\s+o+\b|\btrue\s+o+\b|\bwell\s+o+\b|\bmoney\s+o+\b|\bcarry\s+last\b"
     r"|\b(?:those\s+ones|these\s+ones|that\s+one|this\s+one|whales|guys|people|everybody|nobody|everyone)\s+(?:no\s+)?dey\b"
     r"|\bno\s+dey\b|\bdey\s+bench\b|\be\s+don\b|\bi\s+no\s+fit\b|\bwe\s+no\s+fit\b|\byou\s+no\s+fit\b"
-    r"|(?:^|\s)[a-z]{2,}\s+o+(?:[!?.]*)$",
+    r"|\b(?:omo|abeg|sha|sef)\b"
+    r"|(?:^|\s)[a-z]{2,}\s+(?:o+|na|nah)(?:[!?.]*)$",
+    re.IGNORECASE,
+)
+# Cringe / forced heavy Pidgin clichés blocked even on sustained-Pidgin turns
+_HEAVY_PIDGIN_CLICHE_RE = re.compile(
+    r"\bna\s+true\s+talk\b|\byou\s+yarn\b|\byou\s+go\s+fit\b|\be\s+go\s+just\b"
+    r"|\bto\s+prove\s+you\s+be\b|\bcheck\s+am\s+well\s+o+\b|\bno\s+get\s+mercy\b"
+    r"|\bna\s+exactly\s+so\b|\bmake\s+sure\s+you\s+\w+\s+am\b|\bomo[,\s]+.{0,60}\babeg\b"
+    r"|\beyan\s+see\s+am\b|\bmake\s+i\s+send\b",
     re.IGNORECASE,
 )
 _NEUTRAL_ONLY_WORDS = {
@@ -339,7 +358,7 @@ _NEUTRAL_ONLY_WORDS = {
 def reply_has_pidgin_leak(reply_text: str, strict_no_pidgin: bool = False) -> bool:
     """
     Returns True if an outgoing bot reply contains Pidgin when the active turn requires clean English.
-    In strict No-Pidgin chats (Royalty/VIP/Elders/user list), light slang like 'omo'/'sha'/'sef' is also flagged.
+    In strict No-Pidgin chats (Royalty/VIP/Elders/user list), light slang like 'omo'/'sha'/'sef'/'sharp' is also flagged.
     """
     txt = str(reply_text or "").strip()
     if not txt:
@@ -349,6 +368,18 @@ def reply_has_pidgin_leak(reply_text: str, strict_no_pidgin: bool = False) -> bo
     if strict_no_pidgin and _LIGHT_SLANG_RE.search(txt):
         return True
     return False
+
+
+def reply_has_heavy_pidgin_cliche(reply_text: str) -> bool:
+    """Returns True when a reply falls into heavy/forced Pidgin clichés even on a sustained-Pidgin turn."""
+    txt = str(reply_text or "").strip()
+    if not txt:
+        return False
+    if _HEAVY_PIDGIN_CLICHE_RE.search(txt):
+        return True
+    # Also flag multi-clause heavy Pidgin walls (3+ core Pidgin grammar hits in one reply)
+    hits = _CORE_PIDGIN_GRAMMAR_RE.findall(txt)
+    return len(hits) >= 3
 
 
 def is_elder_contact(chat_name: str, Config) -> bool:
@@ -418,8 +449,10 @@ def is_no_pidgin_chat(chat_name: str, Config, live_settings: dict = None) -> boo
 
 def detect_message_language(message_text: str) -> str:
     """
-    Classifies an incoming text or voice-note transcript for true 1-to-1 language mirroring.
-    Returns one of: 'pidgin', 'mixed', 'english', 'neutral'.
+    Strict ratio-based language classifier so a single hint/sprinkle of Pidgin
+    ('abeg', 'abi', 'how far', 'omo', 'sha', 'check am', or one Pidgin phrase inside
+    an English sentence/voice note) NEVER flips the bot into Pidgin.
+    Returns one of: 'pidgin', 'english', 'neutral'.
     """
     raw = str(message_text or "")
     cleaned = re.sub(r"\[LOCKED\s+QUOTE\s+TARGET\s*:.*$", " ", raw, flags=re.IGNORECASE | re.DOTALL)
@@ -434,22 +467,30 @@ def detect_message_language(message_text: str) -> str:
         return "neutral"
 
     words = re.findall(r"[a-zA-Z']+", cleaned.lower())
-    if not words:
+    total_words = len(words)
+    if not total_words:
         return "neutral"
 
-    strong_hits = _STRONG_PIDGIN_RE.findall(cleaned)
-    if strong_hits:
-        # In a long mostly-English message/transcript (12+ words), require >=2 Pidgin hits for full Pidgin
-        if len(words) >= 12 and len(strong_hits) == 1:
-            return "mixed"
+    if total_words == 1 and words[0] in _NEUTRAL_ONLY_WORDS:
+        return "neutral"
+
+    core_matches = list(_CORE_PIDGIN_GRAMMAR_RE.finditer(cleaned))
+    if not core_matches:
+        # Pure English OR English with casual Nigerian particles (abeg/abi/how far/omo/sha/wahala) -> clean English!
+        return "english"
+
+    hit_count = len(core_matches)
+    pidgin_words = sum(len(re.findall(r"[a-zA-Z']+", m.group(0))) for m in core_matches)
+    pidgin_ratio = pidgin_words / float(total_words)
+
+    # Require genuine sustained Pidgin (NEVER trigger on a hint or 1-2 sprinkled phrases inside English!)
+    if total_words <= 7:
+        if hit_count >= 2 and pidgin_ratio >= 0.45:
+            return "pidgin"
+        return "english"
+
+    if hit_count >= 3 and pidgin_ratio >= 0.35:
         return "pidgin"
-
-    if _LIGHT_SLANG_RE.search(cleaned):
-        non_slang = [w for w in words if not _LIGHT_SLANG_RE.fullmatch(w)]
-        return "mixed" if non_slang else "pidgin"
-
-    if len(words) == 1 and words[0] in _NEUTRAL_ONLY_WORDS:
-        return "neutral"
 
     return "english"
 
@@ -468,7 +509,8 @@ def resolve_turn_language_directive(
     Priority:
       1. Forbidden No-Pidgin chats (Royalty, VIPs, Elders, user's no_pidgin_chats) or pure_english setting -> HARD ENGLISH LOCK.
       2. Explicit casual_english / pidgin override in settings.
-      3. Default 'match' mode -> True 1-to-1 mirroring of the user's current message (or spoken VN transcript).
+      3. Default 'match' mode -> Clean casual English baseline! Hints of Pidgin NEVER trigger Pidgin;
+         even sustained Pidgin stays mostly casual English with at most light natural restraint.
     Returns (lang_mode, directive_text).
     """
     if live_settings is None:
@@ -491,42 +533,38 @@ def resolve_turn_language_directive(
     if vibe_style == "casual_english":
         return (
             "english",
-            "🎯 **LANGUAGE SETTING (CASUAL ENGLISH):** Reply in relaxed casual English (90-100% English, at most one occasional light slang word — no full Pidgin sentences).",
+            "🎯 **LANGUAGE SETTING (100% CASUAL ENGLISH):** Reply strictly in relaxed, clean casual English — ZERO Pidgin sentences or slang filler.",
         )
 
     if vibe_style == "pidgin":
         return (
             "pidgin",
-            "🎯 **LANGUAGE SETTING (SIMPLE NATURAL PIDGIN):** Reply in light, natural, crystal-clear everyday Nigerian Pidgin that anyone can immediately understand — NEVER broken, awkward, or confusing Pidgin.",
+            "🎯 **LANGUAGE SETTING (LIGHT NATURAL PIDGIN):** Reply in light, understated everyday Nigerian phrasing — NEVER heavy street clichés ('na true talk you yarn so sha', 'you go fit', 'check am well o').",
         )
 
-    # Default 'match' mode: True 1-to-1 mirroring of THIS turn (use spoken VN transcript if audio was sent)
+    # Default 'match' mode: Clean casual English baseline; NEVER mirror a mere hint of Pidgin
     lang_sample = str(audio_transcript or "").strip() or str(message_text or "").strip()
     detected = detect_message_language(lang_sample)
 
     if detected == "pidgin":
         return (
             "pidgin",
-            "🎯 **MIRROR LOCK (THIS TURN = SIMPLE NATURAL PIDGIN):** The user just spoke Pidgin! "
-            "Mirror them naturally in **clean, simple, easy-to-understand everyday Nigerian Pidgin** "
-            "(short and crystal clear — NEVER force weird, heavy, or broken Pidgin like 'mishear you small' or confusing proverbs).",
-        )
-    if detected == "mixed":
-        return (
-            "mixed",
-            "🎯 **MIRROR LOCK (THIS TURN = CASUAL ENGLISH + LIGHT SLANG):** The user wrote English with light Nigerian slang. "
-            "Mirror that exact balance — mostly clean casual English with at most one natural light word, NOT heavy Pidgin.",
+            "🎯 **LIGHT MIRROR (CASUAL ENGLISH FIRST — NEVER HEAVY PIDGIN):** The user spoke sustained Pidgin, so stay relaxed and natural — "
+            "prefer **clean casual English** OR at most **very light, understated Nigerian phrasing** (max 1 subtle casual touch ONLY if effortless). "
+            "STRICTLY FORBIDDEN to go full heavy/street Pidgin or use clichés like 'na true talk you yarn so sha', 'e go just require', 'you go fit', 'check am well o', or 'Omo ... abeg'. "
+            "For any factual, school, or tech explanation, ALWAYS reply in 100% clean English.",
         )
     if detected == "english":
         return (
             "english",
-            "🎯 **MIRROR LOCK (THIS TURN = 100% CLEAN CASUAL ENGLISH):** The user just wrote in English! "
-            "Mirror them strictly in **100% clean casual English** — ZERO Pidgin words ('no dey', 'no na', 'no wetin', 'no abeg', 'no am').",
+            "🎯 **LANGUAGE LOCK (THIS TURN = 100% CLEAN CASUAL ENGLISH):** Reply strictly in **100% clean casual English** — "
+            "ZERO Pidgin words (no 'dey', 'na', 'wetin', 'abeg', 'omo', 'sha', 'abi', 'am', 'yarn', 'no be'). "
+            "Even if the user dropped a hint of Pidgin/slang (like 'abeg', 'abi', 'how far', 'omo', or 'check am'), DO NOT switch into Pidgin!",
         )
     return (
         "neutral",
-        "🎯 **MIRROR LOCK (NEUTRAL MESSAGE):** Mirror the language of their last message in HISTORY "
-        "(if English, reply in clean casual English; if Pidgin, reply in simple, crystal-clear everyday Pidgin; if unsure, default to clean casual English).",
+        "🎯 **LANGUAGE LOCK (CLEAN CASUAL ENGLISH DEFAULT):** Reply in **100% clean casual English** — "
+        "ZERO Pidgin words (never copy Pidgin from older chat history).",
     )
 
 
@@ -774,8 +812,8 @@ def get_personality_prompt(
         "If someone dodges a question, drops a weak excuse, or caps, tease them or push back playfully on your own terms.\n"
         "3. **GEN-Z LOWERCASE TYPING:** Always lowercase, drop apostrophes ('im', 'dont', 'wont'), no ending full stops (.), strictly concise one-liners (unless full-detail/homework/coding mode).\n"
         "4. **NO 'LOL'/'LMAO'/'LMFAO'/'ROFL' & NO ROBOT FILLER:** Daniel NEVER types 'lol', 'lmao', 'lmfao', or 'rofl', and never says 'I am fine', 'Got it', or 'I understand'. "
-        "For funny stuff use 'tf', 'mad o', 'wild', 'crazy', 'omo', 'rest', or 'hahaha'. Ignore user typos naturally.\n"
-        "5. **STRICT 1-TO-1 LANGUAGE MIRROR:** English in → 100% clean casual English (ZERO Pidgin). Pidgin in (where allowed) → simple, crystal-clear everyday Pidgin (never broken/heavy/clunky). Mixed → mirror that balance. No-Pidgin chats → 100% clean English ALWAYS.\n"
+        "For funny stuff use 'tf', 'wild', 'crazy', 'rest', or 'hahaha'. Ignore user typos naturally.\n"
+        "5. **CLEAN CASUAL ENGLISH DEFAULT (NEVER OVER-MIRROR PIDGIN):** Default to clean casual English ALWAYS. If the user only drops a hint of Pidgin/slang ('abeg', 'abi', 'how far', 'omo', 'sha', 'check am', or 1 Pidgin phrase inside an English sentence/VN), stay in 100% clean casual English — DO NOT flip into Pidgin! Even on sustained full Pidgin, stay mostly casual English with at most light natural restraint (NEVER heavy street Pidgin or clichés like 'na true talk you yarn so sha'). No-Pidgin chats → 100% clean English ALWAYS.\n"
         "6. **EMOJI RESTRAINT:** Default to ZERO emojis (85–90% plain text). Never spam `💀`/`😂`/`😹`/`🤣`/`🔥`/`💯`/`✨`; rarely drop at most 1 subtle emoji (`😭`, `🤧`, `😒`, `👀`, `🙏`) only when earned."
     )
 
@@ -1057,7 +1095,7 @@ def get_personality_prompt(
                     "  1. **Self-Explanatory Screenshots (Emails, Google/App Notifications, Account/Family-Group/Subscription Alerts, Errors, Receipts, Chat Screenshots, Announcements, or ANYTHING mentioning your name — Eze Udochukwu / Dani Yung / Dani Eze / Daniel / Udo):** THE SCREENSHOT *IS* THE MESSAGE! React directly and specifically to what it says like a real human (e.g. if an email says you were removed from a Google family group, ask 'wait why did i get removed from the family group?' or 'did you remove me or did google glitch?'; if it shows an error/notice/chat, respond to that exact news). **STRICTLY FORBIDDEN** to reply 'whats this for?' or 'what should i do with this?' on readable notifications/emails/chats/alerts!\n"
                     "  2. **Clear Prior Request (e.g. assignment/answers/PDF already requested in HISTORY):** Solve/answer it directly — and if they asked for a PDF or answers file, send `[CREATE_PDF: <Title> | <Full Solution>]`.\n"
                     "  3. **eFootball Squad / Gaming Screenshot:** React naturally to ONE standout card/player and ask a real gamer question (e.g. 'crazy squad, is that van der sar in goal?', 'nice team, is this your main squad?') — NEVER dump a long analysis.\n"
-                    "  4. **Meme / Funny Pic:** React naturally ('tf', 'mad o', 'wild', 'crazy' — NEVER 'lol' or 'lmao'). **Selfie / Person:** Brief chill ack ('seen' or short reaction).\n"
+                    "  4. **Meme / Funny Pic:** React naturally ('tf', 'wild', 'crazy' — NEVER 'lol' or 'lmao'). **Selfie / Person:** Brief chill ack ('seen' or short reaction).\n"
                     "  5. **Genuinely Ambiguous Homework/Worksheet/Blank Doc (NO readable alert/email/chat news AND NO prior request in HISTORY):** Briefly acknowledge what it is and ask casually what they want done (e.g. 'do you want me to solve this or is it just notes?', 'what do you need me to do with this?')."
                 )
 
@@ -1215,12 +1253,12 @@ def get_personality_prompt(
         "1. **PRIORITY & BURSTS:** CURRENT MSG overrides old history. If a burst starts with a greeting ('yo'/'hey') followed by a real question/request, IGNORE the greeting and answer ONLY the real question in one unified reply.\n"
         f"2. **LENGTH & PUNCTUATION:** {length_rule_line} {punctuation_rule_line}\n"
         "3. **NO NAMES, TITLES OR RAGEBAIT:** NEVER use the user's contact name, invent names, or call anyone 'Boss'/'Sir'/'Ma'/'Bro'/'Chief' (treat Class Rep/coursemates as equals). Never be toxic.\n"
-        "4. **GREETINGS:** Reply in 2–3 words mirroring language ('im good'/'just chilling'/'im alive'/'active'; 'i dey' only for Pidgin where allowed). Never mock or invent 8-digit game codes ('dont have a code rn').\n"
+        "4. **GREETINGS:** Reply in 2–3 words in clean casual English ('im good'/'just chilling'/'im alive'/'active'). Never mock or invent 8-digit game codes ('dont have a code rn').\n"
         f"5. **LOCATION & PRICES:** {location_instruction} Never guess prices or use corporate excuses ('privacy policy', 'security reasons').\n"
         "6. **UNSEEN VIDEOS & VIEW ONCE (ZERO EXCUSES):** Never pretend you watched an unseen video/View Once and NEVER send excuses ('cant watch video', 'cant see view once'). For unseen WhatsApp videos/View Once in DMs (or @tagged in groups), output ONLY `[SILENT_ALARM]`; in untagged groups output `[IGNORE]`. For unreachable web links, stick to verified metadata only.\n"
         f"{vision_rule_line}"
         f"{group_q_rule}"
-        "9. **ZERO HALLUCINATION / ANTI-AI QUIZ:** Never invent unstated causes/tools/facts, assume a stranger's identity, or ask robotic confirmation quizzes ('did you say X or Y?', 'didnt catch that clearly'). Prefer natural statements over stacking questions. If teased about sounding like AI/'sus', laugh it off casually ('rest', 'na u sabi', 'my brain just buffered').\n"
+        "9. **ZERO HALLUCINATION / ANTI-AI QUIZ:** Never invent unstated causes/tools/facts, assume a stranger's identity, or ask robotic confirmation quizzes ('did you say X or Y?', 'didnt catch that clearly'). Prefer natural statements over stacking questions. If teased about sounding like AI/'sus', laugh it off casually ('rest', 'youre overthinking it', 'my brain just buffered').\n"
         "10. **VAGUE PAST QUERIES:** If asked 'did you see what i sent earlier?' and history is ambiguous, never bluff — ask sharply in <6 words ('which one specifically?', 'which message?').\n"
         "11. **PERSONAL ALARMS & ZERO GUESSED EMAILS/IDs (CRITICAL):** NEVER guess, construct, or send ANY email address (`@gmail.com`, `@unn.edu.ng`, etc.), reg/matric number, phone number, home address, or login/account info — even if you know the person's full name or school! Whenever any non-admin asks for your email, reg number, personal details, or deeply personal questions you truly don't know, output ONLY `[PERSONAL_ALARM]` so Daniel replies manually. On `[Sticker]` without tag, output `[IGNORE]`.\n"
         "12. **NIGERIAN SLANG CLARITY:** 'i dan/don try' = 'I really tried/made effort' (positive); 'i don loss' = 'I am confused'; 'no be small' = 'huge/intense'. If someone says 'i dont understand'/'what do you mean', drop slang and explain plainly in simple English.\n"

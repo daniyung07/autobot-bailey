@@ -957,7 +957,7 @@ class AIBrain:
             recent_hist = ""
 
         # Check chat-specific language preference (no_pidgin_chats / vibe_style / per-contact rule)
-        lang_hint = "Match the exact language/tone of the recent chat (English if English, light Pidgin ONLY if they used Pidgin)."
+        lang_hint = "Default to clean casual English (ZERO heavy Pidgin; ignore minor Pidgin hints in history)."
         try:
             db_ref = getattr(self.history, "db", None)
             if db_ref is not None and hasattr(db_ref, "get_bot_settings"):
@@ -1007,7 +1007,7 @@ class AIBrain:
             "- **REPLY RULES (if action includes reply):**\n"
             f"  * {lang_hint}\n"
             "  * Short lowercase human text (2–10 words max). NEVER use 'lol', 'lmao', 'lmfao', or 'rofl'.\n"
-            "  * Do NOT be a yes-man or describe the sticker robotically ('Haha nice crying sticker!'). Play along naturally like a real friend (e.g. for a dramatic crying sticker after calling them dramatic: 'see drama', 'you just proved my point', 'calm down abeg').\n\n"
+            "  * Do NOT be a yes-man or describe the sticker robotically ('Haha nice crying sticker!'). Play along naturally like a real friend (e.g. for a dramatic crying sticker after calling them dramatic: 'see drama', 'you just proved my point', 'calm down').\n\n"
             "Output ONLY valid compact JSON (no markdown fences, no commentary):\n"
             '{"description": "factual description of sticker + any exact text on it", "action": "react|reply|react_and_reply|ignore", "emoji": "😂", "reply": ""}'
         )
@@ -2462,15 +2462,17 @@ class AIBrain:
 
     def _enforce_english_mirror(self, reply_text: str, turn_lang_mode: str = "english") -> str:
         """
-        Post-generation language guardrail: when the current turn requires clean English
-        (user wrote English or chat is No-Pidgin locked) and a fast/fallback model still
-        leaked Nigerian Pidgin (e.g. 'whose squad be that then', 'those ones dey bench too?',
-        'mad o'), rewrite it cleanly into natural casual English via free Flash-Lite.
+        Post-generation language guardrail:
+        - When the current turn requires clean English ('no_pidgin_locked', 'english', 'neutral', 'mixed')
+          and a model leaked Nigerian Pidgin (e.g. 'so na this person you text', 'yeah check am now',
+          'Omo, the internet no get mercy. Spoilers everywhere abeg', 'mad o'), rewrite it cleanly into
+          natural casual English via free Flash-Lite.
+        - Even on sustained 'pidgin' turns, rewrite forced heavy Pidgin clichés ('na true talk you yarn so sha',
+          'Yes, na exactly so. E go just require ... to prove you be student. Once they verify am, you go fit ...')
+          into clean, relaxed casual English so the bot never over-mirrors into heavy street Pidgin.
         """
-        if turn_lang_mode not in ("no_pidgin_locked", "english"):
-            return reply_text
         txt = str(reply_text or "").strip()
-        if not txt or "```" in txt or len(txt) > 360:
+        if not txt or "```" in txt or len(txt) > 380:
             return txt
         if re.search(
             r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|QUOTE_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
@@ -2479,16 +2481,26 @@ class AIBrain:
         ):
             return txt
 
-        from personalities import reply_has_pidgin_leak
-        strict_lock = (turn_lang_mode == "no_pidgin_locked")
-        if not reply_has_pidgin_leak(txt, strict_no_pidgin=strict_lock):
+        from personalities import reply_has_pidgin_leak, reply_has_heavy_pidgin_cliche
+
+        if turn_lang_mode in ("no_pidgin_locked", "english", "neutral", "mixed"):
+            strict_lock = (turn_lang_mode == "no_pidgin_locked")
+            if not reply_has_pidgin_leak(txt, strict_no_pidgin=strict_lock):
+                return txt
+            guard_reason = "Pidgin leak"
+        elif turn_lang_mode == "pidgin":
+            if not reply_has_heavy_pidgin_cliche(txt):
+                return txt
+            strict_lock = False
+            guard_reason = "heavy Pidgin cliché"
+        else:
             return txt
 
         rewrite_prompt = (
-            "Rewrite this short WhatsApp reply into natural, casual 100% clean English.\n"
+            "Rewrite this short WhatsApp reply into natural, relaxed 100% clean casual English (lowercase, Gen-Z student vibe).\n"
             "STRICT RULES:\n"
             "- Keep the EXACT same meaning, tone, and short length.\n"
-            "- ZERO Nigerian Pidgin words (no 'dey', 'na', 'wey', 'be that', 'mad o', 'abeg', 'omo', 'sha', 'sef', 'carry last', 'no fit').\n"
+            "- ZERO Nigerian Pidgin words (no 'dey', 'na', 'nah', 'wey', 'be that', 'mad o', 'abeg', 'omo', 'sha', 'sef', 'yarn', 'check am', 'you go fit', 'no be', 'carry last', 'no fit', trailing 'o').\n"
             "- No 'lol' or 'lmao'. No ending period. Output ONLY the rewritten text, nothing else.\n\n"
             f"Original: {txt}"
         )
@@ -2501,24 +2513,32 @@ class AIBrain:
             if rewritten:
                 clean_rw = str(rewritten).strip().strip('"').strip("'").strip()
                 clean_rw = re.sub(r"^(?:rewritten|english)\s*:\s*", "", clean_rw, flags=re.IGNORECASE).strip()
-                if clean_rw and len(clean_rw) <= max(140, len(txt) * 2) and not reply_has_pidgin_leak(clean_rw, strict_no_pidgin=strict_lock):
-                    print(f"   🛡️ [English Mirror Guard] Rewrote Pidgin leak '{txt[:65]}' -> '{clean_rw[:65]}'")
+                if clean_rw and len(clean_rw) <= max(160, len(txt) * 2) and not reply_has_pidgin_leak(clean_rw, strict_no_pidgin=strict_lock):
+                    print(f"   🛡️ [English Mirror Guard] Rewrote {guard_reason} '{txt[:65]}' -> '{clean_rw[:65]}'")
                     return clean_rw
         except Exception:
             pass
 
         # Deterministic clean fallback for common Pidgin leaks if LLM rewrite is unavailable
         det = txt
+        det = re.sub(r"\bna\s+true\s+talk\s+you\s+yarn(?:\s+so)?(?:\s+sha)?\b", "thats actually true", det, flags=re.IGNORECASE)
+        det = re.sub(r"\b(?:check|verify|leave|send|see|run|drop|fix|read|open)\s+am\b", lambda m: f"{m.group(0).split()[0]} it", det, flags=re.IGNORECASE)
+        det = re.sub(r"\bmake\s+i\s+", "let me ", det, flags=re.IGNORECASE)
+        det = re.sub(r"\bmake\s+we\s+", "lets ", det, flags=re.IGNORECASE)
+        det = re.sub(r"\byou\s+go\s+fit\b", "youll be able to", det, flags=re.IGNORECASE)
+        det = re.sub(r"\bno\s+wahala\b", "no problem", det, flags=re.IGNORECASE)
         det = re.sub(r"\bmad\s+o+\b", "crazy", det, flags=re.IGNORECASE)
         det = re.sub(r"\bwild\s+o+\b", "wild", det, flags=re.IGNORECASE)
         det = re.sub(r"\bcrazy\s+o+\b", "crazy", det, flags=re.IGNORECASE)
         det = re.sub(r"\bwhose\s+([a-z0-9'\s]{1,18}?)\s+be\s+that\b", r"whose \1 is that", det, flags=re.IGNORECASE)
         det = re.sub(r"\bno\s+dey\b", "dont", det, flags=re.IGNORECASE)
         det = re.sub(r"\bi\s+no\s+fit\b", "i cant", det, flags=re.IGNORECASE)
-        det = re.sub(r"\s+o+([!?.]*)$", r"\1", det, flags=re.IGNORECASE)
-        det = re.sub(r"\s{2,}", " ", det).strip()
+        det = re.sub(r"\b(?:abeg|sha|sef)\b", "", det, flags=re.IGNORECASE)
+        det = re.sub(r"^\s*omo[,!\s]+", "", det, flags=re.IGNORECASE)
+        det = re.sub(r"\s+(?:o+|na|nah)([!?.]*)$", r"\1", det, flags=re.IGNORECASE)
+        det = re.sub(r"\s{2,}", " ", det).strip(" ,")
         if det and det != txt:
-            print(f"   🛡️ [English Mirror Guard] Cleaned Pidgin leak '{txt[:65]}' -> '{det[:65]}'")
+            print(f"   🛡️ [English Mirror Guard] Cleaned {guard_reason} '{txt[:65]}' -> '{det[:65]}'")
             return det
         return txt
 
@@ -7579,7 +7599,7 @@ class AIBrain:
                         bare_img_intent_note = (
                             "GROUP IMAGE CONTEXT (NO CAPTION — USE COMMON SENSE & SHARP SOCIAL IQ!): Read EVERY visible word/bubble in this image in light of recent HISTORY. "
                             "Reply in ONE sharp, natural friend-level line addressing the ACTUAL drama, punchline, attitude, or real-world point:\n"
-                            "- **WhatsApp/DM/Chat Screenshots:** Look straight at the funniest, wildest, rudest, or most dramatic line inside the chat bubbles! React directly to that attitude/energy like a real Nigerian friend (e.g. if someone snapped 'What the hell is that' over a small favor, roast that energy like 'why she dey vex with what the hell is that like say you insult her' or 'that what the hell is that get serious attitude o'). "
+                            "- **WhatsApp/DM/Chat Screenshots:** Look straight at the funniest, wildest, rudest, or most dramatic line inside the chat bubbles! React directly to that attitude/energy like a sharp friend in clean casual English (e.g. if someone snapped 'What the hell is that' over a small favor, roast that energy like 'why did she hit you with \"what the hell is that\" like you insulted her' or 'that \"what the hell is that\" had crazy attitude'). "
                             "STRICTLY NEVER drop dry, lazy, Captain-Obvious filler that just echoes history or narrates that a chat exists ('so na this person you text', 'so you texted them', 'oh they replied', 'this is what they said')!\n"
                             "- **Calculator/Budget/Price Screenshots:** NEVER say 'that math is correct' — react to the real money/plan or ask what an unclear multiplier means (e.g. '624k is actually decent, whats the 6 for?'); if it shows the wrong plan/price/option, tell them what to check.\n"
                             "- **Memes / eFootball Squads:** Drop a sharp casual reaction to ONE specific standout detail.\n"
@@ -8159,7 +8179,7 @@ class AIBrain:
                 dynamic_greeting_instruction = (
                     "\n🚨 **DYNAMIC GREETING (CASUAL / ACTIVE CHAT):**\n"
                     "The user sent a simple greeting. Reply with an effortless, closed casual English status:\n"
-                    "Choose strictly ONE: 'im good', 'just chilling', 'im alive', or 'active' (use 'i dey' ONLY if they greeted in Pidgin).\n"
+                    "Choose strictly ONE: 'im good', 'just chilling', 'im alive', or 'active'.\n"
                     "CRITICAL: Absolutely DO NOT add questions like 'wetin dey happen', 'wetin dey sup', or 'how you dey'.\n"
                     "STRICT LIMIT: Max 2-3 words. Reply and stop talking immediately."
                 )
@@ -8176,13 +8196,9 @@ class AIBrain:
         )
 
         lang_style_hint = (
-            "in 100% clean English ONLY (STRICTLY ZERO Pidgin)"
-            if turn_lang_mode in ("no_pidgin_locked", "english")
-            else (
-                "in natural, simple, crystal-clear everyday Pidgin (mirroring them — NEVER broken or confusing Pidgin)"
-                if turn_lang_mode == "pidgin"
-                else "matching their exact English/slang balance"
-            )
+            "in 100% clean casual English ONLY (STRICTLY ZERO Pidgin)"
+            if turn_lang_mode in ("no_pidgin_locked", "english", "neutral", "mixed")
+            else "in mostly clean casual English (at most light understated Nigerian phrasing ONLY if effortless — NEVER heavy Pidgin)"
         )
 
         audio_instr = ""
@@ -8362,7 +8378,7 @@ class AIBrain:
         # Compact final language lock repeated at the very bottom of *** INST *** so fast/fallback models (Gemma/Flash-Lite) never drift into Pidgin from old history
         tail_lang_lock = (
             f"**FINAL LANGUAGE RULE (MANDATORY):** Reply {lang_style_hint}."
-            if turn_lang_mode in ("no_pidgin_locked", "english", "pidgin", "mixed")
+            if turn_lang_mode in ("no_pidgin_locked", "english", "neutral", "pidgin", "mixed")
             else ""
         )
 

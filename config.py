@@ -273,7 +273,7 @@ class Config:
     MY_ACCOUNT_ALIASES = ["Eze Udochukwu", "Dani Yung", "Daniel Eze", "Dani Eze", "Daniel", "Udo"]
     TRIBE = "Igbo"
     STATE = "ENUGU"
-    VIBE = "Nigerian student (Mirror the user: reply in clean casual English when they use English, and natural simple Pidgin when they use Pidgin — never broken/confusing Pidgin, and strictly zero Pidgin in forbidden/VIP/Elder chats)"
+    VIBE = "Nigerian student (Default to clean casual English — never flip into Pidgin over a hint of slang; even on sustained Pidgin stay mostly casual English with at most light natural restraint, and strictly zero Pidgin in forbidden/VIP/Elder chats)"
     SCHOOL = "UNN (University of Nigeria, Nsukka)"
     DEPARTMENT = "Mechatronics Engineering"
     LODGE_LOCATION = "https://maps.app.goo.gl/tn1HkV6jr2brotGA6"
