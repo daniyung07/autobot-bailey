@@ -565,6 +565,116 @@ class UdoBaileysProcessor:
         self._seen_calls = set()
         self._last_call_followup_at = {}
         self._last_summary_check = {}
+        self._analyzed_vo_ids = set()
+
+    def _dispatch_view_once_analysis_async(
+        self,
+        chat_name: str,
+        chat_jid: str,
+        sender: str,
+        msg_id: str,
+        vo_file: str,
+        vo_inner: str = "",
+        vo_ptt: bool = False,
+        caption: str = "",
+        raw_text: str = "",
+        is_group: bool = False,
+        is_archived: bool = False,
+        media_seconds: int = 0,
+    ):
+        """
+        Analyzes decrypted view-once media (image/video/audio) in the background using ZERO flagship Gemini quota
+        (Gemma 4 Vision / Transcribe 1 / Flash-Lite fallback), saves full context into the chat log + RAM caches,
+        and delivers ONE Admin alert with the opened media + analysis/transcript attached.
+        """
+        fp = str(vo_file or "").strip()
+        if not fp or not os.path.exists(fp):
+            return False
+        dedup_key = str(msg_id or "").strip() or os.path.abspath(fp)
+        with self._lock:
+            if dedup_key in self._analyzed_vo_ids:
+                return True
+            if len(self._analyzed_vo_ids) > 500:
+                self._analyzed_vo_ids.clear()
+            self._analyzed_vo_ids.add(dedup_key)
+
+        def _worker():
+            kind_lbl = "View Once"
+            analysis_txt = ""
+            ok = False
+            try:
+                if hasattr(self.brain, "analyze_view_once_media"):
+                    res = self.brain.analyze_view_once_media(
+                        file_path=fp,
+                        chat_name=chat_name,
+                        sender=sender,
+                        inner_type=vo_inner,
+                        caption=caption,
+                        is_group=bool(is_group),
+                        is_archived=bool(is_archived),
+                        ptt=bool(vo_ptt),
+                        media_seconds=int(media_seconds or 0),
+                    )
+                    if isinstance(res, dict):
+                        ok = bool(res.get("ok"))
+                        kind_lbl = str(res.get("kind") or "View Once").strip()
+                        analysis_txt = str(res.get("analysis") or "").strip()
+            except Exception as vo_err:
+                print(f"   ⚠️ [View Once Analyze] Error in '{chat_name}': {vo_err}")
+
+            # Trigger daily summary refresh asynchronously if group context grew
+            if is_group and ok:
+                self._maybe_compress_chat_history(chat_name, is_group=True)
+
+            header = (
+                f"🔓 *View Once (Archived Group '{chat_name}')*"
+                if (is_group and is_archived)
+                else (
+                    f"🔓 *View Once in '{chat_name}'*"
+                    if is_group
+                    else f"🔓 *View Once* from *{sender}* ({chat_name})"
+                )
+            )
+            lines = [header]
+            if is_group:
+                lines.append(f"From: *{sender}*")
+            if caption:
+                lines.append(f"Caption: \"{caption[:180]}\"")
+            if ok and analysis_txt:
+                snippet = analysis_txt[:780] + ("…" if len(analysis_txt) > 780 else "")
+                lines.append(f"\n🧠 *{kind_lbl}:*\n{snippet}")
+            else:
+                lines.append("\n✅ *Opened copy delivered here (backed up to self-chat).* _Auto-analysis unavailable right now — swipe-reply *analyze* to retry._")
+
+            if is_group and is_archived:
+                lines.append("\n🗄️ _Archived group: analyzed & saved to context (no reply sent)._")
+            elif is_group:
+                lines.append("\n👆 _Analyzed & saved to chat context (held silently). Reply here to quote-reply._")
+            else:
+                lines.append("\n👆 _Analyzed & saved to chat context (held unread). Reply normally to answer them._")
+
+            vo_meta = {
+                "source_chat": chat_name,
+                "source_jid": chat_jid,
+                "is_group": bool(is_group),
+                "sender": sender or "Someone",
+                "source_msg_id": msg_id or "",
+                "source_text": str(raw_text or caption or "[View Once]")[:240],
+                "media_file": fp,
+                "media_type": str(vo_inner or "").strip().lower(),
+                "media_as_ptt": bool(vo_ptt),
+            }
+            AdminNotifier.queue_notification("\n".join(lines), meta=vo_meta)
+            self._flush_admin_notifications_safe()
+            act_note = (
+                f"🔓 View Once analyzed & saved ({kind_lbl}) in {'archived ' if is_archived else ''}{'group' if is_group else 'DM'} from {sender or 'Someone'}"
+                if ok
+                else f"🔓 View Once captured (analysis pending) from {sender or 'Someone'}"
+            )
+            record_activity("sys", chat_name, act_note)
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return True
 
     def _maybe_compress_chat_history(self, chat_name: str, is_group: bool = False):
         if not chat_name or not getattr(self, "brain", None):
@@ -575,7 +685,7 @@ class UdoBaileysProcessor:
         now = time.time()
         with self._lock:
             last_chk = float(self._last_summary_check.get(key, 0.0))
-            if (now - last_chk) < 1800.0:  # Check at most once per 30m; DB enforces 24h cooldown
+            if (now - last_chk) < 1800.0:  # Check at most once per 30m; daily WAT guard prevents duplicate summaries
                 return
             self._last_summary_check[key] = now
         threading.Thread(
@@ -2038,14 +2148,26 @@ class UdoBaileysProcessor:
                     vo_file = str(m.get("view_once_file_path") or "").strip()
                     vo_inner = str(m.get("view_once_inner_type") or "").strip().lower()
                     vo_ptt = bool(m.get("view_once_ptt", False))
+                    vo_cap = re.sub(r"^\[View Once Forwarded[^\]]*\]\s*", "", m_txt, flags=re.IGNORECASE).strip()
+                    if is_fwd_vo and vo_file and self._dispatch_view_once_analysis_async(
+                        chat_name=contact,
+                        chat_jid=resolved_chat_jid or chat_jid,
+                        sender=m.get("sender") or "Someone",
+                        msg_id=m.get("id") or "",
+                        vo_file=vo_file,
+                        vo_inner=vo_inner,
+                        vo_ptt=vo_ptt,
+                        caption=vo_cap,
+                        raw_text=str(m.get("raw_text") or m_txt),
+                        is_group=True,
+                        is_archived=True,
+                        media_seconds=int(m.get("media_seconds") or 0),
+                    ):
+                        continue
                     status_note = (
-                        "✅ *Opened copy delivered here (backed up to self-chat).* _Swipe-reply *analyze* for full breakdown (0 tokens until asked)._"
-                        if (is_fwd_vo and vo_file)
-                        else (
-                            "✅ *Opened copy forwarded to your WhatsApp self-chat.*"
-                            if is_fwd_vo
-                            else "⚠️ WhatsApp withheld View Once media on this Web session — open WhatsApp on your phone to view."
-                        )
+                        "✅ *Opened copy forwarded to your WhatsApp self-chat.*"
+                        if is_fwd_vo
+                        else "⚠️ WhatsApp withheld View Once media on this Web session — open WhatsApp on your phone to view."
                     )
                     vo_meta = {
                         "source_chat": contact,
@@ -2064,15 +2186,41 @@ class UdoBaileysProcessor:
                         f"From: *{m.get('sender') or 'Someone'}*\n"
                         f"Msg: \"{m_txt[:140]}\"\n"
                         f"{status_note}\n\n"
-                        f"🗄️ _Archived group: no analysis, no reply sent._",
+                        f"🗄️ _Archived group: no reply sent._",
                         meta=vo_meta,
                     )
                     record_activity("sys", contact, f"🗄️ View Once captured in archived group from {m.get('sender') or 'Someone'}")
                     vo_alerted = True
             if vo_alerted:
                 AdminNotifier.process_notifications(self.bot)
-            print(f"   🗄️ Group '{contact}' is archived. Saved chat history (no analysis, no replies).")
+            print(f"   🗄️ Group '{contact}' is archived. Saved chat history (no normal analysis, no replies).")
             return
+
+        # Automatically analyze decrypted view-once media in DMs and active groups (0 flagship quota)
+        # so Udo always has context and Admin receives the opened media + breakdown in one alert.
+        for m in msgs_to_process:
+            m_txt = str(m.get("text") or "")
+            m_low = m_txt.lower()
+            m_type = str(m.get("media_type") or "").strip().lower()
+            if (m_type == "viewonce" or "[view once" in m_low) and "[view once forwarded" in m_low:
+                vo_file = str(m.get("view_once_file_path") or "").strip()
+                if vo_file:
+                    vo_cap = re.sub(r"^\[View Once Forwarded[^\]]*\]\s*", "", m_txt, flags=re.IGNORECASE).strip()
+                    if self._dispatch_view_once_analysis_async(
+                        chat_name=contact,
+                        chat_jid=resolved_chat_jid or chat_jid,
+                        sender=m.get("sender") or contact,
+                        msg_id=m.get("id") or "",
+                        vo_file=vo_file,
+                        vo_inner=str(m.get("view_once_inner_type") or "").strip().lower(),
+                        vo_ptt=bool(m.get("view_once_ptt", False)),
+                        caption=vo_cap,
+                        raw_text=str(m.get("raw_text") or m_txt),
+                        is_group=is_group,
+                        is_archived=False,
+                        media_seconds=int(m.get("media_seconds") or 0),
+                    ):
+                        m["vo_handled_async"] = True
 
         # If owner manually replied AFTER this message arrived, always stop (no double-reply!).
         # If only a prior cooldown timer is still ticking, allow direct group @mentions/replies through.
@@ -2148,6 +2296,8 @@ class UdoBaileysProcessor:
                     first_msg["view_once_file_path"] = m["view_once_file_path"]
                     first_msg["view_once_inner_type"] = m.get("view_once_inner_type") or ""
                     first_msg["view_once_ptt"] = bool(m.get("view_once_ptt"))
+                if m.get("vo_handled_async"):
+                    first_msg["vo_handled_async"] = True
                 if int(m.get("dm_seq") or 0) > int(first_msg.get("dm_seq") or 0):
                     first_msg["dm_seq"] = int(m["dm_seq"])
                 if m.get("id"):
@@ -2438,6 +2588,7 @@ class UdoBaileysProcessor:
                     "view_once_file_path": m.get("view_once_file_path") or "",
                     "view_once_inner_type": m.get("view_once_inner_type") or "",
                     "view_once_ptt": bool(m.get("view_once_ptt")),
+                    "vo_handled_async": bool(m.get("vo_handled_async")),
                 }
 
                 rec_at = float(m.get("received_at") or time.time())
@@ -2545,6 +2696,7 @@ class UdoBaileysProcessor:
                         view_once_file_path=m.get("view_once_file_path") or "",
                         view_once_inner_type=m.get("view_once_inner_type") or "",
                         view_once_ptt=bool(m.get("view_once_ptt")),
+                        vo_handled_async=bool(m.get("vo_handled_async")),
                     )
                 finally:
                     self.brain.clear_usage_context()

@@ -1070,7 +1070,7 @@ class HistoryManager:
                 print(f"   ❌ Error backfilling history: {e}")
 
     def get_formatted_history(self, chat_name, limit=20):
-        # 1. Get Long-Term Summary from DB
+        # 1. Get Recent Daily Summary from DB
         summary, last_updated = db.get_chat_summary(chat_name)
 
         # 2. Get Recent Logs from File
@@ -1078,7 +1078,7 @@ class HistoryManager:
 
         final_output = ""
         if summary:
-            final_output += f"*** 📜 PAST CHAT SUMMARY (Older than {limit} msgs) ***\n{summary}\n\n"
+            final_output += f"*** 📜 RECENT CHAT SUMMARY (Daily Context) ***\n{summary}\n\n"
 
         final_output += f"*** ⏱️ RECENT CHAT HISTORY (Last {limit} msgs) ***\n"
         final_output += recent_logs if recent_logs else "No recent history."
@@ -1098,12 +1098,18 @@ class HistoryManager:
                 ln = raw.rstrip("\r\n")
                 if not ln.strip():
                     continue
-                # Preserve voice note transcripts, sent PDF content digests, and visual memories in full; trim giant HTML/code dumps
+                # Preserve voice note transcripts, video analyses, view-once analyses, sent PDF digests, and visual memories in full
                 is_rich_mem = (
                     "[Voice Note" in ln
                     or "[Photo Sent" in ln
+                    or "[Video Analysis" in ln
+                    or "[Video Sent by You" in ln
+                    or "[Video Memory]:" in ln
+                    or "[View Once Transcript" in ln
+                    or "[View Once Image Analysis" in ln
+                    or "[View Once Video Analysis" in ln
                     or "[Sent PDF Content:" in ln
-                    or "[Visual Memory]:" in ln
+                    or "[Visual Memory" in ln
                 )
                 cap = 1400 if is_rich_mem else max_line_chars
                 if len(ln) > cap:
@@ -1131,9 +1137,51 @@ class HistoryManager:
             try:
                 with open(filepath, "r", encoding="utf-8") as f:
                     return f.read()
-            except:
+            except Exception:
                 pass
         return ""
+
+    def get_day_log_for_compression(self, chat_name, target_date=None):
+        """
+        Extracts ONLY one WAT day's messages (including voice note transcripts, video analyses,
+        view-once analyses, and visual memories) for lightweight daily summarization.
+        Handles both `[YYYY-MM-DD HH:MM]` (save_chat) and `[DD/MM/YY HH:MM]` (backfill_history).
+        Returns (iso_date_str, filtered_log_text).
+        """
+        t_date = target_date if target_date is not None else datetime.now(WAT_TZ).date()
+        iso_date = t_date.strftime("%Y-%m-%d")
+        filename = f"{self._sanitize_filename(chat_name)}.txt"
+        filepath = os.path.join(Config.LOGS_DIR, filename)
+        if not os.path.exists(filepath):
+            return iso_date, ""
+
+        try:
+            with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
+                lines = f.readlines()[-400:]  # Bounded read for fast daily slicing
+        except Exception:
+            return iso_date, ""
+
+        iso_prefix = f"[{iso_date}"
+        dmy_prefix = f"[{t_date.strftime('%d/%m/%y')}"
+        ts_head_re = re.compile(r"^\[(?:\d{4}-\d{2}-\d{2}|\d{2}/\d{2}/\d{2})")
+        selected = []
+        in_target_day = False
+
+        for raw in lines:
+            ln = raw.rstrip("\r\n")
+            stripped = ln.strip()
+            if not stripped:
+                continue
+            if ts_head_re.match(stripped):
+                in_target_day = stripped.startswith(iso_prefix) or stripped.startswith(dmy_prefix)
+            if not in_target_day:
+                continue
+            # Drop bare sticker noise lines so summary tokens go strictly to real context & media analyses
+            if stripped.endswith(": [Sticker]"):
+                continue
+            selected.append(ln)
+
+        return iso_date, "\n".join(selected)
 
 
 # --- 6. USER MANAGER ---

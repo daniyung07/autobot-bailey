@@ -1065,6 +1065,8 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
             or (is_forwarded_vo and vo_file and is_active_vo_group)
         )
         if should_deliver_vo:
+            if bool(meta.get("vo_handled_async")):
+                return "[VIEWONCE_ADMIN_HOLD]"
             from admin_notifier import AdminNotifier
             tag_lbl = "View Once Mention" if is_explicit_mention else "View Once"
             print(f"   {'🔓' if is_forwarded_vo else '🙈'} [Group View Once] In '{group_name}' by {sender} — holding silently (no excuse) & forwarding to Admin.")

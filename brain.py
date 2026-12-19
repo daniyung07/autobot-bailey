@@ -29,16 +29,17 @@ class AIBrain:
         self.mood_manager = MoodManager()
 
         # Available active full-tier Gemini models (ZERO lite models — highest accuracy for Pidgin, audio & reasoning).
-        # Step-down failover: exhaust each model's quota on the current key first,
-        # then rotate to the next API key and reset back to the primary model.
+        # Step-down failover: exhaust each model's quota across all keys first,
+        # then step down to the next model (`gemini-helium` -> `gemini-4-hydrogen` -> `gemini-3.8-flash` -> `gemini-3.6-flash`).
         self.available_models = [
+            "gemini-helium",
             "gemini-4-hydrogen",
             "gemini-3.8-flash",
             "gemini-3.6-flash",
         ]
         # Dedicated Flash-Lite rotation lane strictly for lightweight "Message Analysis"
         # (relevance, quote-closer & media curiosity classification — separate keys/models/cooldowns
-        # so 100% of gemini-4-hydrogen / gemini-3.8-flash / gemini-3.6-flash quota stays for Main Replies).
+        # so 100% of gemini-helium / gemini-4-hydrogen / gemini-3.8-flash / gemini-3.6-flash quota stays for Main Replies).
         self.analysis_models = [
             "gemini-3.5-flash-lite",
             "gemini-3.1-flash-lite",
@@ -158,6 +159,7 @@ class AIBrain:
         self.last_audio_cache = {}
         self.last_video_cache = {}
         self.last_sent_pdf_cache = {}
+        self._summary_day_state = {}     # chat_name -> (wat_iso_date, char_len, saved_ts)
         self.configure_initial_key()
 
         # --- RESTORE LAST WORKING MODEL ---
@@ -1323,6 +1325,8 @@ class AIBrain:
         is_owner: bool = False,
         media_seconds: int = 0,
         is_gif: bool = False,
+        allow_flagship: bool = True,
+        log_tag: str = "",
     ) -> dict:
         """
         Analyzes a WhatsApp video (<= 60s / <= 16MB) with ZERO flagship Gemini burn:
@@ -1434,7 +1438,7 @@ class AIBrain:
                         deep_work=False,
                         category=cat_name,
                     )
-                if not vis_desc:
+                if not vis_desc and allow_flagship:
                     vis_desc = self._safe_generate(
                         prompt,
                         image_data=storyboard,
@@ -1478,10 +1482,11 @@ class AIBrain:
                         f"[Video Sent by You {cap_tag}({int(round(dur_s))}s Analysis)]: {full_breakdown[:1400]}",
                     )
                 else:
+                    tag_prefix = str(log_tag or "Video Analysis").strip()
                     self.history.save_chat(
                         chat_name,
                         "System",
-                        f"[Video Analysis ({sender}, {int(round(dur_s))}s)]: {full_breakdown[:1400]}",
+                        f"[{tag_prefix} ({sender}, {int(round(dur_s))}s)]: {full_breakdown[:1400]}",
                     )
             except Exception:
                 pass
@@ -1494,6 +1499,168 @@ class AIBrain:
                     shutil.rmtree(temp_dir, ignore_errors=True)
                 except Exception:
                     pass
+
+    def analyze_view_once_media(
+        self,
+        file_path: str,
+        chat_name: str,
+        sender: str,
+        inner_type: str = "",
+        caption: str = "",
+        is_group: bool = False,
+        is_archived: bool = False,
+        ptt: bool = False,
+        media_seconds: int = 0,
+    ) -> dict:
+        """
+        Analyzes decrypted view-once media (image, video, or audio/VN) strictly OFF flagship Gemini quota:
+        - Audio/VN -> dedicated `gemini-transcribe-1` ASR lane (300 RPD/key free).
+        - Video    -> FFmpeg storyboard on Gemma 4 Vision + `gemini-transcribe-1` audio (allow_flagship=False).
+        - Image    -> local OCR + Gemma 4 Vision -> Flash-Lite fallback (0 flagship burn).
+        Saves full transcript/analysis into chat history (and RAM caches) so Udo & daily summaries keep full context.
+        Returns {"ok": bool, "kind": str, "analysis": str, "error": str}.
+        """
+        out = {"ok": False, "kind": "View Once", "analysis": "", "error": ""}
+        fp = str(file_path or "").strip()
+        if not fp or not os.path.exists(fp) or os.path.getsize(fp) <= 0:
+            out["error"] = "missing_file"
+            return out
+
+        ext_l = os.path.splitext(fp)[1].lower()
+        t_low = str(inner_type or "").strip().lower()
+        who = str(sender or chat_name or "Someone").strip()
+        cap_clean = str(caption or "").strip()
+        is_audio = (t_low in ("audio", "ptt")) or (ext_l in (".ogg", ".opus", ".mp3", ".m4a", ".wav"))
+        is_video = (t_low == "video") or (ext_l in (".mp4", ".mov", ".mkv", ".avi", ".webm"))
+
+        try:
+            kb_sz = os.path.getsize(fp) / 1024.0
+        except Exception:
+            kb_sz = 0.0
+
+        self.set_usage_context(
+            chat_name=chat_name,
+            sender=who,
+            is_group=bool(is_group),
+            media_info=f"View Once {'Audio' if is_audio else ('Video' if is_video else 'Image')} · {kb_sz:.1f} KB",
+            is_owner_media=False,
+        )
+        try:
+            if is_audio:
+                out["kind"] = "View Once Transcript"
+                recent_hist = self.history.get_formatted_history(chat_name, limit=8) if chat_name else ""
+                audit = self.transcribe_and_audit_audio(
+                    fp,
+                    recent_history=recent_hist,
+                    chat_name=chat_name,
+                    sender=who,
+                )
+                t_clean = str((audit or {}).get("transcript") or "").strip()
+                deliv = str((audit or {}).get("delivery_summary") or "").strip()
+                if not t_clean:
+                    out["error"] = "empty_audio_transcript"
+                    return out
+                self.set_last_audio(chat_name, audio_path=fp, transcript=t_clean, audit=audit)
+                log_body = f"{t_clean} | Delivery: {deliv}" if deliv else t_clean
+                self.history.save_chat(
+                    chat_name,
+                    "System",
+                    f"[View Once Transcript ({who})]: {log_body[:1300]}",
+                )
+                out["ok"] = True
+                out["analysis"] = log_body[:1400]
+                print(f"   🔓🎙️ [View Once Audio] '{chat_name}' ({who}): \"{t_clean[:120]}\"")
+                return out
+
+            if is_video:
+                out["kind"] = "View Once Video Analysis"
+                vres = self.analyze_whatsapp_video(
+                    video_path=fp,
+                    chat_name=chat_name,
+                    sender=who,
+                    caption=cap_clean,
+                    is_group=bool(is_group),
+                    is_owner=False,
+                    media_seconds=int(media_seconds or 0),
+                    is_gif=False,
+                    allow_flagship=False,
+                    log_tag="View Once Video Analysis",
+                )
+                if vres.get("ok") and vres.get("analysis"):
+                    out["ok"] = True
+                    out["analysis"] = str(vres["analysis"]).strip()[:1400]
+                    return out
+                out["error"] = str(vres.get("error") or "video_analysis_failed")
+                return out
+
+            # View-once Image -> local OCR + Gemma 4 Vision -> Flash-Lite lifeboat (0 flagship burn)
+            out["kind"] = "View Once Image Analysis"
+            pil_img = self.prepare_visual_image(fp, max_frame_side=1024)
+            if pil_img is None:
+                from PIL import Image as _PILImage
+                with _PILImage.open(fp) as _im:
+                    pil_img = _im.copy()
+            self.set_last_image(chat_name, pil_img, sender=who, is_owner=False)
+
+            ocr_text = ""
+            try:
+                import media_extractor
+                ocr_text = (media_extractor.extract_image_ocr(pil_img) or "").strip()
+            except Exception:
+                ocr_text = ""
+
+            cap_line = f'Sender caption: "{cap_clean}"\n' if cap_clean else ""
+            ocr_line = f"Local OCR detected text:\n{ocr_text[:1200]}\n" if ocr_text else ""
+            grp_ctx = f"{'archived group ' if is_archived else 'group ' if is_group else 'DM '}{chat_name}"
+            prompt = (
+                f"{who} just sent a VIEW ONCE photo/screenshot in {grp_ctx}.\n"
+                f"{cap_line}{ocr_line}"
+                "Write a COMPLETE, factual breakdown of EVERYTHING visible so Daniel and Udo keep accurate context:\n"
+                "- Screenshots/chats/receipts/eFootball cards: capture EVERY readable name, amount, date, message, score, or label accurately.\n"
+                "- Real-world photos: describe who/what is shown, setting, pose/expression, key objects, colors, signs, and vibe.\n"
+                "- Plain factual prose only (no intro filler, no markdown fences, do not invent unseen details)."
+            )
+            desc = self._generate_gemma_fallback(
+                prompt,
+                image_data=pil_img,
+                long_output=False,
+                deep_work=False,
+                category="view_once_image_analysis",
+                reason="view_once_image",
+            )
+            if not desc:
+                desc = self._generate_emergency_lifeboat(
+                    prompt,
+                    image_data=pil_img,
+                    long_output=False,
+                    deep_work=False,
+                    category="view_once_image_analysis",
+                )
+            desc_clean = re.sub(r"\s+", " ", str(desc or "")).strip()[:1300]
+            if not desc_clean and ocr_text:
+                ocr_clean = re.sub(r"\s+", " ", ocr_text).strip()[:900]
+                desc_clean = f"Visible text: {ocr_clean}"
+            if not desc_clean:
+                out["error"] = "empty_image_analysis"
+                return out
+
+            self.set_image_analysis(chat_name, f"View Once from {who}: {desc_clean}")
+            cap_tag = f"(Caption: {cap_clean}) " if cap_clean else ""
+            self.history.save_chat(
+                chat_name,
+                "System",
+                f"[View Once Image Analysis ({who}) {cap_tag}]: {desc_clean}",
+            )
+            out["ok"] = True
+            out["analysis"] = desc_clean
+            print(f"   🔓🖼️ [View Once Image] '{chat_name}' ({who}): {desc_clean[:120]}...")
+            return out
+        except Exception as e:
+            out["error"] = str(e)[:160]
+            print(f"   ⚠️ [View Once Analyze] Error in '{chat_name}': {out['error']}")
+            return out
+        finally:
+            self.clear_usage_context()
 
     def analyze_owner_outgoing_media(
         self,
@@ -2684,9 +2851,9 @@ class AIBrain:
         if use_search and self.search_tool and not low_m.startswith("gemma-"):
             cfg_kwargs["tools"] = self.search_tool
 
-        # Gemini 4 and Gemini 3.x deprecate/reject sampling params like temperature
+        # Gemini Helium, Gemini 4, and Gemini 3.x deprecate/reject sampling params like temperature
         if temperature is not None and not (
-            low_m.startswith("gemini-4") or low_m.startswith("gemini-3")
+            low_m.startswith("gemini-4") or low_m.startswith("gemini-3") or "gemini-helium" in low_m
         ):
             cfg_kwargs["temperature"] = float(temperature)
 
@@ -2701,7 +2868,7 @@ class AIBrain:
                     t_level = "LOW"
                 else:
                     t_level = "MINIMAL"
-            elif low_m.startswith("gemini-4") or "gemini-3.8-flash" in low_m or "gemini-3.6-flash" in low_m or "gemini-3.5-flash" in low_m:
+            elif low_m.startswith("gemini-4") or "gemini-helium" in low_m or "gemini-3.8-flash" in low_m or "gemini-3.6-flash" in low_m or "gemini-3.5-flash" in low_m:
                 if deep_work:
                     t_level = "HIGH"
                 elif deep_thinking:
@@ -2738,14 +2905,14 @@ class AIBrain:
     ):
         """
         Builds plain-dict `generation_config` for the Interactions API (`client.interactions.create`).
-        Omits deprecated `temperature` on all Gemini 3/4 models and never sends unsupported `'minimal'`
-        thinking level to Gemini 4 or Gemini 3.8 Flash.
+        Omits deprecated `temperature` on Gemini Helium / 3 / 4 models and sets explicit `thinking_level`
+        so Helium never defaults to expensive `high` thinking on casual replies.
         """
         low_m = str(model_name or "").strip().lower()
         cfg = {}
 
         if temperature is not None and not (
-            low_m.startswith("gemini-4") or low_m.startswith("gemini-3")
+            low_m.startswith("gemini-4") or low_m.startswith("gemini-3") or "gemini-helium" in low_m
         ):
             cfg["temperature"] = float(temperature)
 
@@ -2760,7 +2927,7 @@ class AIBrain:
                     t_level = "low"
                 else:
                     t_level = "minimal"
-            elif low_m.startswith("gemini-4") or "gemini-3.8-flash" in low_m or "gemini-3.6-flash" in low_m or "gemini-3.5-flash" in low_m:
+            elif low_m.startswith("gemini-4") or "gemini-helium" in low_m or "gemini-3.8-flash" in low_m or "gemini-3.6-flash" in low_m or "gemini-3.5-flash" in low_m:
                 if deep_work:
                     t_level = "high"
                 elif deep_thinking:
@@ -5707,7 +5874,7 @@ class AIBrain:
     ):
         """
         Generates content with instant (<=10ms) Model-First, Key-Sweep rotation
-        (`gemini-4-hydrogen` K1..K6 -> `gemini-3.8-flash` K1..K6 -> `gemini-3.6-flash` K1..K6)
+        (`gemini-helium` K1..K6 -> `gemini-4-hydrogen` K1..K6 -> `gemini-3.8-flash` K1..K6 -> `gemini-3.6-flash` K1..K6)
         via the Interactions API (`client.interactions.create`, with seamless `generate_content`
         fallback where needed). On global 503/504/timeout outages, skips globally overloaded
         models across keys and hands off immediately to Gemma 4 -> Flash-Lite.
@@ -7280,35 +7447,65 @@ class AIBrain:
                 pass
         return None
 
-    # --- NEW: MEMORY COMPRESSION FEATURE (GEMMA 4 -> FLASH-LITE, ZERO FLAGSHIP BURN) ---
+    # --- DAILY MEMORY COMPRESSION (TODAY ONLY, GEMMA 4 -> FLASH-LITE, ZERO FLAGSHIP BURN) ---
     def compress_chat_history(self, chat_name, is_group=False):
-        """Reads the full log file, summarizes it via Gemma 4 (or Flash-Lite fallback, zero flagship burn), and stores in DB with a 24h cooldown."""
+        """
+        Summarizes ONLY today's (WAT) messages — including voice note transcripts, video analyses,
+        view-once analyses, and photo descriptions — via Gemma 4 (or Flash-Lite fallback, zero flagship burn).
+        Fixes the float-epoch `last_updated` check and stores `[YYYY-MM-DD]` prefix so restarts never
+        re-summarize the same day wastefully. Only refreshes same-day if >= 4h elapsed AND >= 1,500 new chars.
+        """
         try:
-            # 1. 24-hour Cooldown Check
+            day_str, today_log = self.history.get_day_log_for_compression(chat_name)
+            cur_len = len(today_log)
+            if cur_len < 600:
+                return  # Not enough new activity today — 0 tokens spent, keeps prior day's summary intact
+
             summary, last_updated = self.history.db.get_chat_summary(chat_name)
+            now_ts = time.time()
+            last_ts = 0.0
             if last_updated:
                 try:
-                    last_dt = datetime.strptime(last_updated, "%Y-%m-%d %H:%M:%S")
-                    if datetime.now() - last_dt < timedelta(hours=24):
-                        return  # Skip, already summarized within the last 24h
-                except Exception:
-                    pass
+                    last_ts = float(last_updated)
+                except (TypeError, ValueError):
+                    try:
+                        last_ts = datetime.strptime(str(last_updated), "%Y-%m-%d %H:%M:%S").timestamp()
+                    except Exception:
+                        last_ts = 0.0
 
-            raw_log = self.history.get_raw_log_for_compression(chat_name)
-            if len(raw_log) < 2000:  # Only compress if log is decent size (~2KB)
-                return
+            stored_day = ""
+            if summary:
+                m_day = re.match(r"^\[(\d{4}-\d{2}-\d{2})\]", str(summary).strip())
+                if m_day:
+                    stored_day = m_day.group(1)
+
+            state = getattr(self, "_summary_day_state", {}).get(chat_name)
+            if stored_day == day_str:
+                elapsed = (now_ts - last_ts) if last_ts > 0 else 0.0
+                if elapsed < (4 * 3600):
+                    return  # Already summarized today within the last 4h
+                if state and state[0] == day_str:
+                    if (cur_len - int(state[1] or 0)) < 1500:
+                        return  # Today hasn't grown meaningfully since last summary
+                elif cur_len < 2400:
+                    return  # Restart conservative guard: wait for substantial growth before refreshing same day
 
             if not Config.ALL_KEYS:
                 return
 
-            print(f"   🗜️ Compressing Memory for {chat_name} ({'Group' if is_group else 'DM'}, via Gemma 4 Offload)...")
+            print(f"   🗜️ Summarizing today ({day_str}) for {chat_name} ({'Group' if is_group else 'DM'}, {cur_len} chars, Gemma 4 Offload)...")
 
             prompt = (
-                f"**SYSTEM TASK: MEMORY COMPRESSION**\n"
-                f"The following is a raw chat log. Please summarize the key events, facts learned about users, "
-                f"relationships, and pending topics into a concise paragraph. \n"
-                f"Ignore trivial greetings. Focus on long-term context.\n\n"
-                f"*** RAW LOG ***\n{raw_log[-5000:]}"  # Limit to last 5000 chars to save tokens
+                f"**SYSTEM TASK: DAILY CHAT MEMORY SUMMARY ({day_str})**\n"
+                "Below are TODAY'S messages from this WhatsApp chat (including any voice note transcripts, "
+                "video analyses, view-once media analyses, and photo breakdowns).\n"
+                "Write ONE concise factual paragraph capturing:\n"
+                "- Key topics, decisions, plans, promises, money/amounts, dates, and pending questions\n"
+                "- Important facts learned about people\n"
+                "- Key details from `[Voice Note Transcript]`, `[Video Analysis]`, `[Video Memory]`, "
+                "`[View Once Transcript]`, `[View Once Image Analysis]`, `[View Once Video Analysis]`, and `[Visual Memory]`\n"
+                "Ignore trivial greetings and noise. Do NOT invent anything not in the log.\n\n"
+                f"*** TODAY'S LOG ({day_str}) ***\n{today_log[-6000:]}"
             )
 
             # Priority #1: Gemma 4 (86,400 RPD free pool); Priority #2: Flash-Lite lifeboat — ZERO flagship Gemini burn!
@@ -7318,7 +7515,7 @@ class AIBrain:
                 chat_name=chat_name,
                 sender="System",
                 is_group=bool(is_group),
-                media_info="memory_compression",
+                media_info=f"daily_summary · {day_str}",
                 is_owner_media=False,
             )
             try:
@@ -7327,7 +7524,7 @@ class AIBrain:
                     long_output=False,
                     deep_work=False,
                     category="memory_compression",
-                    reason="memory_compression",
+                    reason="daily_summary",
                 )
                 if gemma_sum:
                     summary_text = gemma_sum.strip()
@@ -7346,8 +7543,13 @@ class AIBrain:
                 self.clear_usage_context()
 
             if summary_text:
-                self.history.db.save_chat_summary(chat_name, summary_text)
-                print(f"   ✅ Memory Compressed & Saved ({used_model}).")
+                clean_sum = re.sub(r"^\[?\d{4}-\d{2}-\d{2}\]?\s*", "", summary_text).strip()
+                tagged_sum = f"[{day_str}] {clean_sum}"
+                self.history.db.save_chat_summary(chat_name, tagged_sum)
+                if not hasattr(self, "_summary_day_state"):
+                    self._summary_day_state = {}
+                self._summary_day_state[chat_name] = (day_str, cur_len, now_ts)
+                print(f"   ✅ Daily Summary Saved ({day_str}, {used_model}).")
         except Exception:
             pass
 

@@ -740,7 +740,7 @@ def _is_benign_dm_closer(message: str) -> bool:
 def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=None, document_path=None, audio_path=None,
               quote_id=None, quote_text=None, should_quote=False, media_seconds=0, newer_dm_probe=None, quoted_msg_id="",
               media_is_animated=False, video_path=None, media_bytes=0, view_once_file_path="", view_once_inner_type="",
-              view_once_ptt=False):
+              view_once_ptt=False, vo_handled_async=False):
     print(f"   👤 Processing DM Logic for: {contact}")
 
     def _dm_alert_meta(src_text=None):
@@ -1260,6 +1260,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             bot.mark_as_unread()
         except Exception:
             pass
+        if vo_handled_async:
+            return "[VIEWONCE_ADMIN_HOLD]"
         vo_meta = _dm_alert_meta("[View Once]")
         if vo_file:
             vo_meta["media_file"] = vo_file
