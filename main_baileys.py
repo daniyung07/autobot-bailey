@@ -68,6 +68,11 @@ from commitment_tracker import (
     parse_due_time_wat,
     start_commitment_reminder_scheduler,
 )
+from rogue_guard import (
+    detect_hard_rogue_output,
+    is_rogue_callout_message,
+    strip_leaked_internal_tags,
+)
 
 pause_mode = None  # None, 'keyboard', 'admin', or 'monitor'
 GLOBAL_MESSAGE_CACHE = {}
@@ -520,6 +525,7 @@ class UdoBaileysProcessor:
         self._group_msg_seq = {}             # group jid -> monotonic inbound sequence number
         self._dm_msg_seq = {}                # dm jid -> monotonic inbound sequence number
         self._superseded_dm_prefix = {}      # dm jid -> (text, ts) carried forward when newer DM arrives mid-think
+        self._watchdog_checked = {}          # bot_reply id -> last callout watchdog check epoch
         self._boot_epoch = time.time()
         self._logged_activity_ids = deque(maxlen=400)
         self._logged_activity_set = set()
@@ -2596,6 +2602,15 @@ class UdoBaileysProcessor:
             quote_info = f" [Replying to: {m['quote'][:30]}...]" if m.get("quote") else ""
             print(f"   💬 {m['sender']}{quote_info}: {m['text']}")
 
+            if (not is_admin_dm) and self._maybe_auto_repair_callout(
+                m=m,
+                contact=contact,
+                chat_jid=chat_jid,
+                resolved_chat_jid=resolved_chat_jid,
+                is_group=bool(is_group),
+            ):
+                continue
+
             reply = None
             if is_group:
                 is_direct_ping_m = bool(m.get("is_reply_to_me")) or self._has_nickname_mention(m.get("text", ""))
@@ -2796,25 +2811,40 @@ class UdoBaileysProcessor:
                         except Exception:
                             pass
                     try:
-                        db.add_bot_reply(
+                        sent_id_now = (str(getattr(self.bot, "last_sent_msg_id", "") or "") if logged_kind == "text" else "")
+                        target_jid_now = resolved_chat_jid or chat_jid
+                        rid = db.add_bot_reply(
                             chat_name=contact,
                             reply_text=logged_reply_text,
-                            chat_jid=resolved_chat_jid or chat_jid,
+                            chat_jid=target_jid_now,
                             is_group=bool(is_group),
                             sender=m.get("sender") or contact,
                             incoming_msg_id=str(m.get("id") or ""),
                             incoming_text=in_preview[:600],
                             reply_kind=logged_kind,
-                            sent_msg_id=(str(getattr(self.bot, "last_sent_msg_id", "") or "") if logged_kind == "text" else ""),
+                            sent_msg_id=sent_id_now,
                         )
-                        if logged_kind == "text":
+                        repaired_action = ""
+                        if logged_kind == "text" and sent_id_now:
+                            repaired_action = self._maybe_post_send_rogue_repair(
+                                reply_id=rid,
+                                chat_name=contact,
+                                chat_jid=target_jid_now,
+                                is_group=bool(is_group),
+                                sender=m.get("sender") or contact,
+                                sent_msg_id=sent_id_now,
+                                sent_text=logged_reply_text,
+                                incoming_text=in_preview,
+                                incoming_msg_id=str(m.get("id") or ""),
+                            )
+                        if logged_kind == "text" and repaired_action != "deleted":
                             threading.Thread(
                                 target=maybe_track_commitment,
                                 kwargs={
                                     "db": db,
                                     "brain": self.brain,
                                     "chat_name": contact,
-                                    "chat_jid": resolved_chat_jid or chat_jid,
+                                    "chat_jid": target_jid_now,
                                     "is_group": bool(is_group),
                                     "counterparty": m.get("sender") or contact,
                                     "text": logged_reply_text,
@@ -2831,6 +2861,214 @@ class UdoBaileysProcessor:
             AdminNotifier.process_notifications(self.bot)
 
         self.bot.close_chat()
+
+    def _maybe_post_send_rogue_repair(
+        self,
+        reply_id,
+        chat_name: str,
+        chat_jid: str,
+        is_group: bool,
+        sender: str,
+        sent_msg_id: str,
+        sent_text: str,
+        incoming_text: str = "",
+        incoming_msg_id: str = "",
+    ) -> str:
+        """
+        Post-send safety net (<1s): if a hard-rogue signature somehow slipped past pre-send guards,
+        auto-edit in place if stripping leaked tags salvages clean text, otherwise auto-unsend immediately.
+        Returns '', 'edited', or 'deleted'.
+        """
+        bad, reason = detect_hard_rogue_output(
+            sent_text,
+            user_message=incoming_text,
+            allow_code_terms=("```" in str(sent_text or "")),
+        )
+        if not bad:
+            return ""
+
+        salvaged = strip_leaked_internal_tags(sent_text)
+        salvaged_clean = bool(
+            salvaged
+            and salvaged != str(sent_text or "").strip()
+            and not detect_hard_rogue_output(
+                salvaged,
+                user_message=incoming_text,
+                allow_code_terms=("```" in salvaged),
+            )[0]
+        )
+        if salvaged_clean:
+            ok_e, e_err = self.bot.edit_message(chat_jid, sent_msg_id, salvaged)
+            if ok_e:
+                if reply_id:
+                    db.mark_bot_reply_edited(reply_id, salvaged)
+                record_activity("sys", f"Auto-Edit -> {chat_name}", f"{reason} | Fixed to: {salvaged[:90]}")
+                AdminNotifier.queue_notification(
+                    f"🛡️ *Auto-Edited Rogue Reply* in *{chat_name}*\n"
+                    f"Reason: `{reason}`\nBefore: {str(sent_text)[:100]}\nAfter: {salvaged[:100]}",
+                    meta={
+                        "source_chat": chat_name,
+                        "source_jid": chat_jid,
+                        "is_group": bool(is_group),
+                        "sender": sender,
+                        "source_msg_id": incoming_msg_id,
+                        "source_text": str(incoming_text or "")[:240],
+                    },
+                )
+                print(f"   ✏️ [Rogue Guard] Post-send AUTO-EDITED reply #{reply_id} in '{chat_name}' ({reason})")
+                return "edited"
+            print(f"   ⚠️ [Rogue Guard] Post-send auto-edit failed ({e_err}); escalating to auto-delete...")
+
+        ok_d, d_err = self.bot.delete_message(chat_jid, sent_msg_id)
+        if ok_d:
+            if reply_id:
+                db.mark_bot_reply_deleted(reply_id, auto=True)
+            record_activity("sys", f"Auto-Undo -> {chat_name}", f"{reason} | Removed: {str(sent_text)[:90]}")
+            AdminNotifier.queue_notification(
+                f"🛡️ *Auto-Deleted Rogue Reply* in *{chat_name}*\n"
+                f"Reason: `{reason}`\nRemoved: {str(sent_text)[:140]}",
+                meta={
+                    "source_chat": chat_name,
+                    "source_jid": chat_jid,
+                    "is_group": bool(is_group),
+                    "sender": sender,
+                    "source_msg_id": incoming_msg_id,
+                    "source_text": str(incoming_text or "")[:240],
+                },
+            )
+            print(f"   🗑️ [Rogue Guard] Post-send AUTO-DELETED reply #{reply_id} in '{chat_name}' ({reason})")
+            return "deleted"
+        print(f"   ⚠️ [Rogue Guard] Post-send auto-delete failed in '{chat_name}': {d_err}")
+        return ""
+
+    def _maybe_auto_repair_callout(
+        self,
+        m: dict,
+        contact: str,
+        chat_jid: str,
+        resolved_chat_jid: str,
+        is_group: bool,
+    ) -> bool:
+        """
+        Autonomous Layer 2 watchdog: detects contacts calling out a glitch, AI leak, or
+        wrong-target reply right after a recent Udo message (even before closer skipping),
+        verifies via deterministic guard (0 calls) or free Gemini Decision 2/1 lane, and
+        auto-unsends if confirmed rogue. Returns True when a rogue reply was auto-deleted
+        (caller skips replying back/arguing).
+        """
+        sender = str(m.get("sender") or contact)
+        if any(a.lower() in sender.lower() for a in Config.ADMINS):
+            return False
+
+        raw_txt = str(m.get("raw_text") or m.get("text") or "").strip()
+        callout_hit, callout_reason = is_rogue_callout_message(raw_txt)
+        if not callout_hit:
+            return False
+
+        target_jid = str(resolved_chat_jid or chat_jid or "").strip()
+        cand = db.get_recent_sent_bot_reply_for_chat(
+            chat_jid=target_jid,
+            chat_name=contact,
+            max_age_sec=1800.0,
+        )
+        if not cand:
+            return False
+
+        cand_id = int(cand["id"])
+        cand_sent_id = str(cand.get("sent_msg_id") or "").strip()
+        cand_jid = str(cand.get("chat_jid") or target_jid).strip()
+        cand_text = str(cand.get("reply_text") or "").strip()
+        if not cand_sent_id or not cand_jid or not cand_text:
+            return False
+
+        cand_age = max(0.0, time.time() - float(cand.get("created_at") or 0.0))
+        q_id = str(m.get("quoted_msg_id") or "").strip()
+        q_txt = str(m.get("quote") or "").strip().lower()
+        reply_low = cand_text.lower()
+        linked_by_quote = bool(
+            (q_id and q_id == cand_sent_id)
+            or m.get("is_reply_to_me")
+            or (q_txt and len(q_txt) >= 3 and (q_txt[:36] in reply_low or reply_low[:36] in q_txt))
+        )
+        hard_on_cand, _ = detect_hard_rogue_output(
+            cand_text,
+            user_message=str(cand.get("incoming_text") or ""),
+            allow_code_terms=False,
+        )
+
+        # Strict linkage guard so we never panic-delete an unrelated message
+        if is_group:
+            if not (linked_by_quote or hard_on_cand):
+                return False
+        else:
+            strong_dm_callout = callout_reason in (
+                "quoted_leaked_tag",
+                "callout_quoting_leak",
+                "callout_wrong_target",
+                "callout_what_in_the_ai",
+            )
+            if not (linked_by_quote or hard_on_cand or cand_age <= 360.0 or strong_dm_callout):
+                return False
+
+        # Cooldown guard for repeated non-rogue comments on the same reply
+        checked_map = getattr(self, "_watchdog_checked", None)
+        if checked_map is None:
+            checked_map = {}
+            self._watchdog_checked = checked_map
+        is_explicit_tag_callout = callout_reason in ("quoted_leaked_tag", "callout_quoting_leak")
+        if (not hard_on_cand) and (not is_explicit_tag_callout):
+            if (time.time() - float(checked_map.get(cand_id, 0.0))) < 120.0:
+                return False
+
+        verdict = self.brain.evaluate_rogue_callout(
+            bot_reply_text=cand_text,
+            origin_msg_text=str(cand.get("incoming_text") or ""),
+            callout_text=raw_txt,
+            is_group=is_group,
+            sender=sender,
+        )
+        now_ts = time.time()
+        if len(checked_map) > 250:
+            cutoff = now_ts - 1800.0
+            for k in [k for k, v in checked_map.items() if v < cutoff]:
+                checked_map.pop(k, None)
+        checked_map[cand_id] = now_ts
+
+        if str(verdict.get("action") or "").upper() != "UNSEND":
+            print(f"   👀 [Rogue Watchdog] Kept reply #{cand_id} in '{contact}' ({verdict.get('reason')})")
+            return False
+
+        ok_d, d_err = self.bot.delete_message(cand_jid, cand_sent_id)
+        if not ok_d:
+            print(f"   ⚠️ [Rogue Watchdog] Auto-delete failed for #{cand_id} in '{contact}': {d_err}")
+            return False
+
+        db.mark_bot_reply_deleted(cand_id, auto=True)
+        reason_lbl = str(verdict.get("reason") or callout_reason)
+        record_activity(
+            "sys",
+            f"Auto-Undo -> {contact}",
+            f"{reason_lbl} | Trigger: {raw_txt[:60]} | Removed: {cand_text[:80]}",
+        )
+        AdminNotifier.queue_notification(
+            f"🛡️ *Auto-Deleted Rogue Reply* in *{contact}*\n"
+            f"Trigger ({sender}): \"{raw_txt[:90]}\"\n"
+            f"Removed: {cand_text[:140]}\n"
+            f"Check: `{reason_lbl}` via `{verdict.get('source', 'watchdog')}`",
+            meta={
+                "source_chat": contact,
+                "source_jid": cand_jid,
+                "is_group": bool(is_group),
+                "sender": sender,
+                "source_msg_id": str(m.get("id") or ""),
+                "source_text": raw_txt[:240],
+            },
+        )
+        print(
+            f"   🗑️ [Rogue Watchdog] AUTO-DELETED reply #{cand_id} in '{contact}' "
+            f"({reason_lbl}, trigger='{raw_txt[:50]}')"
+        )
+        return True
 
 
 MONITOR_HTML = """<!doctype html>

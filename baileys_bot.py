@@ -19,6 +19,7 @@ from PIL import Image
 
 from config import Config
 from human_pacer import HumanPacer
+from rogue_guard import strip_leaked_internal_tags, detect_hard_rogue_output
 
 
 def normalize_nigerian_phone_to_jid(raw_value: str) -> str:
@@ -433,34 +434,7 @@ class BaileysBot:
     @staticmethod
     def _strip_leaked_internal_tags(text: str) -> str:
         """Defense-in-depth outbound filter blocking leaked internal history/prompt brackets."""
-        if not text:
-            return ""
-        leaked_re = re.compile(
-            r"\[(?:quoting|replying\s+to|locked\s+quote\s+target|system\s+note|"
-            r"visual_analysis|video_analysis|audio_transcript|visual\s+memory[^\]]*|"
-            r"voice\s+note\s+transcript|video\s+memory[^\]]*|recent\s+image\s+visual\s+breakdown[^\]]*|"
-            r"recent\s+shared\s+link\s+memory)\s*:[^\]]*\]\s*:?\s*",
-            flags=re.IGNORECASE,
-        )
-        in_fence = False
-        cleaned = []
-        for ln in str(text).splitlines():
-            if ln.strip().startswith("```"):
-                in_fence = not in_fence
-                cleaned.append(ln)
-                continue
-            if in_fence:
-                cleaned.append(ln)
-                continue
-            cur = leaked_re.sub("", ln)
-            cur = re.sub(
-                r"\[(?:quoting|replying\s+to|locked\s+quote\s+target|system\s+note)\s*:[^\]]*$",
-                "",
-                cur,
-                flags=re.IGNORECASE,
-            )
-            cleaned.append(re.sub(r"[ \t]{2,}", " ", cur).rstrip())
-        return "\n".join(cleaned).strip()
+        return strip_leaked_internal_tags(text)
 
     def send_msg(
         self,
@@ -471,6 +445,7 @@ class BaileysBot:
         is_group: bool = False,
         expected_quote_text: str = None,
     ) -> bool:
+        self.last_sent_msg_id = ""
         if not text:
             return False
 
@@ -481,10 +456,25 @@ class BaileysBot:
             .replace("[PERSONAL_ALARM]", "")
             .strip()
         )
-        if clean_text and not clean_text.startswith("AUDIO::") and not clean_text.startswith("🚨 *UDO SYSTEM ALERT*"):
+        is_system_alert_msg = clean_text.startswith("🚨 *UDO SYSTEM ALERT*")
+        is_admin_chat = any(
+            a.lower() in (self.current_contact or "").lower() for a in getattr(Config, "ADMINS", [])
+        ) or is_system_alert_msg
+
+        if clean_text and not clean_text.startswith("AUDIO::") and not is_system_alert_msg:
             clean_text = self._strip_leaked_internal_tags(clean_text)
         if not clean_text:
             return False
+
+        if not is_admin_chat and not clean_text.startswith("AUDIO::"):
+            rogue_hit, rogue_reason = detect_hard_rogue_output(
+                clean_text,
+                allow_code_terms=("```" in clean_text),
+            )
+            if rogue_hit:
+                print(f"   🛑 [Rogue Guard] Blocked outbound WhatsApp send ({rogue_reason}): {clean_text[:90]}")
+                self._emit_activity("sys", self.current_contact or "Rogue Guard", f"Blocked rogue outbound ({rogue_reason}): {clean_text[:80]}")
+                return False
 
         if clean_text.startswith("AUDIO::"):
             filename = clean_text.split("::", 1)[1].strip()
@@ -493,10 +483,6 @@ class BaileysBot:
         if not self.current_jid:
             print("   ❌ [Baileys] Send failed: no active chat JID.")
             return False
-
-        is_admin_chat = any(
-            a.lower() in (self.current_contact or "").lower() for a in getattr(Config, "ADMINS", [])
-        ) or clean_text.startswith("🚨 *UDO SYSTEM ALERT*")
 
         if not is_admin_chat and self.should_abort_reply():
             print("   ✋ [Baileys] Aborted reply — owner already replied manually.")
@@ -538,7 +524,6 @@ class BaileysBot:
             else 0
         )
 
-        self.last_sent_msg_id = ""
         timeout_sec = max(20.0, (total_typing_ms / 1000.0) + 15.0)
         res = self._post(
             "/send-text",
@@ -783,6 +768,7 @@ class BaileysBot:
         is_group: bool = None,
         require_quote: bool = None,
         allow_same_chat: bool = False,
+        block_rogue: bool = False,
     ):
         """
         Sends a cross-chat message (or native WhatsApp quote-reply) directly to another contact
@@ -792,6 +778,14 @@ class BaileysBot:
         clean_text = self._strip_leaked_internal_tags(str(text or "").strip())
         if (not target_name and not target_jid_override) or not clean_text:
             return False, "", str(target_name or ""), "empty_target_or_text"
+        if block_rogue:
+            rogue_hit, rogue_reason = detect_hard_rogue_output(
+                clean_text,
+                allow_code_terms=("```" in clean_text),
+            )
+            if rogue_hit:
+                print(f"   🛑 [Rogue Guard] Blocked cross-chat send to '{target_name}' ({rogue_reason}): {clean_text[:90]}")
+                return False, "", str(target_name or ""), f"rogue_blocked:{rogue_reason}"
 
         target_jid = str(target_jid_override or "").strip()
         canonical_name = str(target_name or "").strip()

@@ -124,6 +124,7 @@ def deliver_generated_media(
             is_group=src_is_grp,
             require_quote=bool(src_is_grp and src_msg_id),
             allow_same_chat=bool(src_msg_id),
+            block_rogue=True,
         )
         if ok:
             handled_any = True
@@ -279,6 +280,7 @@ def deliver_generated_media(
             target_name,
             out_msg,
             current_chat_jid=current_jid,
+            block_rogue=True,
         )
         if ok:
             handled_any = True

@@ -2057,15 +2057,13 @@ class AIBrain:
                 if not re.search(pat, u_msg):
                     out = re.sub(pat, "", out)
 
-        # Strip leaked internal chat-history / prompt prefixes (e.g. "[Quoting: Young Dave|You?] no way")
-        # while preserving fenced code blocks (```...```) untouched.
-        leaked_tag_re = re.compile(
-            r"\[(?:quoting|replying\s+to|locked\s+quote\s+target|system\s+note|"
-            r"visual_analysis|video_analysis|audio_transcript|visual\s+memory[^\]]*|"
-            r"voice\s+note\s+transcript|video\s+memory[^\]]*|recent\s+image\s+visual\s+breakdown[^\]]*|"
-            r"recent\s+shared\s+link\s+memory)\s*:[^\]]*\]\s*:?\s*",
-            flags=re.IGNORECASE,
-        )
+        # Strip invisible bidi/control/replacement garbage (keep \u200D ZWJ for compound emojis)
+        out = re.sub(r"[\u200B\u200E\u200F\u202A-\u202E\uFEFF\uFFFD]", "", out)
+
+        # Strip leaked internal chat-history / prompt prefixes outside fenced code blocks
+        from rogue_guard import strip_leaked_internal_tags
+        out = strip_leaked_internal_tags(out)
+
         leading_media_re = re.compile(
             r"^(?:\[(?:image|photo|video)\s+attached\]|\[voice\s+note\]|\[sticker\])\s*:?\s*",
             flags=re.IGNORECASE,
@@ -2075,9 +2073,6 @@ class AIBrain:
             r"(?:whatsapp\s+reply|reply|response|udo|me|you)\s*:\s*)",
             flags=re.IGNORECASE,
         )
-
-        # Strip invisible bidi/control/replacement garbage (keep \u200D ZWJ for compound emojis)
-        out = re.sub(r"[\u200B\u200E\u200F\u202A-\u202E\uFEFF\uFFFD]", "", out)
 
         # Process lines outside fenced code blocks so code examples remain intact
         in_fence = False
@@ -2090,10 +2085,7 @@ class AIBrain:
             if in_fence:
                 cleaned_lines.append(ln.rstrip())
                 continue
-            cur = leaked_tag_re.sub("", ln)
-            # Run once more in case two tags were stacked back-to-back
-            cur = leaked_tag_re.sub("", cur)
-            cur = re.sub(r"\[(?:quoting|replying\s+to|locked\s+quote\s+target|system\s+note)\s*:[^\]]*$", "", cur, flags=re.IGNORECASE)
+            cur = ln
             if idx == 0 or not any(c.strip() for c in cleaned_lines):
                 while leading_media_re.match(cur):
                     cur = leading_media_re.sub("", cur, count=1)
@@ -4334,6 +4326,119 @@ class AIBrain:
                 continue
 
         return None
+
+    def evaluate_rogue_callout(
+        self,
+        bot_reply_text: str,
+        origin_msg_text: str,
+        callout_text: str,
+        is_group: bool = False,
+        sender: str = "",
+    ) -> dict:
+        """
+        Decides whether a recent sent bot reply genuinely glitched, leaked internal tags/errors,
+        broke character as an AI, or went to the wrong context when a contact calls it out.
+        Uses deterministic check first (0 API calls), then free Gemini Decision 2/1 lane
+        (~150ms, 200 RPM / 10k RPD per project), with a cautious Flash-Lite fallback.
+        Returns {'action': 'UNSEND'|'KEEP', 'confidence': float, 'reason': str, 'source': str}.
+        """
+        from rogue_guard import detect_hard_rogue_output
+
+        reply_s = str(bot_reply_text or "").strip()
+        origin_s = str(origin_msg_text or "").strip()
+        callout_s = str(callout_text or "").strip()
+        if not reply_s:
+            return {"action": "KEEP", "confidence": 0.0, "reason": "empty_reply", "source": "guard"}
+
+        hard_hit, hard_reason = detect_hard_rogue_output(
+            reply_s,
+            user_message=origin_s,
+            allow_code_terms=False,
+        )
+        if hard_hit:
+            return {"action": "UNSEND", "confidence": 1.0, "reason": hard_reason, "source": "deterministic"}
+
+        ctx_label = "WhatsApp group chat" if is_group else "WhatsApp DM"
+        who_label = str(sender or "contact").strip()[:60]
+        decision_input = (
+            f"Chat: {ctx_label} ({who_label})\n"
+            f"Original incoming message Udo replied to: {origin_s[:350] or '(unknown)'}\n"
+            f"Udo's sent WhatsApp reply: {reply_s[:450]}\n"
+            f"Contact's callout message right after: {callout_s[:280]}"
+        )
+        decision_instr = (
+            "Udo is an automated WhatsApp assistant replying as a young Nigerian guy named Daniel. "
+            "A contact just sent a message that sounds like a glitch, AI leak, or wrong-target callout. "
+            "Choose UNSEND ONLY if Udo's sent reply genuinely glitched (leaked brackets/tags/logs/errors, "
+            "exposed itself as an AI/bot/system prompt, echoed chat metadata, replied total nonsense "
+            "unrelated to the original message, or clearly went to the wrong person/chat). "
+            "Choose KEEP if Udo's sent reply is normal human-sounding chat, banter, slang, a joke, "
+            "or a reasonable answer and the contact is only teasing, reacting, or joking."
+        )
+        criteria = {
+            "UNSEND": (
+                "Udo's sent reply genuinely glitched, leaked internal tags/errors, sounded unmistakably "
+                "robotic/AI, or was completely off-target/nonsensical."
+            ),
+            "KEEP": (
+                "Udo's sent reply looks like normal human chat/banter/answer and should NOT be deleted."
+            ),
+        }
+
+        res = self.decide_choice(
+            text_input=decision_input,
+            instructions=decision_instr,
+            criteria=criteria,
+            task_label="Rogue Watchdog",
+        )
+        if res and res.get("choice"):
+            choice = str(res["choice"]).upper()
+            conf = float(res.get("confidence") or 0.0)
+            if choice == "UNSEND" and conf >= 0.72:
+                return {
+                    "action": "UNSEND",
+                    "confidence": conf,
+                    "reason": f"decision_unsend ({conf:.2f})",
+                    "source": str(res.get("model") or "gemini-decision"),
+                }
+            return {
+                "action": "KEEP",
+                "confidence": conf,
+                "reason": f"decision_{choice.lower()} ({conf:.2f})",
+                "source": str(res.get("model") or "gemini-decision"),
+            }
+
+        # Cautious fallback only if the Decision lane returned None
+        try:
+            prompt = (
+                f"{decision_input}\n\n"
+                f"{decision_instr}\n"
+                'Reply strictly as JSON: {"action":"UNSEND"|"KEEP","confidence":0.0}'
+            )
+            raw_fb = self.analyze_message_flash(prompt, task_label="Rogue Watchdog")
+            if raw_fb:
+                m_json = re.search(r"\{[^}]*\}", str(raw_fb))
+                if m_json:
+                    data = json.loads(m_json.group(0))
+                    act = str(data.get("action") or "KEEP").upper()
+                    conf = float(data.get("confidence") or 0.0)
+                    if act == "UNSEND" and conf >= 0.78:
+                        return {
+                            "action": "UNSEND",
+                            "confidence": conf,
+                            "reason": f"flash_unsend ({conf:.2f})",
+                            "source": "flash_fallback",
+                        }
+                    return {
+                        "action": "KEEP",
+                        "confidence": conf,
+                        "reason": f"flash_{act.lower()} ({conf:.2f})",
+                        "source": "flash_fallback",
+                    }
+        except Exception as e:
+            print(f"   ⚠️ [Rogue Watchdog] Fallback check failed: {e}")
+
+        return {"action": "KEEP", "confidence": 0.0, "reason": "watchdog_unavailable", "source": "fallback"}
 
     def _switch_agent_key_locked(self, key_idx: int) -> bool:
         """Switches the dedicated Antigravity Agent lane to key_idx. Caller holds self._agent_lock."""
@@ -9299,6 +9404,22 @@ class AIBrain:
 
             # --- SANITIZE LITE-MODEL ARTIFACTS (e.g. '</ُوا' or stray script glitches) ---
             reply_text = self._sanitize_model_output(reply_text, user_message=message)
+
+            # --- HARD ROGUE / LEAKED-TAG / API-ERROR BLOCKER (0 API CALLS) ---
+            if reply_text and not re.match(
+                r"^\s*\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|QUOTE_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD)\b",
+                reply_text,
+                re.IGNORECASE,
+            ):
+                from rogue_guard import detect_hard_rogue_output
+                _rogue_bad, _rogue_reason = detect_hard_rogue_output(
+                    reply_text,
+                    user_message=message,
+                    allow_code_terms=bool(is_admin or wants_full_detail or is_coding_or_assignment),
+                )
+                if _rogue_bad:
+                    print(f"   🛑 [Rogue Guard] Blocked unsafe reply pre-send ({_rogue_reason}): '{reply_text[:90]}'")
+                    return "[IGNORE]"
 
             # --- HARD FINANCIAL / ACCOUNT / PRICE GUARDRAIL (ZERO ACCOUNT REQUESTS OR FAKE FEES) ---
             guarded_text, fin_blocked, fin_reason = self._guard_financial_commitments(
