@@ -154,6 +154,7 @@ class AIBrain:
         self._usage_ctx = threading.local()
         self.on_token_usage = None       # optional callback(entry_dict) wired by main_baileys.py
         self.image_analysis_cache = {}
+        self.image_analysis_history = {}  # chat_name -> list[{"text", "saved_at", "sender"}] (max 2)
         self.last_image_cache = {}
         self.last_link_cache = {}
         self.last_audio_cache = {}
@@ -168,8 +169,32 @@ class AIBrain:
     def get_image_analysis(self, chat_name):
         return self.image_analysis_cache.get(chat_name)
 
-    def set_image_analysis(self, chat_name, analysis):
-        self.image_analysis_cache[chat_name] = analysis
+    def get_recent_image_analyses(self, chat_name, max_age_sec: int = 1200):
+        """Returns up to the last 2 recent visual memory dicts ([earlier, latest]) within max_age_sec."""
+        items = list(self.image_analysis_history.get(chat_name) or [])
+        now = time.time()
+        fresh = [
+            it for it in items
+            if isinstance(it, dict) and str(it.get("text") or "").strip() and (now - float(it.get("saved_at") or 0.0)) <= max_age_sec
+        ]
+        if not fresh:
+            latest = self.image_analysis_cache.get(chat_name)
+            if latest and str(latest).strip():
+                return [{"text": str(latest).strip(), "saved_at": now, "sender": ""}]
+        return fresh[-2:]
+
+    def set_image_analysis(self, chat_name, analysis, sender: str = ""):
+        clean = str(analysis or "").strip()
+        if not chat_name or not clean:
+            return
+        self.image_analysis_cache[chat_name] = clean
+        hist = list(self.image_analysis_history.get(chat_name) or [])
+        entry = {"text": clean, "saved_at": time.time(), "sender": str(sender or "").strip()}
+        if hist and str(hist[-1].get("text") or "").strip() == clean:
+            hist[-1] = entry
+        else:
+            hist.append(entry)
+        self.image_analysis_history[chat_name] = hist[-2:]
 
     def set_last_sent_pdf(self, chat_name, filename: str = "", title: str = "", content: str = ""):
         """Caches the content of the most recently sent PDF per chat (45m) so Udo remembers what it sent."""
@@ -2836,6 +2861,14 @@ class AIBrain:
         """Creates a cached Gemini v1beta client (60s for Transcribe/Decision, 150s for Antigravity Agent)."""
         return self._make_genai_client(api_key, timeout_ms=int(timeout_ms), api_version="v1beta")
 
+    @staticmethod
+    def _format_api_error(err, max_len: int = 420) -> str:
+        """Flattens whitespace and preserves enough of 429/quota errors to expose quotaId/limit/retryDelay."""
+        flat = re.sub(r"\s+", " ", str(err or "")).strip()
+        if len(flat) <= max_len:
+            return flat
+        return flat[:max_len] + "..."
+
     def _build_generate_config(
         self,
         model_name: str,
@@ -2844,6 +2877,7 @@ class AIBrain:
         deep_thinking: bool = False,
         include_thinking: bool = True,
         deep_work: bool = False,
+        image_reasoning: bool = False,
     ):
         """
         Builds a per-model GenerateContentConfig (used as fallback if a model lacks Interactions support)
@@ -2869,7 +2903,7 @@ class AIBrain:
             if low_m.startswith("gemma-4"):
                 t_level = "HIGH" if deep_work else "MINIMAL"
             elif "flash-lite" in low_m:
-                if deep_work:
+                if deep_work or image_reasoning:
                     t_level = "MEDIUM"
                 elif deep_thinking:
                     t_level = "LOW"
@@ -2909,6 +2943,7 @@ class AIBrain:
         deep_thinking: bool = False,
         include_thinking: bool = True,
         deep_work: bool = False,
+        image_reasoning: bool = False,
     ):
         """
         Builds plain-dict `generation_config` for the Interactions API (`client.interactions.create`).
@@ -2928,7 +2963,7 @@ class AIBrain:
             if low_m.startswith("gemma-4"):
                 t_level = "high" if deep_work else "minimal"
             elif "flash-lite" in low_m:
-                if deep_work:
+                if deep_work or image_reasoning:
                     t_level = "medium"
                 elif deep_thinking:
                     t_level = "low"
@@ -5212,11 +5247,11 @@ class AIBrain:
                         break
                     if is_g_quota:
                         cd = 3600.0 if any(tok in e_str for tok in ("404", "not found", "403", "daily", "perday")) else 45.0
-                        print(f"   ⚠️ [Gemma 4 Safety Net] {g_model} quota/unavailable on Key #{k_idx + 1}: {str(e)[:110]}")
+                        print(f"   ⚠️ [Gemma 4 Safety Net] {g_model} quota/unavailable on Key #{k_idx + 1}: {self._format_api_error(e, 420)}")
                         with self._gemma_lock:
                             self._gemma_pair_cooldown_until[(k_idx, m_idx)] = time.time() + cd
                         continue
-                    print(f"   ⚠️ [Gemma 4 Safety Net] {g_model} error on Key #{k_idx + 1}: {str(e)[:120]}")
+                    print(f"   ⚠️ [Gemma 4 Safety Net] {g_model} error on Key #{k_idx + 1}: {self._format_api_error(e, 240)}")
                     continue
 
         return None
@@ -5308,7 +5343,8 @@ class AIBrain:
 
             base_k = start_k if m_idx == 0 else home_k
             use_reply_reasoning = (not category) or (
-                str(category).strip().lower() in ("text_reply", "image_analysis", "audio_analysis", "video_analysis")
+                str(category).strip().lower()
+                in ("text_reply", "image_analysis", "cached_image_followup", "audio_analysis", "video_analysis")
             )
             lb_cfg = self._build_generate_config(
                 lb_model,
@@ -5316,12 +5352,14 @@ class AIBrain:
                 temperature=temperature,
                 deep_thinking=use_reply_reasoning,
                 deep_work=deep_work,
+                image_reasoning=bool(clean_images),
             )
             ix_cfg = self._build_interaction_generation_config(
                 lb_model,
                 temperature=temperature,
                 deep_thinking=use_reply_reasoning,
                 deep_work=deep_work,
+                image_reasoning=bool(clean_images),
             )
             lb_label = f"Flash-Lite:{category}" if category else "Tier-3 Emergency Lifeboat"
 
@@ -5398,17 +5436,18 @@ class AIBrain:
                         tok in e_str for tok in ("503", "504", "unavailable", "overloaded", "deadline_exceeded", "readtimeout", "timed out", "timeout")
                     )
                     if is_lb_overload:
-                        print(f"   ⚠️ [Tier-3 Lifeboat] {lb_model} global 503/504 on Key #{k_idx + 1}: {str(e)[:110]}")
+                        print(f"   ⚠️ [Tier-3 Lifeboat] {lb_model} global 503/504 on Key #{k_idx + 1}: {self._format_api_error(e, 240)}")
                         overloaded_models.add(m_idx)
                         with self._lifeboat_lock:
                             self._lifeboat_model_overload_until[m_idx] = time.time() + 60.0
                         break
                     if is_lb_quota:
                         cd = 3600.0 if any(tok in e_str for tok in ("404", "not found", "403", "daily", "perday")) else 45.0
+                        print(f"   ⚠️ [Tier-3 Lifeboat] {lb_model} quota/unavailable on Key #{k_idx + 1}: {self._format_api_error(e, 420)}")
                         with self._lifeboat_lock:
                             self._lifeboat_pair_cooldown_until[(k_idx, m_idx)] = time.time() + cd
                         continue
-                    print(f"   ⚠️ [Tier-3 Lifeboat] {lb_model} error on Key #{k_idx + 1}: {str(e)[:110]}")
+                    print(f"   ⚠️ [Tier-3 Lifeboat] {lb_model} error on Key #{k_idx + 1}: {self._format_api_error(e, 240)}")
                     continue
 
         return None
@@ -6220,7 +6259,8 @@ class AIBrain:
                         excluded_models=overloaded_models,
                     )
                     rot_ms = (time.perf_counter() - rot_t0) * 1000.0
-                    print(f"   ⚡ Error ({str(e)[:120]}) — rotated in {rot_ms:.2f}ms")
+                    err_detail = self._format_api_error(e, 420 if is_quota_429 else 220)
+                    print(f"   ⚡ Error ({err_detail}) — rotated in {rot_ms:.2f}ms")
                     if is_global_503 and len(overloaded_models) >= len(self.available_models):
                         print("   ⚡ All main Gemini models returned global 503/504 right now — handing off immediately to Gemma 4 safety net!")
                         return _try_gemma_overflow()
@@ -7860,7 +7900,7 @@ class AIBrain:
                         step2_rule = (
                             "2. IMMEDIATELY AFTER the closing ']' of [VISUAL_ANALYSIS: ...], on a new line, write ONLY your natural WhatsApp reply as Udo "
                             "reacting directly to the sharpest/funniest/most important line you just transcribed in [VISUAL_ANALYSIS] "
-                            "(no 'Reply:' label, no narration of UI icons, no dry Captain-Obvious filler)."
+                            "(no 'Reply:' label, no narration of UI icons, no dry Captain-Obvious filler; NEVER compare it to an 'old version'/'previous build' unless an earlier image is literally shown in memory above)."
                         )
                     gaming_card_note = (
                         "EFOOTBALL / GAMING CARD RULE: Pack-opening and player-reveal screens (e.g., eFootball reveals with a 'Skip' button) show "
@@ -7872,8 +7912,8 @@ class AIBrain:
                         f" [Photo Attached - {bare_img_intent_note}"
                         f"{gaming_card_note}"
                         "REQUIRED 2-STEP OUTPUT FORMAT (STRICT ORDER):\n"
-                        "1. ALWAYS START your output with the hidden visual memory tag: "
-                        "[VISUAL_ANALYSIS: Lead IMMEDIATELY with the core content — for WhatsApp/DM/SMS chat screenshots, transcribe EVERY visible message bubble word-for-word in chronological order with speaker side (e.g. 'Quoted: \"...\" | Other person (left/grey): \"What the hell is that\" | Sender (right/green): \"...\"') — NEVER summarize away blunt, funny, angry, sarcastic, or dramatic lines; for emails/notifications/docs/receipts, transcribe the exact subject/banner, sender/recipient names, full main message/body text, errors, numbers, and prices verbatim FIRST (DO NOT waste words listing phone status bar time, battery %, signal/Wi-Fi/4G icons, network speed, app toolbar arrows, or bottom navigation buttons unless directly relevant); for real-world photos/scenes, describe the main people, actions, objects, setting, and any visible text clearly.]\n"
+                        "1. ALWAYS START your output with the hidden visual memory tag (INSPECT ONLY THIS CURRENTLY ATTACHED IMAGE'S PIXELS — NEVER copy theme/colors/labels from earlier [Visual Memory] entries in HISTORY; for UI screenshots, determine light vs dark theme strictly from the actual background color, noting that a 'Dark' toggle button means it is currently LIGHT mode, and a 'Light' toggle button means it is currently DARK mode): "
+                        "[VISUAL_ANALYSIS: Lead IMMEDIATELY with the core content (plus accurate light/dark theme if it is a UI screenshot) — for WhatsApp/DM/SMS chat screenshots, transcribe EVERY visible message bubble word-for-word in chronological order with speaker side (e.g. 'Quoted: \"...\" | Other person (left/grey): \"What the hell is that\" | Sender (right/green): \"...\"') — NEVER summarize away blunt, funny, angry, sarcastic, or dramatic lines; for emails/notifications/docs/receipts, transcribe the exact subject/banner, sender/recipient names, full main message/body text, errors, numbers, and prices verbatim FIRST (DO NOT waste words listing phone status bar time, battery %, signal/Wi-Fi/4G icons, network speed, app toolbar arrows, or bottom navigation buttons unless directly relevant); for real-world photos/scenes, describe the main people, actions, objects, setting, and any visible text clearly.]\n"
                         f"{step2_rule}]"
                     )
 
@@ -7998,20 +8038,36 @@ class AIBrain:
 
         # --- FALLBACK VISUAL MEMORY LOOKUP IF RAW IMAGE IS NO LONGER IN RAM ---
         if not image_data and not youtube_url:
-            cached_vis = self.get_image_analysis(chat_name)
+            recent_vis_list = self.get_recent_image_analyses(chat_name, max_age_sec=1200)
+            cached_vis = recent_vis_list[-1]["text"] if recent_vis_list else self.get_image_analysis(chat_name)
             is_very_recent_dm_img = bool((not is_group) and img_saved_at > 0.0 and (time.time() - img_saved_at) < 600.0)
             if cached_vis and "[RECENT WHATSAPP VIDEO MEMORY" not in final_context_msg and "[WHATSAPP VIDEO WATCHED" not in final_context_msg and (
                 wants_full_detail
                 or wants_image_rescan
                 or is_very_recent_dm_img
-                or any(k in low_msg for k in ("image", "photo", "picture", "pic", "describe", "look at", "what's in", "wetin dey there", "show", "screen", "laptop", "banner", "front", "details", "scene", "summarize", "everything"))
+                or any(k in low_msg for k in ("image", "photo", "picture", "pic", "describe", "look at", "what's in", "wetin dey there", "show", "screen", "laptop", "banner", "front", "details", "scene", "summarize", "everything", "compare", "previous", "old one"))
             ):
-                print("   🖼️ [Visual Memory Activated] Answering from cached visual breakdown.")
-                final_context_msg += (
-                    f"\n\n[RECENT IMAGE VISUAL BREAKDOWN (FROM MEMORY)]:\n"
-                    f"{cached_vis}\n"
-                    f"(Use EVERY detail from this remembered visual breakdown without summarizing or omitting anything. DO NOT claim you cannot see it or ask them to re-send.)"
-                )
+                now_vis = time.time()
+                if len(recent_vis_list) >= 2:
+                    earlier_it, latest_it = recent_vis_list[-2], recent_vis_list[-1]
+                    e_mins = max(0, int((now_vis - float(earlier_it.get("saved_at") or now_vis)) // 60))
+                    l_mins = max(0, int((now_vis - float(latest_it.get("saved_at") or now_vis)) // 60))
+                    print("   🖼️ [Visual Memory Activated] Answering with BOTH earlier & latest visual breakdowns.")
+                    final_context_msg += (
+                        f"\n\n[EARLIER IMAGE VISUAL BREAKDOWN (Image 1, ~{e_mins}m ago)]:\n"
+                        f"{str(earlier_it.get('text') or '')[:1800]}\n\n"
+                        f"[LATEST IMAGE VISUAL BREAKDOWN (Image 2, ~{l_mins}m ago)]:\n"
+                        f"{str(latest_it.get('text') or '')[:1800]}\n"
+                        "(Use ONLY verified details literally stated above. When comparing, contrast Image 1 vs Image 2 accurately — DO NOT invent unseen UI bugs, old builds, or details missing from both breakdowns.)"
+                    )
+                else:
+                    print("   🖼️ [Visual Memory Activated] Answering from single cached visual breakdown.")
+                    final_context_msg += (
+                        f"\n\n[RECENT IMAGE VISUAL BREAKDOWN (ONLY 1 IMAGE IN MEMORY — NO EARLIER IMAGE PROVIDED)]:\n"
+                        f"{str(cached_vis)[:2000]}\n"
+                        "(Use verified details from this remembered visual breakdown without claiming you cannot see it. "
+                        "CRITICAL ANTI-BLUFF: NO earlier screenshot or 'previous build' is in memory above — if asked to compare it with an old/previous version, or asked 'which old one?' / 'how?', say honestly you only see this one screenshot and ask them to send the other one. NEVER invent fake comparisons or past bugs!)"
+                    )
 
         # --- RECENT SENT-PDF MEMORY (SO UDO REMEMBERS WHAT IT WROTE INSIDE PDFS IT JUST SENT) ---
         cached_sent_pdf = self.get_last_sent_pdf(chat_name)
@@ -8042,20 +8098,22 @@ class AIBrain:
                     "immediately recognize which item in YOUR PDF they mean and own the correction naturally without acting clueless or blindly agreeing with the wrong name.)"
                 )
 
-        # --- RETROSPECTIVE & VAGUE REFERENCE CONTEXT AWARENESS ---
+        # --- RETROSPECTIVE, COMPARISON & VAGUE REFERENCE CONTEXT AWARENESS ---
         retrospective_indicators = [
             "did you see the message", "did you see my message", "did you see what i sent",
             "you see the message", "you see what i sent", "check what i sent",
             "did you get my message", "did you read what i sent", "wetin i send yesterday",
             "message i sent yesterday", "message i sent earlier", "did you see that",
-            "you saw what i sent", "did you check what i sent"
+            "you saw what i sent", "did you check what i sent",
+            "compare it", "compare with", "previous one", "old one", "which old",
+            "before vs after", "old version", "previous build", "how did it",
         ]
         if any(rk in low_msg for rk in retrospective_indicators):
             final_context_msg += (
-                "\n[SYSTEM_NOTE: Context Awareness on Past Messages - The user is asking about a past message. "
-                "Check the conversation history carefully. If there are multiple past messages or if their reference is ambiguous, "
-                "DO NOT pretend or fabricate. Ask naturally in casual English which specific message or topic they are referring to "
-                "(e.g., 'which one specifically?', 'which message?', 'the one about what?').]"
+                "\n[SYSTEM_NOTE: Context Awareness on Past Messages / Comparisons - "
+                "Check the conversation history and visual memory carefully. If the referenced past message, earlier version, or bug is NOT literally shown above, "
+                "DO NOT pretend, fabricate comparisons, invent UI bugs, or double down on an earlier guess. "
+                "Own it honestly in one short casual line (e.g., 'my bad i was guessing, only saw this one', 'send the old one so i can compare', or 'which message specifically?').]"
             )
 
         # --- DOCUMENT HANDLING (PDF/DOCX) ---
@@ -8589,9 +8647,11 @@ class AIBrain:
             )
 
         priority_instr = (
-            "**FLOW & CORRECTIONS:** Respect HISTORY timestamps (acknowledge delays like 'since Thursday'), drop old self-excuses if topic shifted, and answer CURRENT MSG directly. "
+            "**FLOW, CORRECTIONS & ANTI-BLUFF:** Respect HISTORY timestamps (acknowledge delays like 'since Thursday'), drop old self-excuses if topic shifted, and answer CURRENT MSG directly. "
             "If the user points out a mistake or correction in your previous reply/list/PDF (e.g. 'you missed X', 'X not Y', 'they are in the main 11', 'where you failed'), "
-            "check HISTORY & PDF memory, own what you got wrong directly in 1 short human line, and NEVER blindly agree with the wrong item or act clueless."
+            "check HISTORY & PDF memory, own what you got wrong directly in 1 short human line, and NEVER blindly agree with the wrong item or act clueless. "
+            "CRITICAL ANTI-BLUFF: NEVER claim to remember an unshown 'previous build', 'old version', earlier screenshot, or past bug (like 'broken navigation tabs', 'overlapping tabs', 'glitching') unless literally present in HISTORY or visual memory above. "
+            "If asked to compare with something not provided (or asked 'which old one?' / 'how?' about a claim not backed by context), do NOT invent details or double down — own it straight in 1 casual line ('my bad i was guessing, only saw this one' / 'send the old one so i can compare')."
         )
 
         is_coding_or_assignment = self._is_coding_or_assignment(
@@ -8898,7 +8958,7 @@ class AIBrain:
                 visual_breakdown, full_span = self.extract_bracket_tag(reply_text, "VISUAL_ANALYSIS")
                 if visual_breakdown and full_span:
                     extracted_visual_breakdown = visual_breakdown
-                    self.set_image_analysis(chat_name, visual_breakdown)
+                    self.set_image_analysis(chat_name, visual_breakdown, sender=sender)
                     _vis_who = str(sender or chat_name or "").strip()
                     _vis_tag = f"[Visual Memory from {_vis_who}]" if _vis_who else "[Visual Memory]"
                     self.history.save_chat(chat_name, "System", f"{_vis_tag}: {visual_breakdown}")
@@ -8914,7 +8974,7 @@ class AIBrain:
                 print(f"   ⚠️ Visual analysis extraction note: {e}")
         elif reply_text and image_data is not None and wants_full_detail and "[CREATE_PDF:" not in reply_text.upper() and "[GENERATE_IMAGE:" not in reply_text.upper():
             # Cache rich full-detail direct visual replies too so later turns remember every single detail
-            self.set_image_analysis(chat_name, reply_text.strip())
+            self.set_image_analysis(chat_name, reply_text.strip(), sender=sender)
 
         # 1A. Bare-Screenshot Context Rescue & Anti-Captain-Obvious Guard (0 extra image tokens)
         if silent_media_only and image_data is not None:
