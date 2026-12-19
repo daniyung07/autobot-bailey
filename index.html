@@ -155,6 +155,179 @@
                   linear-gradient(180deg, rgba(3, 7, 11, 0.22) 0%, rgba(3, 7, 11, 0.08) 52%, rgba(3, 7, 11, 0.30) 100%);
     }
 
+    /* Per-pack ambient wash + glass tint harmonization (Emerald Mint remains default) */
+    body[data-bg-pack="sapphire"] {
+      --bg: #edf4fc;
+      --glass-sheen: linear-gradient(142deg, rgba(255, 255, 255, 0.56) 0%, rgba(255, 255, 255, 0.14) 38%, rgba(255, 255, 255, 0.02) 64%, rgba(37, 99, 235, 0.08) 100%);
+    }
+    body[data-bg-pack="sapphire"] .ambient-wash {
+      background: radial-gradient(120% 70% at 88% 4%, rgba(37, 99, 235, 0.12) 0%, transparent 55%),
+                  linear-gradient(180deg, rgba(237, 244, 252, 0.22) 0%, rgba(237, 244, 252, 0.08) 52%, rgba(232, 241, 252, 0.28) 100%);
+    }
+    body.dark[data-bg-pack="sapphire"] {
+      --bg: #02050b;
+      --glass-sheen: linear-gradient(142deg, rgba(255, 255, 255, 0.14) 0%, rgba(147, 197, 253, 0.05) 36%, rgba(255, 255, 255, 0.0) 62%, rgba(34, 211, 238, 0.07) 100%);
+      --glass-rim: rgba(219, 234, 254, 0.36);
+      --glass-rim-bottom: rgba(56, 189, 248, 0.14);
+    }
+    body.dark[data-bg-pack="sapphire"] .ambient-wash {
+      background: radial-gradient(120% 70% at 88% 4%, rgba(37, 99, 235, 0.16) 0%, transparent 55%),
+                  linear-gradient(180deg, rgba(2, 5, 11, 0.22) 0%, rgba(2, 5, 11, 0.08) 52%, rgba(2, 5, 11, 0.30) 100%);
+    }
+
+    body[data-bg-pack="sunset"] {
+      --bg: #fbf3ee;
+      --glass-sheen: linear-gradient(142deg, rgba(255, 255, 255, 0.58) 0%, rgba(255, 255, 255, 0.14) 38%, rgba(255, 255, 255, 0.02) 64%, rgba(245, 158, 11, 0.09) 100%);
+    }
+    body[data-bg-pack="sunset"] .ambient-wash {
+      background: radial-gradient(120% 70% at 88% 4%, rgba(245, 158, 11, 0.12) 0%, transparent 55%),
+                  linear-gradient(180deg, rgba(251, 243, 238, 0.22) 0%, rgba(251, 243, 238, 0.08) 52%, rgba(249, 238, 233, 0.28) 100%);
+    }
+    body.dark[data-bg-pack="sunset"] {
+      --bg: #080405;
+      --glass-sheen: linear-gradient(142deg, rgba(255, 255, 255, 0.14) 0%, rgba(253, 186, 116, 0.05) 36%, rgba(255, 255, 255, 0.0) 62%, rgba(244, 63, 94, 0.08) 100%);
+      --glass-rim: rgba(255, 237, 213, 0.34);
+      --glass-rim-bottom: rgba(251, 113, 133, 0.14);
+    }
+    body.dark[data-bg-pack="sunset"] .ambient-wash {
+      background: radial-gradient(120% 70% at 88% 4%, rgba(245, 158, 11, 0.14) 0%, transparent 55%),
+                  linear-gradient(180deg, rgba(8, 4, 5, 0.22) 0%, rgba(8, 4, 5, 0.08) 52%, rgba(8, 4, 5, 0.30) 100%);
+    }
+
+    body[data-bg-pack="violet"] {
+      --bg: #f3f1fb;
+      --glass-sheen: linear-gradient(142deg, rgba(255, 255, 255, 0.56) 0%, rgba(255, 255, 255, 0.14) 38%, rgba(255, 255, 255, 0.02) 64%, rgba(139, 92, 246, 0.08) 100%);
+    }
+    body[data-bg-pack="violet"] .ambient-wash {
+      background: radial-gradient(120% 70% at 88% 4%, rgba(139, 92, 246, 0.12) 0%, transparent 55%),
+                  linear-gradient(180deg, rgba(243, 241, 251, 0.22) 0%, rgba(243, 241, 251, 0.08) 52%, rgba(238, 237, 249, 0.28) 100%);
+    }
+    body.dark[data-bg-pack="violet"] {
+      --bg: #06040d;
+      --glass-sheen: linear-gradient(142deg, rgba(255, 255, 255, 0.14) 0%, rgba(221, 214, 254, 0.05) 36%, rgba(255, 255, 255, 0.0) 62%, rgba(56, 189, 248, 0.07) 100%);
+      --glass-rim: rgba(237, 233, 254, 0.36);
+      --glass-rim-bottom: rgba(167, 139, 250, 0.16);
+    }
+    body.dark[data-bg-pack="violet"] .ambient-wash {
+      background: radial-gradient(120% 70% at 88% 4%, rgba(139, 92, 246, 0.16) 0%, transparent 55%),
+                  linear-gradient(180deg, rgba(6, 4, 13, 0.22) 0%, rgba(6, 4, 13, 0.08) 52%, rgba(6, 4, 13, 0.30) 100%);
+    }
+
+    body[data-bg-pack="titanium"] {
+      --bg: #f1f3f5;
+      --glass-sheen: linear-gradient(142deg, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0.16) 38%, rgba(255, 255, 255, 0.02) 64%, rgba(100, 116, 139, 0.06) 100%);
+    }
+    body[data-bg-pack="titanium"] .ambient-wash {
+      background: radial-gradient(120% 70% at 88% 4%, rgba(148, 163, 184, 0.14) 0%, transparent 55%),
+                  linear-gradient(180deg, rgba(241, 243, 245, 0.20) 0%, rgba(241, 243, 245, 0.06) 52%, rgba(235, 238, 242, 0.26) 100%);
+    }
+    body.dark[data-bg-pack="titanium"] {
+      --bg: #07080a;
+      --glass-sheen: linear-gradient(142deg, rgba(255, 255, 255, 0.15) 0%, rgba(226, 232, 240, 0.05) 36%, rgba(255, 255, 255, 0.0) 62%, rgba(148, 163, 184, 0.06) 100%);
+      --glass-rim: rgba(241, 245, 249, 0.34);
+      --glass-rim-bottom: rgba(148, 163, 184, 0.14);
+    }
+    body.dark[data-bg-pack="titanium"] .ambient-wash {
+      background: radial-gradient(120% 70% at 88% 4%, rgba(203, 213, 225, 0.12) 0%, transparent 55%),
+                  linear-gradient(180deg, rgba(7, 8, 10, 0.20) 0%, rgba(7, 8, 10, 0.06) 52%, rgba(7, 8, 10, 0.28) 100%);
+    }
+
+    /* Nano Banana Parallax Background Picker */
+    .bg-theme-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+      gap: 0.65rem;
+      margin-top: 0.8rem;
+    }
+    .bg-theme-card {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 0.42rem;
+      padding: 0.42rem;
+      border-radius: 14px;
+      border: 1px solid var(--border-strong);
+      background: rgba(255, 255, 255, 0.22);
+      color: var(--text);
+      text-align: left;
+      cursor: pointer;
+      transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.22s ease, box-shadow 0.22s ease;
+    }
+    body.dark .bg-theme-card {
+      background: rgba(15, 23, 32, 0.42);
+    }
+    .bg-theme-card:hover {
+      transform: translateY(-2px);
+    }
+    .bg-theme-card.active {
+      border-color: var(--green);
+      box-shadow: 0 0 0 2px var(--green-soft), 0 8px 20px rgba(0, 0, 0, 0.16);
+    }
+    .bg-theme-preview {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 9 / 12;
+      border-radius: 10px;
+      overflow: hidden;
+      background: #06090e;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+    }
+    .bg-theme-preview img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      pointer-events: none;
+    }
+    .bg-theme-preview .prev-mid-dark { mix-blend-mode: screen; opacity: 0.92; }
+    .bg-theme-preview .prev-mid-light { mix-blend-mode: multiply; opacity: 0.92; }
+    .bg-theme-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.3rem;
+      padding: 0 0.12rem;
+    }
+    .bg-theme-name {
+      font-size: 0.78rem;
+      font-weight: 700;
+      line-height: 1.2;
+      color: var(--text);
+    }
+    .bg-theme-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 999px;
+      flex: 0 0 auto;
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.55);
+    }
+    .bg-theme-sub {
+      font-size: 0.68rem;
+      color: var(--muted);
+      padding: 0 0.12rem 0.1rem;
+      line-height: 1.25;
+    }
+    .bg-theme-check {
+      position: absolute;
+      top: 0.68rem;
+      right: 0.68rem;
+      width: 20px;
+      height: 20px;
+      border-radius: 999px;
+      background: var(--green);
+      color: #fff;
+      font-size: 0.7rem;
+      font-weight: 800;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
+    }
+    .bg-theme-card.active .bg-theme-check {
+      display: flex;
+    }
+
     header {
       position: sticky;
       top: 0;
@@ -2518,6 +2691,17 @@
         <section class="card">
           <div class="card-head">
             <div>
+              <h2>Background Design</h2>
+              <p class="sub">Pick a 3-layer Nano Banana parallax glass backdrop (each design has matching Light &amp; Dark artwork).</p>
+            </div>
+            <span id="bg-theme-badge" class="badge ok">Emerald Mint</span>
+          </div>
+          <div id="bg-theme-grid" class="bg-theme-grid" role="radiogroup" aria-label="Parallax background design"></div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <div>
               <h2>WhatsApp Connection &amp; Mode</h2>
               <p id="settings-device-status" class="sub">Checking WhatsApp link status...</p>
             </div>
@@ -3705,6 +3889,87 @@
       return 'light';
     }
 
+    const BG_THEMES = [
+      { id: 'emerald',  prefix: 'udo',      name: 'Emerald Mint',        sub: 'Signature jade glass',      dot: 'linear-gradient(135deg,#10b981,#22d3ee)', lightBg: '#e7f4f1', darkBg: '#03070b' },
+      { id: 'sapphire', prefix: 'sapphire', name: 'Obsidian Sapphire',   sub: 'Electric cobalt & frost',   dot: 'linear-gradient(135deg,#2563eb,#22d3ee)', lightBg: '#edf4fc', darkBg: '#02050b' },
+      { id: 'sunset',   prefix: 'sunset',   name: 'Solar Sunset',        sub: 'Amber gold & rose quartz',  dot: 'linear-gradient(135deg,#f59e0b,#f43f5e)', lightBg: '#fbf3ee', darkBg: '#080405' },
+      { id: 'violet',   prefix: 'violet',   name: 'Cyber Violet',        sub: 'Amethyst & cyan prism',     dot: 'linear-gradient(135deg,#8b5cf6,#38bdf8)', lightBg: '#f3f1fb', darkBg: '#06040d' },
+      { id: 'titanium', prefix: 'titanium', name: 'Monochrome Titanium', sub: 'Brushed silver & quartz',   dot: 'linear-gradient(135deg,#94a3b8,#e2e8f0)', lightBg: '#f1f3f5', darkBg: '#07080a' }
+    ];
+
+    function getBgThemeMeta(id) {
+      const key = String(id || '').trim().toLowerCase();
+      return BG_THEMES.find((t) => t.id === key) || BG_THEMES[0];
+    }
+
+    function detectInitialBgTheme() {
+      try {
+        const saved = String(localStorage.getItem('bailey_bg_theme') || '').trim().toLowerCase();
+        if (BG_THEMES.some((t) => t.id === saved)) return saved;
+      } catch (e) {}
+      return 'emerald';
+    }
+
+    function swapParallaxStackSources(prefix) {
+      const imgNodes = document.querySelectorAll('.ambient-layer[src*="/assets/parallax/"], .parallax-layer[src*="/assets/parallax/"]');
+      const re = /\/assets\/parallax\/(?:udo|sapphire|sunset|violet|titanium)(_(?:light_)?(?:bg|mid|fg)\.webp)(?:\?.*)?$/i;
+      imgNodes.forEach((img) => {
+        const cur = img.getAttribute('src') || '';
+        const m = cur.match(re);
+        if (m) {
+          const next = '/assets/parallax/' + prefix + m[1];
+          if (cur !== next) img.setAttribute('src', next);
+        }
+      });
+    }
+
+    function renderBgThemePicker() {
+      const grid = document.getElementById('bg-theme-grid');
+      if (!grid) return;
+      const activeId = getBgThemeMeta(document.body.getAttribute('data-bg-pack')).id;
+      const dark = document.body.classList.contains('dark');
+      const badge = document.getElementById('bg-theme-badge');
+      if (badge) badge.textContent = getBgThemeMeta(activeId).name;
+      const midCls = dark ? 'prev-mid-dark' : 'prev-mid-light';
+      grid.innerHTML = BG_THEMES.map((t) => {
+        const isActive = t.id === activeId;
+        const bgSrc = '/assets/parallax/' + t.prefix + (dark ? '_bg.webp' : '_light_bg.webp');
+        const midSrc = '/assets/parallax/' + t.prefix + (dark ? '_mid.webp' : '_light_mid.webp');
+        const fgSrc = '/assets/parallax/' + t.prefix + (dark ? '_fg.webp' : '_light_fg.webp');
+        return `
+          <button type="button" class="bg-theme-card${isActive ? ' active' : ''}" role="radio" aria-checked="${isActive ? 'true' : 'false'}" onclick="applyBgTheme('${t.id}')">
+            <div class="bg-theme-preview" style="background:${dark ? t.darkBg : t.lightBg};">
+              <img src="${bgSrc}" alt="" loading="lazy" decoding="async" />
+              <img class="${midCls}" src="${midSrc}" alt="" loading="lazy" decoding="async" />
+              <img class="${midCls}" src="${fgSrc}" alt="" loading="lazy" decoding="async" />
+            </div>
+            <span class="bg-theme-check" aria-hidden="true">&#10003;</span>
+            <div class="bg-theme-meta">
+              <span class="bg-theme-name">${t.name}</span>
+              <span class="bg-theme-dot" style="background:${t.dot};"></span>
+            </div>
+            <div class="bg-theme-sub">${t.sub}</div>
+          </button>`;
+      }).join('');
+    }
+
+    function applyBgTheme(id, opts = {}) {
+      const theme = getBgThemeMeta(id);
+      document.body.setAttribute('data-bg-pack', theme.id);
+      swapParallaxStackSources(theme.prefix);
+      const dark = document.body.classList.contains('dark');
+      const metaTheme = document.getElementById('meta-theme-color');
+      if (metaTheme) metaTheme.setAttribute('content', dark ? theme.darkBg : theme.lightBg);
+      try { localStorage.setItem('bailey_bg_theme', theme.id); } catch (e) {}
+      renderBgThemePicker();
+      if (typeof scheduleParallaxUpdate === 'function') {
+        scheduleParallaxUpdate();
+      }
+      if (!opts.silent && typeof showToast === 'function') {
+        showToast('Background: ' + theme.name);
+      }
+    }
+
     function applyTheme(mode, opts = {}) {
       const dark = String(mode || '').toLowerCase() === 'dark';
       const animate = opts.animate !== false;
@@ -3720,8 +3985,9 @@
       if (themeBtn) themeBtn.textContent = label;
       const setThemeBtn = document.getElementById('btn-settings-theme');
       if (setThemeBtn) setThemeBtn.textContent = label;
+      const activePack = getBgThemeMeta(document.body.getAttribute('data-bg-pack') || detectInitialBgTheme());
       const metaTheme = document.getElementById('meta-theme-color');
-      if (metaTheme) metaTheme.setAttribute('content', dark ? '#070d11' : '#f3f6f5');
+      if (metaTheme) metaTheme.setAttribute('content', dark ? activePack.darkBg : activePack.lightBg);
       try { localStorage.setItem('bailey_theme', dark ? 'dark' : 'light'); } catch (e) {}
       if (syncNative) {
         try {
@@ -3730,6 +3996,7 @@
           }
         } catch (e) {}
       }
+      renderBgThemePicker();
       if (typeof scheduleParallaxUpdate === 'function') {
         scheduleParallaxUpdate();
       }
@@ -3745,6 +4012,7 @@
       }
     } catch (e) {}
     applyTheme(detectInitialTheme(), { animate: false, syncNative: false });
+    applyBgTheme(detectInitialBgTheme(), { silent: true });
 
     function toggleTheme() {
       const next = document.body.classList.contains('dark') ? 'light' : 'dark';
