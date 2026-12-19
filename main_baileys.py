@@ -564,6 +564,26 @@ class UdoBaileysProcessor:
         self._seen_edits = set()
         self._seen_calls = set()
         self._last_call_followup_at = {}
+        self._last_summary_check = {}
+
+    def _maybe_compress_chat_history(self, chat_name: str, is_group: bool = False):
+        if not chat_name or not getattr(self, "brain", None):
+            return
+        if not hasattr(self.brain, "compress_chat_history"):
+            return
+        key = f"{'g' if is_group else 'd'}:{str(chat_name).strip().lower()}"
+        now = time.time()
+        with self._lock:
+            last_chk = float(self._last_summary_check.get(key, 0.0))
+            if (now - last_chk) < 1800.0:  # Check at most once per 30m; DB enforces 24h cooldown
+                return
+            self._last_summary_check[key] = now
+        threading.Thread(
+            target=self.brain.compress_chat_history,
+            args=(chat_name,),
+            kwargs={"is_group": bool(is_group)},
+            daemon=True,
+        ).start()
 
     def _flush_admin_notifications_safe(self):
         if pause_mode in ("keyboard", "monitor"):
@@ -1761,7 +1781,7 @@ class UdoBaileysProcessor:
                     is_vip_instant_bypass = True
             except Exception:
                 pass
-            if not (is_vip_instant_bypass or (is_group and allow_mention_bypass and is_direct_ping)):
+            if not (is_vip_instant_bypass or (is_group and bool(ev.get("is_archived_group"))) or (is_group and allow_mention_bypass and is_direct_ping)):
                 contact = ev.get("contact") or chat_jid
                 if not is_group:
                     contact = _resolve_friendly_identity(
@@ -1802,8 +1822,9 @@ class UdoBaileysProcessor:
                     )
                 print(f"   ✋ [Manual Cooldown] Stepping back in '{contact}' ({int(rem_takeover)}s left).")
                 return
-            ev["_bypass_cooldown"] = True
-            print(f"   🎯 [Cooldown Bypass] Direct @mention/reply in '{ev.get('contact') or chat_jid}' — letting Udo reply!")
+            if not (is_group and bool(ev.get("is_archived_group"))):
+                ev["_bypass_cooldown"] = True
+                print(f"   🎯 [Cooldown Bypass] Direct @mention/reply in '{ev.get('contact') or chat_jid}' — letting Udo reply!")
 
         wait_sec = self.group_burst_window if is_group else self.dm_burst_window
 
@@ -1864,6 +1885,7 @@ class UdoBaileysProcessor:
         first = events[0]
         is_group = bool(first.get("is_group"))
         is_restricted = bool(first.get("is_restricted_group"))
+        is_archived = bool(first.get("is_archived_group"))
         resolved_chat_jid = first.get("resolved_chat_jid") or chat_jid
         batch_received_at = min(float(e.get("_received_at") or time.time()) for e in events)
 
@@ -2000,6 +2022,57 @@ class UdoBaileysProcessor:
             return
 
         self.brain.history.backfill_history(contact, history_entries)
+
+        if is_group:
+            # Summarize active, quiet, and archived groups asynchronously (Gemma 4 -> Flash-Lite, 24h DB cooldown, 0 flagship burn)
+            self._maybe_compress_chat_history(contact, is_group=True)
+
+        if is_group and is_archived:
+            vo_alerted = False
+            for m in msgs_to_process:
+                m_txt = str(m.get("text") or "")
+                m_low = m_txt.lower()
+                m_type = str(m.get("media_type") or "").strip().lower()
+                if m_type == "viewonce" or "[view once" in m_low:
+                    is_fwd_vo = "[view once forwarded" in m_low
+                    vo_file = str(m.get("view_once_file_path") or "").strip()
+                    vo_inner = str(m.get("view_once_inner_type") or "").strip().lower()
+                    vo_ptt = bool(m.get("view_once_ptt", False))
+                    status_note = (
+                        "✅ *Opened copy delivered here (backed up to self-chat).* _Swipe-reply *analyze* for full breakdown (0 tokens until asked)._"
+                        if (is_fwd_vo and vo_file)
+                        else (
+                            "✅ *Opened copy forwarded to your WhatsApp self-chat.*"
+                            if is_fwd_vo
+                            else "⚠️ WhatsApp withheld View Once media on this Web session — open WhatsApp on your phone to view."
+                        )
+                    )
+                    vo_meta = {
+                        "source_chat": contact,
+                        "source_jid": resolved_chat_jid or chat_jid,
+                        "is_group": True,
+                        "sender": m.get("sender") or "Someone",
+                        "source_msg_id": m.get("id") or "",
+                        "source_text": str(m.get("raw_text") or m_txt)[:240],
+                    }
+                    if is_fwd_vo and vo_file:
+                        vo_meta["media_file"] = vo_file
+                        vo_meta["media_type"] = vo_inner
+                        vo_meta["media_as_ptt"] = vo_ptt
+                    AdminNotifier.queue_notification(
+                        f"{'🔓' if is_fwd_vo else '🙈'} *View Once (Archived Group '{contact}')*\n"
+                        f"From: *{m.get('sender') or 'Someone'}*\n"
+                        f"Msg: \"{m_txt[:140]}\"\n"
+                        f"{status_note}\n\n"
+                        f"🗄️ _Archived group: no analysis, no reply sent._",
+                        meta=vo_meta,
+                    )
+                    record_activity("sys", contact, f"🗄️ View Once captured in archived group from {m.get('sender') or 'Someone'}")
+                    vo_alerted = True
+            if vo_alerted:
+                AdminNotifier.process_notifications(self.bot)
+            print(f"   🗄️ Group '{contact}' is archived. Saved chat history (no analysis, no replies).")
+            return
 
         # If owner manually replied AFTER this message arrived, always stop (no double-reply!).
         # If only a prior cooldown timer is still ticking, allow direct group @mentions/replies through.

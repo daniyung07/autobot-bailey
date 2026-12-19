@@ -232,9 +232,48 @@ const recentBotSends = [];              // { keys: Set<string>, text: string, ts
 const lastManualOwnerReplyByChat = new Map(); // normalized key -> epoch ms
 const contactNameByJid = new Map();     // normalized jid -> best known display name
 const lidToPhoneMap = new Map();        // lid jid or lid digits -> normalized phone jid
-const groupMetaCache = new Map();       // groupJid -> { subject, announce, fetchedAt }
+const groupMetaCache = new Map();       // groupJid -> { subject, announce, archived, fetchedAt }
+const archivedChatJids = new Set();     // normalized chat/group JIDs currently archived on WhatsApp
 const typingStateByChat = new Map();    // chatJid -> { typing: bool, updatedAt: ms, participant: string }
 let socketOnlineSinceMs = 0;
+
+function extractArchivedFlag(chatObj) {
+  if (!chatObj || typeof chatObj !== "object") return null;
+  if (typeof chatObj.archived === "boolean") return chatObj.archived;
+  if (typeof chatObj.archive === "boolean") return chatObj.archive;
+  return null;
+}
+
+function isChatArchived(rawJid) {
+  if (!rawJid) return false;
+  const s = String(rawJid).trim();
+  const norm = jidNormalizedUser(s) || s;
+  if (archivedChatJids.has(norm) || archivedChatJids.has(s)) return true;
+  const gMeta = groupMetaCache.get(norm) || groupMetaCache.get(s);
+  return Boolean(gMeta && gMeta.archived === true);
+}
+
+function setChatArchived(rawJid, archivedVal) {
+  if (!rawJid || typeof archivedVal !== "boolean") return false;
+  const s = String(rawJid).trim();
+  const norm = jidNormalizedUser(s) || s;
+  const prev = archivedChatJids.has(norm);
+  if (archivedVal) archivedChatJids.add(norm);
+  else archivedChatJids.delete(norm);
+  const gMeta = groupMetaCache.get(norm);
+  if (gMeta) {
+    groupMetaCache.set(norm, { ...gMeta, archived: archivedVal });
+  }
+  if (prev !== archivedVal) {
+    if (norm.endsWith("@g.us")) {
+      const lbl = gMeta?.subject || norm;
+      log("%s group detected: %s", archivedVal ? "🗄️ Archived" : "📤 Unarchived", lbl);
+    }
+    scheduleSaveDirectory();
+    return true;
+  }
+  return false;
+}
 
 function pruneOldVideos(maxKeep = 25) {
   try {
@@ -496,19 +535,26 @@ function loadPersistentDirectory() {
     for (const [jid, name] of Object.entries(data?.contacts || {})) {
       if (jid && name) contactNameByJid.set(jid, String(name));
     }
+    for (const rawArchived of data?.archived_chats || []) {
+      if (rawArchived) archivedChatJids.add(String(rawArchived));
+    }
     for (const [jid, meta] of Object.entries(data?.groups || {})) {
       if (jid && meta?.subject) {
+        const isArch = Boolean(meta.archived || archivedChatJids.has(jid));
+        if (isArch) archivedChatJids.add(jid);
         groupMetaCache.set(jid, {
           subject: String(meta.subject),
           announce: Boolean(meta.announce),
+          archived: isArch,
           fetchedAt: Number(meta.fetchedAt || 0),
         });
       }
     }
     log(
-      "Loaded persistent directory (%d contacts, %d groups).",
+      "Loaded persistent directory (%d contacts, %d groups, %d archived).",
       contactNameByJid.size,
-      groupMetaCache.size
+      groupMetaCache.size,
+      archivedChatJids.size
     );
   } catch {}
 }
@@ -522,6 +568,7 @@ function scheduleSaveDirectory() {
         updated_at: new Date().toISOString(),
         contacts: Object.fromEntries(contactNameByJid.entries()),
         groups: Object.fromEntries(groupMetaCache.entries()),
+        archived_chats: Array.from(archivedChatJids.values()),
       };
       const tmp = `${DIR_FILE}.tmp.${process.pid}`;
       fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), "utf8");
@@ -2068,13 +2115,14 @@ async function resolveGroupMeta(sock, groupJid) {
     const entry = {
       subject: String(meta?.subject || groupJid),
       announce: Boolean(meta?.announce),
+      archived: isChatArchived(groupJid),
       fetchedAt: Date.now(),
     };
     groupMetaCache.set(groupJid, entry);
     scheduleSaveDirectory();
     return entry;
   } catch {
-    return cached || { subject: groupJid, announce: false, fetchedAt: 0 };
+    return cached || { subject: groupJid, announce: false, archived: isChatArchived(groupJid), fetchedAt: 0 };
   }
 }
 
@@ -2083,9 +2131,11 @@ async function refreshGroupsDirectory(sock) {
     const groups = await sock.groupFetchAllParticipating();
     for (const [jid, meta] of Object.entries(groups || {})) {
       const norm = jidNormalizedUser(jid) || jid;
+      const prev = groupMetaCache.get(norm);
       groupMetaCache.set(norm, {
         subject: String(meta?.subject || norm),
         announce: Boolean(meta?.announce),
+        archived: Boolean(prev?.archived || isChatArchived(norm)),
         fetchedAt: Date.now(),
       });
     }
@@ -2385,6 +2435,7 @@ function startControlServer() {
           name: meta.subject,
           is_group: true,
           announce: meta.announce,
+          archived: Boolean(meta.archived || isChatArchived(jid)),
         }));
         return sendJson(res, 200, { ok: true, contacts, groups });
       }
@@ -3179,6 +3230,19 @@ async function startSocket() {
     }
   });
 
+  sock.ev.on("chats.upsert", (chats) => {
+    for (const ch of chats || []) {
+      const archVal = extractArchivedFlag(ch);
+      if (ch?.id && archVal !== null) setChatArchived(ch.id, archVal);
+    }
+  });
+  sock.ev.on("chats.update", (updates) => {
+    for (const ch of updates || []) {
+      const archVal = extractArchivedFlag(ch);
+      if (ch?.id && archVal !== null) setChatArchived(ch.id, archVal);
+    }
+  });
+
   // Filtered 48-hour silent history backfill (no auto-replies!)
   sock.ev.on("messaging-history.set", async ({ contacts, chats, messages }) => {
     try {
@@ -3187,10 +3251,15 @@ async function startSocket() {
         if (c?.id && best) rememberContact(c.id, best, Boolean(c?.name));
       }
       for (const ch of chats || []) {
+        const archVal = extractArchivedFlag(ch);
+        if (ch?.id && archVal !== null) setChatArchived(ch.id, archVal);
         if (ch?.id?.endsWith("@g.us") && ch?.name) {
-          groupMetaCache.set(jidNormalizedUser(ch.id) || ch.id, {
+          const normCh = jidNormalizedUser(ch.id) || ch.id;
+          const prevCh = groupMetaCache.get(normCh);
+          groupMetaCache.set(normCh, {
             subject: String(ch.name),
-            announce: false,
+            announce: Boolean(prevCh?.announce),
+            archived: archVal !== null ? archVal : Boolean(prevCh?.archived || isChatArchived(normCh)),
             fetchedAt: Date.now(),
           });
         } else if (ch?.id && ch?.name) {
@@ -3923,10 +3992,12 @@ async function startSocket() {
 
         let contactName = "";
         let isRestrictedGroup = false;
+        let isArchivedGroup = false;
         if (isGroup) {
           const gMeta = await resolveGroupMeta(sock, chatJid);
           contactName = gMeta.subject || chatJid;
           isRestrictedGroup = Boolean(gMeta.announce);
+          isArchivedGroup = Boolean(gMeta.archived || isChatArchived(chatJid) || isChatArchived(resolvedChatJid));
         } else {
           contactName =
             contactNameByJid.get(normSenderJid) ||
@@ -4281,6 +4352,7 @@ async function startSocket() {
           sender: senderName,
           is_group: isGroup,
           is_restricted_group: isRestrictedGroup,
+          is_archived_group: isArchivedGroup,
           msg_id: msg.key.id || "",
           timestamp_epoch: msgTs,
           text,

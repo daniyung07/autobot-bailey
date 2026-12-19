@@ -7280,9 +7280,9 @@ class AIBrain:
                 pass
         return None
 
-    # --- NEW: MEMORY COMPRESSION FEATURE (FLASH POWERED) ---
-    def compress_chat_history(self, chat_name):
-        """Reads the full log file, summarizes it via Flash, and stores in DB with a 24h cooldown."""
+    # --- NEW: MEMORY COMPRESSION FEATURE (GEMMA 4 -> FLASH-LITE, ZERO FLAGSHIP BURN) ---
+    def compress_chat_history(self, chat_name, is_group=False):
+        """Reads the full log file, summarizes it via Gemma 4 (or Flash-Lite fallback, zero flagship burn), and stores in DB with a 24h cooldown."""
         try:
             # 1. 24-hour Cooldown Check
             summary, last_updated = self.history.db.get_chat_summary(chat_name)
@@ -7301,7 +7301,7 @@ class AIBrain:
             if not Config.ALL_KEYS:
                 return
 
-            print(f"   🗜️ Compressing Memory for {chat_name} (via Gemma 4 Offload)...")
+            print(f"   🗜️ Compressing Memory for {chat_name} ({'Group' if is_group else 'DM'}, via Gemma 4 Offload)...")
 
             prompt = (
                 f"**SYSTEM TASK: MEMORY COMPRESSION**\n"
@@ -7311,10 +7311,16 @@ class AIBrain:
                 f"*** RAW LOG ***\n{raw_log[-5000:]}"  # Limit to last 5000 chars to save tokens
             )
 
-            # Priority #1: Gemma 4 (86,400 RPD free pool — zero flagship Gemini token burn!)
+            # Priority #1: Gemma 4 (86,400 RPD free pool); Priority #2: Flash-Lite lifeboat — ZERO flagship Gemini burn!
             summary_text = None
             used_model = None
-            self.set_usage_context(chat_name=chat_name, sender="System", is_group=False, media_info="", is_owner_media=False)
+            self.set_usage_context(
+                chat_name=chat_name,
+                sender="System",
+                is_group=bool(is_group),
+                media_info="memory_compression",
+                is_owner_media=False,
+            )
             try:
                 gemma_sum = self._generate_gemma_fallback(
                     prompt,
@@ -7327,17 +7333,15 @@ class AIBrain:
                     summary_text = gemma_sum.strip()
                     used_model = "gemma-4"
                 else:
-                    # Fallback only if Gemma 4 is completely unavailable -> uses Interactions API + Model-First Key-Sweep
-                    fb_sum = self._safe_generate(
+                    lb_sum = self._generate_emergency_lifeboat(
                         prompt,
-                        use_search=False,
                         long_output=False,
                         deep_work=False,
                         category="memory_compression",
                     )
-                    if fb_sum and str(fb_sum).strip():
-                        summary_text = str(fb_sum).strip()
-                        used_model = self.model_name
+                    if lb_sum and str(lb_sum).strip():
+                        summary_text = str(lb_sum).strip()
+                        used_model = "flash-lite"
             finally:
                 self.clear_usage_context()
 
