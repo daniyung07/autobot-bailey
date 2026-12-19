@@ -4254,7 +4254,7 @@ def _start_callback_and_monitor_server(
                         )
                         self.send_response(200)
                         self.send_header("Content-Type", ctype)
-                        self.send_header("Cache-Control", "public, max-age=86400")
+                        self.send_header("Cache-Control", "public, max-age=300, must-revalidate")
                         self.send_header("Content-Length", str(len(data)))
                         self.end_headers()
                         if self.command != "HEAD":

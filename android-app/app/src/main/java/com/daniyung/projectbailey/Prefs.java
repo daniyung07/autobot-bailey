@@ -152,4 +152,58 @@ public final class Prefs {
     public static boolean isDarkTheme(Context ctx) {
         return "dark".equalsIgnoreCase(getTheme(ctx));
     }
+
+    public static String normalizeBgPackMode(String raw) {
+        if (raw == null) return "emerald";
+        String s = raw.trim().toLowerCase(java.util.Locale.US);
+        switch (s) {
+            case "auto":
+            case "emerald":
+            case "sapphire":
+            case "sunset":
+            case "violet":
+            case "titanium":
+                return s;
+            default:
+                return "emerald";
+        }
+    }
+
+    public static String getBgTheme(Context ctx) {
+        return normalizeBgPackMode(sp(ctx).getString("bg_theme", "emerald"));
+    }
+
+    public static void setBgTheme(Context ctx, String mode) {
+        sp(ctx).edit().putString("bg_theme", normalizeBgPackMode(mode)).apply();
+    }
+
+    public static String resolveAutoBgPack() {
+        java.util.Calendar cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("GMT+01:00"));
+        int watMinutes = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE);
+        if (watMinutes >= 360 && watMinutes < 540) return "sunset";
+        if (watMinutes >= 540 && watMinutes < 1020) return "sapphire";
+        if (watMinutes >= 1020 && watMinutes < 1170) return "sunset";
+        if (watMinutes >= 1170 && watMinutes < 1380) return "emerald";
+        return "violet";
+    }
+
+    public static String getEffectiveBgPack(Context ctx) {
+        String mode = getBgTheme(ctx);
+        return "auto".equals(mode) ? resolveAutoBgPack() : mode;
+    }
+
+    public static String getBgMotion(Context ctx) {
+        String s = sp(ctx).getString("bg_motion", "subtle");
+        if ("off".equalsIgnoreCase(s) || "vivid".equalsIgnoreCase(s)) {
+            return s.toLowerCase(java.util.Locale.US);
+        }
+        return "subtle";
+    }
+
+    public static void setBgMotion(Context ctx, String mode) {
+        String clean = ("off".equalsIgnoreCase(mode) || "vivid".equalsIgnoreCase(mode))
+                ? mode.toLowerCase(java.util.Locale.US)
+                : "subtle";
+        sp(ctx).edit().putString("bg_motion", clean).apply();
+    }
 }

@@ -65,6 +65,7 @@ public final class ThemePalette {
     public final int heroTitle;
     public final int heroSub;
     public final int ripple;
+    public final int accentContrast;
 
     private ThemePalette(
             boolean dark,
@@ -81,6 +82,30 @@ public final class ThemePalette {
             int scrimStart, int scrimMid, int scrimEnd,
             int kicker, int heroTitle, int heroSub,
             int ripple
+    ) {
+        this(dark, bg, surface, surfaceAlt, headerBg, border, borderTop, borderBottom, specularSheen, dockBg,
+                text, muted, hint, green, greenGradEnd, cyan, greenText, greenSoft, greenBorder,
+                blue, blueSoft, tealText, tealSoft, tealBorder, violetText, violetSoft, violetBorder,
+                amberBg, amberText, amberBorder, redBg, redText, redBorder,
+                glassBg, glassBgStrong, glassBorder, glassText, scrimStart, scrimMid, scrimEnd,
+                kicker, heroTitle, heroSub, ripple, Color.WHITE);
+    }
+
+    private ThemePalette(
+            boolean dark,
+            int bg, int surface, int surfaceAlt, int headerBg,
+            int border, int borderTop, int borderBottom, int specularSheen, int dockBg,
+            int text, int muted, int hint,
+            int green, int greenGradEnd, int cyan, int greenText, int greenSoft, int greenBorder,
+            int blue, int blueSoft,
+            int tealText, int tealSoft, int tealBorder,
+            int violetText, int violetSoft, int violetBorder,
+            int amberBg, int amberText, int amberBorder,
+            int redBg, int redText, int redBorder,
+            int glassBg, int glassBgStrong, int glassBorder, int glassText,
+            int scrimStart, int scrimMid, int scrimEnd,
+            int kicker, int heroTitle, int heroSub,
+            int ripple, int accentContrast
     ) {
         this.dark = dark;
         this.bg = bg;
@@ -126,6 +151,7 @@ public final class ThemePalette {
         this.heroTitle = heroTitle;
         this.heroSub = heroSub;
         this.ripple = ripple;
+        this.accentContrast = accentContrast;
     }
 
     public static final ThemePalette LIGHT = new ThemePalette(
@@ -172,7 +198,8 @@ public final class ThemePalette {
             Color.parseColor("#047857"),
             Color.parseColor("#06171B"),
             Color.parseColor("#23444B"),
-            Color.parseColor("#24059669")
+            Color.parseColor("#24059669"),
+            Color.WHITE
     );
 
     public static final ThemePalette DARK = new ThemePalette(
@@ -219,11 +246,91 @@ public final class ThemePalette {
             Color.parseColor("#5EEAD4"),
             Color.parseColor("#FFFFFF"),
             Color.parseColor("#CBE4F0"),
-            Color.parseColor("#3B22D3EE")
+            Color.parseColor("#3B22D3EE"),
+            Color.WHITE
     );
 
     public static ThemePalette of(boolean dark) {
         return dark ? DARK : LIGHT;
+    }
+
+    public static ThemePalette of(boolean dark, String packId) {
+        String p = packId == null ? "emerald" : packId.trim().toLowerCase(java.util.Locale.US);
+        ThemePalette base = dark ? DARK : LIGHT;
+        switch (p) {
+            case "sapphire":
+                return dark
+                        ? withPackAccent(base, "#02050B", "#61061326", "#47061122", "#6B061428", "#7A061322",
+                                "#3822D3EE", "#8ADBEAFE", "#38BDF8", "#2563EB", "#22D3EE", "#7DD3FC",
+                                "#4D172554", "#8C38BDF8", "#3B38BDF8", Color.parseColor("#031018"))
+                        : withPackAccent(base, "#EDF4FC", "#78FFFFFF", "#57FFFFFF", "#85F2F8FE", "#94F5F9FE",
+                                "#4D1E40AF", "#FAFFFFFF", "#1D4ED8", "#0284C7", "#0284C7", "#1D4ED8",
+                                "#8AE0EEFF", "#852563EB", "#242563EB", Color.WHITE);
+            case "sunset":
+                return dark
+                        ? withPackAccent(base, "#080405", "#611F0D10", "#471A0B0E", "#6B1D0D11", "#7A180A0C",
+                                "#38FB7185", "#8AFFEDD5", "#FB923C", "#F43F5E", "#FDBA74", "#FDBA74",
+                                "#4D431407", "#8CFB923C", "#3BFB923C", Color.parseColor("#190902"))
+                        : withPackAccent(base, "#FBF3EE", "#78FFFFFF", "#57FFFFFF", "#85FEF7F2", "#94FEF8F5",
+                                "#4D9A3412", "#FAFFFFFF", "#C2410C", "#E11D48", "#EA580C", "#C2410C",
+                                "#8AFFEBDE", "#85EA580C", "#24EA580C", Color.WHITE);
+            case "violet":
+                return dark
+                        ? withPackAccent(base, "#06040D", "#61150E2A", "#47120C24", "#6B140C28", "#7A120A22",
+                                "#38A78BFA", "#8AEDE9FE", "#A78BFA", "#38BDF8", "#38BDF8", "#C4B5FD",
+                                "#4D2E1065", "#8CA78BFA", "#3BA78BFA", Color.parseColor("#0C071B"))
+                        : withPackAccent(base, "#F3F1FB", "#78FFFFFF", "#57FFFFFF", "#85F8F6FE", "#94FAF8FE",
+                                "#4D4C1D95", "#FAFFFFFF", "#6D28D9", "#0284C7", "#0284C7", "#6D28D9",
+                                "#8AEDE9FE", "#857C3AED", "#247C3AED", Color.WHITE);
+            case "titanium":
+                return dark
+                        ? withPackAccent(base, "#07080A", "#6114171D", "#47101318", "#6B12151B", "#7A0F1217",
+                                "#3894A3B8", "#8AF1F5F9", "#E2E8F0", "#94A3B8", "#CBD5E1", "#F1F5F9",
+                                "#4D334155", "#8CCBD5E1", "#3B94A3B8", Color.parseColor("#070A0F"))
+                        : withPackAccent(base, "#F1F3F5", "#7AFFFFFF", "#5AFFFFFF", "#85F7F8FA", "#94F9FAFB",
+                                "#4D334155", "#FAFFFFFF", "#1E293B", "#475569", "#475569", "#1E293B",
+                                "#8AE2E8F0", "#85475569", "#24475569", Color.WHITE);
+            default:
+                return base;
+        }
+    }
+
+    private static ThemePalette withPackAccent(
+            ThemePalette b,
+            String bg, String surface, String surfaceAlt, String headerBg, String dockBg,
+            String borderBottom, String borderTop,
+            String accent, String accentEnd, String cyan, String accentText,
+            String accentSoft, String accentBorder, String ripple, int accentContrast
+    ) {
+        return new ThemePalette(
+                b.dark,
+                Color.parseColor(bg),
+                Color.parseColor(surface),
+                Color.parseColor(surfaceAlt),
+                Color.parseColor(headerBg),
+                b.border,
+                Color.parseColor(borderTop),
+                Color.parseColor(borderBottom),
+                b.specularSheen,
+                Color.parseColor(dockBg),
+                b.text, b.muted, b.hint,
+                Color.parseColor(accent),
+                Color.parseColor(accentEnd),
+                Color.parseColor(cyan),
+                Color.parseColor(accentText),
+                Color.parseColor(accentSoft),
+                Color.parseColor(accentBorder),
+                b.blue, b.blueSoft,
+                b.tealText, b.tealSoft, b.tealBorder,
+                b.violetText, b.violetSoft, b.violetBorder,
+                b.amberBg, b.amberText, b.amberBorder,
+                b.redBg, b.redText, b.redBorder,
+                b.glassBg, b.glassBgStrong, b.glassBorder, b.glassText,
+                b.scrimStart, b.scrimMid, b.scrimEnd,
+                Color.parseColor(accentText), b.heroTitle, b.heroSub,
+                Color.parseColor(ripple),
+                accentContrast
+        );
     }
 
     public static int dp(Context ctx, int v) {
@@ -331,12 +438,17 @@ public final class ThemePalette {
 
     @SuppressWarnings("deprecation")
     public static void applySystemBars(Activity activity, boolean dark) {
+        applySystemBars(activity, dark, "emerald");
+    }
+
+    @SuppressWarnings("deprecation")
+    public static void applySystemBars(Activity activity, boolean dark, String packId) {
         if (activity == null) return;
-        ThemePalette p = of(dark);
+        ThemePalette p = of(dark, packId);
         Window w = activity.getWindow();
         if (w == null) return;
-        w.setStatusBarColor(dark ? Color.parseColor("#03070B") : Color.parseColor("#EAF5F2"));
-        w.setNavigationBarColor(dark ? Color.parseColor("#03070B") : Color.parseColor("#EAF5F2"));
+        w.setStatusBarColor(p.bg);
+        w.setNavigationBarColor(p.bg);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             WindowInsetsController ctrl = w.getInsetsController();
             if (ctrl != null) {

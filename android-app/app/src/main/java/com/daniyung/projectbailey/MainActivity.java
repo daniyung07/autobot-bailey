@@ -78,7 +78,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     private static final String APK_DOWNLOAD_URL =
             "https://github.com/daniyung07/autobot-bailey/releases/latest/download/ProjectUdo.apk";
-    private static final String APP_VERSION_LABEL = "v1.6.0";
+    private static final String APP_VERSION_LABEL = "v1.7.0";
 
     private static final int REQ_LOC = 1001;
     private static final int REQ_BG_LOC = 1002;
@@ -116,6 +116,10 @@ public class MainActivity extends Activity implements SensorEventListener {
     private String pendingDashboardTab = "";
     private int currentTab = TAB_HUB;
     private boolean isDarkTheme = true;
+    private String currentBgThemeMode = "emerald";
+    private String currentBgPack = "emerald";
+    private String currentBgMotion = "subtle";
+    private String currentBotAura = "active";
 
     private SensorManager sensorManager;
     private Sensor tiltSensor;
@@ -401,6 +405,71 @@ public class MainActivity extends Activity implements SensorEventListener {
         }
 
         @JavascriptInterface
+        public String getBgTheme() {
+            return Prefs.getBgTheme(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void onBgThemeChanged(String mode, String resolvedPack) {
+            final String cleanMode = Prefs.normalizeBgPackMode(mode);
+            final String candidatePack = (resolvedPack == null || resolvedPack.trim().isEmpty())
+                    ? ""
+                    : Prefs.normalizeBgPackMode(resolvedPack);
+            final String nextPack = "auto".equals(cleanMode)
+                    ? (("auto".equals(candidatePack) || candidatePack.isEmpty())
+                            ? Prefs.resolveAutoBgPack()
+                            : candidatePack)
+                    : cleanMode;
+            Prefs.setBgTheme(MainActivity.this, cleanMode);
+            runOnUiThread(() -> {
+                currentBgThemeMode = cleanMode;
+                currentBgPack = nextPack;
+                applyTheme(isDarkTheme, true, false);
+            });
+        }
+
+        @JavascriptInterface
+        public String getBgMotion() {
+            return Prefs.getBgMotion(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void onBgMotionChanged(String mode) {
+            final String clean = ("off".equalsIgnoreCase(mode) || "vivid".equalsIgnoreCase(mode))
+                    ? mode.toLowerCase(Locale.US)
+                    : "subtle";
+            Prefs.setBgMotion(MainActivity.this, clean);
+            runOnUiThread(() -> {
+                currentBgMotion = clean;
+                if (spatialBackdrop != null) {
+                    spatialBackdrop.setMotionMode(clean);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void onBotAuraChanged(String state) {
+            final String clean = ("paused".equalsIgnoreCase(state) || "offline".equalsIgnoreCase(state))
+                    ? state.toLowerCase(Locale.US)
+                    : "active";
+            runOnUiThread(() -> {
+                currentBotAura = clean;
+                if (spatialBackdrop != null) {
+                    spatialBackdrop.setBotAura(clean);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void onAlertPulse() {
+            runOnUiThread(() -> {
+                if (spatialBackdrop != null) {
+                    spatialBackdrop.pulseAlertAura();
+                }
+            });
+        }
+
+        @JavascriptInterface
         public void onProfileUpdated(String displayName) {
             if (displayName == null || displayName.trim().isEmpty()) return;
             Prefs.setDisplayName(MainActivity.this, displayName.trim());
@@ -429,6 +498,9 @@ public class MainActivity extends Activity implements SensorEventListener {
             return;
         }
         isDarkTheme = Prefs.isDarkTheme(this);
+        currentBgThemeMode = Prefs.getBgTheme(this);
+        currentBgPack = Prefs.getEffectiveBgPack(this);
+        currentBgMotion = Prefs.getBgMotion(this);
         sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
         if (sensorManager != null) {
             tiltSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY);
@@ -482,7 +554,16 @@ public class MainActivity extends Activity implements SensorEventListener {
         }
         startPulseAnimation();
         boolean prefDark = Prefs.isDarkTheme(this);
-        if (prefDark != isDarkTheme) {
+        String prefBgMode = Prefs.getBgTheme(this);
+        String prefBgPack = Prefs.getEffectiveBgPack(this);
+        String prefBgMotion = Prefs.getBgMotion(this);
+        boolean bgChanged = !prefBgMode.equals(currentBgThemeMode)
+                || !prefBgPack.equals(currentBgPack)
+                || !prefBgMotion.equals(currentBgMotion);
+        if (prefDark != isDarkTheme || bgChanged) {
+            currentBgThemeMode = prefBgMode;
+            currentBgPack = prefBgPack;
+            currentBgMotion = prefBgMotion;
             applyTheme(prefDark, false, true);
         }
         applyDynamicBranding();
@@ -1377,7 +1458,9 @@ public class MainActivity extends Activity implements SensorEventListener {
                 String mode = isDarkTheme ? "dark" : "light";
                 view.evaluateJavascript(
                         "document.body.classList.add('in-native-app');"
-                                + "if (typeof window.setThemeFromNative === 'function') { window.setThemeFromNative('" + mode + "'); }",
+                                + "if (typeof window.setThemeFromNative === 'function') { window.setThemeFromNative('" + mode + "'); }"
+                                + "if (typeof window.setBgThemeFromNative === 'function') { window.setBgThemeFromNative('" + currentBgThemeMode + "'); }"
+                                + "if (typeof window.setBgMotionFromNative === 'function') { window.setBgMotionFromNative('" + currentBgMotion + "'); }",
                         null
                 );
                 if (pendingDashboardTab != null && !pendingDashboardTab.isEmpty()) {
@@ -1779,11 +1862,13 @@ public class MainActivity extends Activity implements SensorEventListener {
     private void applyTheme(boolean dark, boolean animate, boolean syncWebView) {
         isDarkTheme = dark;
         Prefs.setTheme(this, dark ? "dark" : "light");
-        ThemePalette p = ThemePalette.of(dark);
-        ThemePalette.applySystemBars(this, dark);
+        ThemePalette p = ThemePalette.of(dark, currentBgPack);
+        ThemePalette.applySystemBars(this, dark, currentBgPack);
 
         if (spatialBackdrop != null) {
-            spatialBackdrop.setDarkTheme(dark, animate);
+            spatialBackdrop.setPack(currentBgPack, dark, animate);
+            spatialBackdrop.setMotionMode(currentBgMotion);
+            spatialBackdrop.setBotAura(currentBotAura);
         }
         rootLayout.setBackgroundColor(Color.TRANSPARENT);
         topBar.setBackground(ThemePalette.spatialGlass(
@@ -1853,9 +1938,9 @@ public class MainActivity extends Activity implements SensorEventListener {
         for (ActionPill ap : actionPills) {
             if (ap.style == STYLE_PRIMARY_GRAD) {
                 ap.root.setBackground(ThemePalette.rippleGradient(this, p.green, p.greenGradEnd, 0, 12, true, 0x33FFFFFF));
-                ap.labelView.setTextColor(Color.WHITE);
+                ap.labelView.setTextColor(p.accentContrast);
                 if (ap.iconView != null && ap.icon != null) {
-                    ap.iconView.setImageDrawable(UdoIcons.of(this, ap.icon, 14, Color.WHITE));
+                    ap.iconView.setImageDrawable(UdoIcons.of(this, ap.icon, 14, p.accentContrast));
                 }
             } else if (ap.style == STYLE_SOFT_GREEN) {
                 ap.root.setBackground(ThemePalette.rippleRounded(this, p.greenSoft, p.greenBorder, 12, p.ripple));
@@ -1912,14 +1997,14 @@ public class MainActivity extends Activity implements SensorEventListener {
         themeLightSeg.setBackground(dark
                 ? ThemePalette.rippleRounded(this, Color.TRANSPARENT, 0, 10, p.ripple)
                 : ThemePalette.rippleGradient(this, p.green, p.greenGradEnd, 0, 10, true, 0x33FFFFFF));
-        themeLightLabel.setTextColor(dark ? p.muted : Color.WHITE);
-        themeLightIcon.setImageDrawable(UdoIcons.of(this, UdoIcons.Icon.SUN, 15, dark ? p.muted : Color.WHITE));
+        themeLightLabel.setTextColor(dark ? p.muted : p.accentContrast);
+        themeLightIcon.setImageDrawable(UdoIcons.of(this, UdoIcons.Icon.SUN, 15, dark ? p.muted : p.accentContrast));
 
         themeDarkSeg.setBackground(dark
                 ? ThemePalette.rippleGradient(this, p.green, p.greenGradEnd, 0, 10, true, 0x33FFFFFF)
                 : ThemePalette.rippleRounded(this, Color.TRANSPARENT, 0, 10, p.ripple));
-        themeDarkLabel.setTextColor(dark ? Color.WHITE : p.muted);
-        themeDarkIcon.setImageDrawable(UdoIcons.of(this, UdoIcons.Icon.MOON, 15, dark ? Color.WHITE : p.muted));
+        themeDarkLabel.setTextColor(dark ? p.accentContrast : p.muted);
+        themeDarkIcon.setImageDrawable(UdoIcons.of(this, UdoIcons.Icon.MOON, 15, dark ? p.accentContrast : p.muted));
 
         for (DeepLinkTile dl : settingsDeepLinks) {
             int fg = accentFg(p, dl.accent);
@@ -1955,7 +2040,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     }
 
     private void styleTelemetryChips() {
-        ThemePalette p = ThemePalette.of(isDarkTheme);
+        ThemePalette p = ThemePalette.of(isDarkTheme, currentBgPack);
         TelemetryChip[] chips = {chipModel, chipKeys, chipStealth};
         for (TelemetryChip c : chips) {
             if (c == null) continue;
@@ -1968,7 +2053,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     private void updateLockChip() {
         if (lockChipView == null) return;
-        ThemePalette p = ThemePalette.of(isDarkTheme);
+        ThemePalette p = ThemePalette.of(isDarkTheme, currentBgPack);
         boolean on = Prefs.isTrackingEnabled(this);
         lockChipView.setText(on ? "24/7 LOCK ON" : "LOCK SYNC OFF");
         lockChipView.setTextColor(on ? p.greenText : p.amberText);
@@ -1976,7 +2061,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     }
 
     private void updateQuickPlaceHighlights() {
-        ThemePalette p = ThemePalette.of(isDarkTheme);
+        ThemePalette p = ThemePalette.of(isDarkTheme, currentBgPack);
         String cur = Prefs.getLastLocation(this);
         String curNorm = cur == null ? "" : cur.trim().toLowerCase(Locale.US);
         for (QuickPlacePill qp : quickPlacePills) {
@@ -1995,7 +2080,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     }
 
     private void applyStatusBadgeColors() {
-        ThemePalette p = ThemePalette.of(isDarkTheme);
+        ThemePalette p = ThemePalette.of(isDarkTheme, currentBgPack);
         int dotColor;
         if (lastStatusMode == 1) {
             topStatusBadgeView.setText("ONLINE");
@@ -2020,6 +2105,13 @@ public class MainActivity extends Activity implements SensorEventListener {
         }
         brandDotView.setBackground(ThemePalette.pill(this, dotColor, 0));
         brandDotHalo.setBackground(ThemePalette.pill(this, dotColor, 0));
+        String aura = (lastStatusMode == 3) ? "offline" : (lastPaused ? "paused" : "active");
+        if (!aura.equals(currentBotAura)) {
+            currentBotAura = aura;
+            if (spatialBackdrop != null) {
+                spatialBackdrop.setBotAura(aura);
+            }
+        }
 
         // Hero Bot Power Toggle Pill
         if (botPowerPill != null) {
@@ -2064,7 +2156,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     }
 
     private void updateBottomNavStyles() {
-        ThemePalette p = ThemePalette.of(isDarkTheme);
+        ThemePalette p = ThemePalette.of(isDarkTheme, currentBgPack);
         styleNavTabItem(navHubItem, currentTab == TAB_HUB, p);
         styleNavTabItem(navDashItem, currentTab == TAB_DASHBOARD, p);
         styleNavTabItem(navSettingsItem, currentTab == TAB_SETTINGS, p);
@@ -2325,7 +2417,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     private void renderRecentReplies(JSONArray replies) {
         lastRecentReplies = replies;
         if (recentRepliesContainer == null) return;
-        ThemePalette p = ThemePalette.of(isDarkTheme);
+        ThemePalette p = ThemePalette.of(isDarkTheme, currentBgPack);
         recentRepliesContainer.removeAllViews();
 
         if (replies == null || replies.length() == 0) {
@@ -2624,7 +2716,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     private void renderSavedPlaces(JSONArray places) {
         lastSavedPlaces = places;
-        ThemePalette p = ThemePalette.of(isDarkTheme);
+        ThemePalette p = ThemePalette.of(isDarkTheme, currentBgPack);
         savedPlacesContainer.removeAllViews();
         int total = (places == null) ? 0 : places.length();
         if (savedCountBadge != null) {
@@ -2996,7 +3088,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     }
 
     private void addChecklistRow(String title, boolean ok, String badgeText, Runnable onClick) {
-        ThemePalette p = ThemePalette.of(isDarkTheme);
+        ThemePalette p = ThemePalette.of(isDarkTheme, currentBgPack);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
