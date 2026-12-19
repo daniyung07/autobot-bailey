@@ -62,16 +62,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cp android-app/app/build/outputs/apk/release/app-release.apk ProjectUdo.apk
-          cp android-app/app/build/outputs/apk/release/app-release.apk ProjectUdo-v1.5.0.apk
+          cp android-app/app/build/outputs/apk/release/app-release.apk ProjectUdo-v1.6.0.apk
           cp android-app/app/build/outputs/apk/release/app-release.apk ProjectBailey-Udo.apk
           if gh release view v1.0.0 >/dev/null 2>&1; then
-            gh release upload v1.0.0 ProjectUdo.apk ProjectUdo-v1.5.0.apk ProjectBailey-Udo.apk --clobber
+            gh release upload v1.0.0 ProjectUdo.apk ProjectUdo-v1.6.0.apk ProjectBailey-Udo.apk --clobber
             gh release edit v1.0.0 \
-              --title "Project Udo Android App v1.5.0 (2028 Spatial Glass & New Orb Icon)" \
-              --notes "Native Android companion app v1.5.0: Full-screen living 2.5D Nano Banana spatial parallax backdrop (scroll + tilt + ambient drift), translucent frosted cut-glass bento cards with directional specular rims, floating glass HUD capsule top bar with NEW sculpted 3D glass 'U' orb icon, floating detached spatial bottom dock, 1-tap Bot Active/Pause control, live AI replies pulse, Swipe Left/Right navigation, and Back-by-1 history."
+              --title "Project Udo Android App v1.6.0 (True Liquid Glass & Fluid Transitions)" \
+              --notes "Native Android companion app v1.6.0: True high-translucency Liquid Glass with diagonal specular rims and live 3-layer Nano Banana glass ribbons refracting through cards (full-bleed transparent WebView under the floating dock), plus silky 60fps interactive thumb-drag follow, dual-view cross-slide tab choreography, fast-flick detection, elastic spring-back, and dock icon bounce."
           else
-            gh release create v1.0.0 ProjectUdo.apk ProjectUdo-v1.5.0.apk ProjectBailey-Udo.apk \
+            gh release create v1.0.0 ProjectUdo.apk ProjectUdo-v1.6.0.apk ProjectBailey-Udo.apk \
               --target main \
-              --title "Project Udo Android App v1.5.0 (2028 Spatial Glass & New Orb Icon)" \
-              --notes "Native Android companion app v1.5.0: Full-screen living 2.5D Nano Banana spatial parallax backdrop (scroll + tilt + ambient drift), translucent frosted cut-glass bento cards with directional specular rims, floating glass HUD capsule top bar with NEW sculpted 3D glass 'U' orb icon, floating detached spatial bottom dock, 1-tap Bot Active/Pause control, live AI replies pulse, Swipe Left/Right navigation, and Back-by-1 history."
+              --title "Project Udo Android App v1.6.0 (True Liquid Glass & Fluid Transitions)" \
+              --notes "Native Android companion app v1.6.0: True high-translucency Liquid Glass with diagonal specular rims and live 3-layer Nano Banana glass ribbons refracting through cards (full-bleed transparent WebView under the floating dock), plus silky 60fps interactive thumb-drag follow, dual-view cross-slide tab choreography, fast-flick detection, elastic spring-back, and dock icon bounce."
           fi

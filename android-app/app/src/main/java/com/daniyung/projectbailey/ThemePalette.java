@@ -130,96 +130,96 @@ public final class ThemePalette {
 
     public static final ThemePalette LIGHT = new ThemePalette(
             false,
-            Color.parseColor("#EAF5F2"),
-            Color.parseColor("#CCFFFFFF"),   // frosted floating glass pane
-            Color.parseColor("#A6FFFFFF"),   // inner translucent glass pod
-            Color.parseColor("#D6F6FCFA"),   // floating glass HUD capsule
+            Color.parseColor("#E7F4F1"),
+            Color.parseColor("#78FFFFFF"),   // crisp frosted crystal glass pane (47% alpha)
+            Color.parseColor("#57FFFFFF"),   // inner translucent glass pod (34% alpha)
+            Color.parseColor("#85F4FCFA"),   // floating glass HUD capsule
             Color.parseColor("#440B3D35"),
-            Color.parseColor("#F5FFFFFF"),   // crisp sunlit glass top rim
-            Color.parseColor("#330D4A3E"),   // soft refractive bottom edge
-            Color.parseColor("#24FFFFFF"),
-            Color.parseColor("#E0F8FCFB"),   // floating spatial dock
-            Color.parseColor("#07191C"),
-            Color.parseColor("#3B595F"),
-            Color.parseColor("#6D898F"),
+            Color.parseColor("#FAFFFFFF"),   // bright sunlit glass top-left rim
+            Color.parseColor("#4D0D4A3E"),   // soft refractive bottom-right edge
+            Color.parseColor("#66FFFFFF"),   // diagonal crystal reflection sheen
+            Color.parseColor("#94F7FCFB"),   // floating spatial dock
+            Color.parseColor("#06171B"),
+            Color.parseColor("#2A4950"),
+            Color.parseColor("#55757C"),
             Color.parseColor("#059669"),
             Color.parseColor("#0891B2"),   // emerald -> cyan optical CTA
             Color.parseColor("#0891B2"),
             Color.parseColor("#047857"),
-            Color.parseColor("#B8E3FBF1"),
-            Color.parseColor("#7A059669"),
+            Color.parseColor("#8AE3FBF1"),
+            Color.parseColor("#85059669"),
             Color.parseColor("#2563EB"),
-            Color.parseColor("#C8EBF2FE"),
+            Color.parseColor("#99EBF2FE"),
             Color.parseColor("#0E7490"),
-            Color.parseColor("#B8E0F7FA"),
-            Color.parseColor("#7A0891B2"),
+            Color.parseColor("#8AE0F7FA"),
+            Color.parseColor("#850891B2"),
             Color.parseColor("#6D28D9"),
-            Color.parseColor("#C8EFE8FF"),
-            Color.parseColor("#7A7C3AED"),
-            Color.parseColor("#D8FEF3C7"),
+            Color.parseColor("#99EFE8FF"),
+            Color.parseColor("#857C3AED"),
+            Color.parseColor("#A8FEF3C7"),
             Color.parseColor("#9A4A0B"),
             Color.parseColor("#99D97706"),
-            Color.parseColor("#D8FEE2E2"),
+            Color.parseColor("#A8FEE2E2"),
             Color.parseColor("#B91C1C"),
             Color.parseColor("#99DC2626"),
-            Color.parseColor("#B8FFFFFF"),
-            Color.parseColor("#D8FFFFFF"),
-            Color.parseColor("#B8FFFFFF"),
-            Color.parseColor("#07191C"),
+            Color.parseColor("#66FFFFFF"),
+            Color.parseColor("#80FFFFFF"),
+            Color.parseColor("#E6FFFFFF"),
+            Color.parseColor("#06171B"),
             Color.parseColor("#B8F2FAF8"),
             Color.parseColor("#70EEF8F5"),
             Color.parseColor("#24ECF6F2"),
             Color.parseColor("#047857"),
             Color.parseColor("#06171B"),
-            Color.parseColor("#2C4E55"),
-            Color.parseColor("#1F059669")
+            Color.parseColor("#23444B"),
+            Color.parseColor("#24059669")
     );
 
     public static final ThemePalette DARK = new ThemePalette(
             true,
             Color.parseColor("#03070B"),
-            Color.parseColor("#9E0B151D"),   // smoked translucent obsidian glass
-            Color.parseColor("#8A101E29"),   // inner cut-glass pod
-            Color.parseColor("#BA0A151E"),   // floating glass HUD capsule
-            Color.parseColor("#3367E8F9"),
-            Color.parseColor("#54D5FFF7"),   // top-lit luminous specular rim
-            Color.parseColor("#1A0891B2"),   // cyan horizon under-edge
-            Color.parseColor("#1E34D399"),
-            Color.parseColor("#CC07121A"),   // floating spatial dock
-            Color.parseColor("#F4FBFF"),
-            Color.parseColor("#9BB5C6"),
-            Color.parseColor("#607C90"),
+            Color.parseColor("#61091822"),   // smoked translucent liquid glass (38% alpha)
+            Color.parseColor("#4708161F"),   // inner cut-glass pod (28% alpha)
+            Color.parseColor("#6B08151F"),   // floating glass HUD capsule
+            Color.parseColor("#3D67E8F9"),
+            Color.parseColor("#8AE8FFF9"),   // luminous top-left specular glass rim
+            Color.parseColor("#3822D3EE"),   // cyan optical under-edge
+            Color.parseColor("#38FFFFFF"),   // crisp diagonal glass sheen
+            Color.parseColor("#7A07131C"),   // floating spatial dock
+            Color.parseColor("#F5FCFF"),
+            Color.parseColor("#A9C4D6"),
+            Color.parseColor("#6A8A9E"),
             Color.parseColor("#10B981"),
             Color.parseColor("#06B6D4"),   // bioluminescent emerald -> cyan
             Color.parseColor("#22D3EE"),
             Color.parseColor("#5EEAD4"),
-            Color.parseColor("#52064E3B"),
-            Color.parseColor("#7A34D399"),
+            Color.parseColor("#4D064E3B"),
+            Color.parseColor("#8C34D399"),
             Color.parseColor("#3B82F6"),
-            Color.parseColor("#521E3A8A"),
+            Color.parseColor("#4D1E3A8A"),
             Color.parseColor("#67E8F9"),
             Color.parseColor("#4D083344"),
-            Color.parseColor("#7A22D3EE"),
+            Color.parseColor("#8C22D3EE"),
             Color.parseColor("#C4B5FD"),
-            Color.parseColor("#522E1065"),
-            Color.parseColor("#7AA78BFA"),
+            Color.parseColor("#4D2E1065"),
+            Color.parseColor("#8CA78BFA"),
             Color.parseColor("#58451A03"),
             Color.parseColor("#FCD34D"),
             Color.parseColor("#88F59E0B"),
             Color.parseColor("#58450A0A"),
             Color.parseColor("#FCA5A5"),
             Color.parseColor("#88EF4444"),
-            Color.parseColor("#780C1B26"),
-            Color.parseColor("#AD0E2230"),
-            Color.parseColor("#4AFFFFFF"),
+            Color.parseColor("#420B1D29"),
+            Color.parseColor("#5C0D2230"),
+            Color.parseColor("#6BFFFFFF"),
             Color.parseColor("#F8FDFF"),
             Color.parseColor("#B8040B10"),
             Color.parseColor("#64040C12"),
             Color.parseColor("#1E040C12"),
             Color.parseColor("#5EEAD4"),
             Color.parseColor("#FFFFFF"),
-            Color.parseColor("#C6DFEC"),
-            Color.parseColor("#3322D3EE")
+            Color.parseColor("#CBE4F0"),
+            Color.parseColor("#3B22D3EE")
     );
 
     public static ThemePalette of(boolean dark) {
@@ -244,17 +244,24 @@ public final class ThemePalette {
     }
 
     /**
-     * Directional top-lit 2028 cut-glass panel: a 1dp vertical gradient specular rim
-     * wrapping a translucent frosted fill with a soft upper glass sheen.
+     * Directional 2028 liquid cut-glass panel: a 1dp TL_BR specular bevel rim
+     * wrapping a high-translucency frosted fill with a diagonal upper-left glass reflection sheen
+     * and crisp inner top highlight.
      */
     public static Drawable spatialGlass(Context ctx, int fill, int rimTop, int rimBottom, int sheenTop, int radiusDp) {
         int rad = dp(ctx, radiusDp);
         int bPx = Math.max(1, dp(ctx, 1));
 
         GradientDrawable rim = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{rimTop, Color.argb(Math.max(16, Color.alpha(rimTop) / 3),
-                        Color.red(rimTop), Color.green(rimTop), Color.blue(rimTop)), rimBottom}
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{
+                        rimTop,
+                        Color.argb(Math.max(24, Color.alpha(rimTop) / 3),
+                                Color.red(rimTop), Color.green(rimTop), Color.blue(rimTop)),
+                        Color.argb(Math.max(14, Color.alpha(rimBottom) / 2),
+                                Color.red(rimBottom), Color.green(rimBottom), Color.blue(rimBottom)),
+                        rimBottom
+                }
         );
         rim.setCornerRadius(rad);
 
@@ -262,15 +269,31 @@ public final class ThemePalette {
         body.setColor(fill);
         body.setCornerRadius(Math.max(0, rad - bPx));
 
-        GradientDrawable sheen = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{sheenTop, Color.TRANSPARENT}
+        // Diagonal upper-left light refraction gleam across the glass pane
+        GradientDrawable diagSheen = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{
+                        sheenTop,
+                        Color.argb(Math.max(0, Color.alpha(sheenTop) / 4),
+                                Color.red(sheenTop), Color.green(sheenTop), Color.blue(sheenTop)),
+                        Color.TRANSPARENT,
+                        Color.argb(Math.max(8, Color.alpha(rimBottom) / 5),
+                                Color.red(rimBottom), Color.green(rimBottom), Color.blue(rimBottom))
+                }
         );
-        sheen.setCornerRadius(Math.max(0, rad - bPx));
+        diagSheen.setCornerRadius(Math.max(0, rad - bPx));
 
-        LayerDrawable ld = new LayerDrawable(new Drawable[]{rim, body, sheen});
+        // Subtle crisp inner upper-edge highlight simulating curved glass lip
+        GradientDrawable topLip = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{Color.argb(Math.min(180, Color.alpha(sheenTop) + 28), 255, 255, 255), Color.TRANSPARENT}
+        );
+        topLip.setCornerRadius(Math.max(0, rad - bPx));
+
+        LayerDrawable ld = new LayerDrawable(new Drawable[]{rim, body, diagSheen, topLip});
         ld.setLayerInset(1, bPx, bPx, bPx, bPx);
-        ld.setLayerInset(2, bPx, bPx, bPx, dp(ctx, Math.max(14, radiusDp)));
+        ld.setLayerInset(2, bPx, bPx, bPx, bPx);
+        ld.setLayerInset(3, bPx * 2, bPx, bPx * 2, Math.max(dp(ctx, 18), dp(ctx, radiusDp)));
         return ld;
     }
 

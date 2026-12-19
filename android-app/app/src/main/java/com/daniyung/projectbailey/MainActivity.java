@@ -40,6 +40,8 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.AccelerateDecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
+import android.view.animation.PathInterpolator;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import android.webkit.CookieManager;
@@ -76,7 +78,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     private static final String APK_DOWNLOAD_URL =
             "https://github.com/daniyung07/autobot-bailey/releases/latest/download/ProjectUdo.apk";
-    private static final String APP_VERSION_LABEL = "v1.5.0";
+    private static final String APP_VERSION_LABEL = "v1.6.0";
 
     private static final int REQ_LOC = 1001;
     private static final int REQ_BG_LOC = 1002;
@@ -99,11 +101,15 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final ArrayDeque<Integer> nativeTabHistory = new ArrayDeque<>();
+    private final PathInterpolator smoothInterpolator = new PathInterpolator(0.22f, 1f, 0.36f, 1f);
     private Object backInvokedCallback = null;
     private float swipeStartX = 0f;
     private float swipeStartY = 0f;
+    private float swipeLastDx = 0f;
     private long swipeStartTime = 0L;
     private boolean swipeTracking = false;
+    private boolean swipeLockedHorizontal = false;
+    private int tabAnimToken = 0;
     private boolean pendingStartTrackingAfterPerm = false;
     private boolean receiverRegistered = false;
     private boolean dashboardLoaded = false;
@@ -1325,7 +1331,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         dashboardTabView.setVisibility(View.GONE);
         FrameLayout.LayoutParams dashLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
-        dashLp.bottomMargin = dp(76);
+        dashLp.bottomMargin = 0;
         content.addView(dashboardTabView, dashLp);
 
         webView = new WebView(this);
@@ -1926,7 +1932,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         }
 
         if (webView != null) {
-            webView.setBackgroundColor(p.bg);
+            webView.setBackgroundColor(Color.TRANSPARENT);
             if (syncWebView && dashboardLoaded) {
                 String mode = dark ? "dark" : "light";
                 webView.evaluateJavascript(
@@ -2078,11 +2084,16 @@ public class MainActivity extends Activity implements SensorEventListener {
         }
     }
 
+    private View tabViewFor(int index) {
+        return index == TAB_HUB ? hubTabView : (index == TAB_DASHBOARD ? dashboardTabView : settingsTabView);
+    }
+
     private void showTab(int index) {
         showTab(index, true, 0);
     }
 
     private void showTab(int index, boolean recordHistory, int slideDir) {
+        int prevTab = currentTab;
         if (recordHistory && index != currentTab) {
             Integer top = nativeTabHistory.peekLast();
             if (top == null || top != currentTab) {
@@ -2092,28 +2103,93 @@ public class MainActivity extends Activity implements SensorEventListener {
                 }
             }
         }
+        boolean changed = index != prevTab;
+        int effectiveDir = slideDir != 0 ? slideDir : (changed ? (index > prevTab ? 1 : -1) : 0);
         currentTab = index;
-        hubTabView.setVisibility(index == TAB_HUB ? View.VISIBLE : View.GONE);
-        dashboardTabView.setVisibility(index == TAB_DASHBOARD ? View.VISIBLE : View.GONE);
-        settingsTabView.setVisibility(index == TAB_SETTINGS ? View.VISIBLE : View.GONE);
         reloadWebBtn.setVisibility(index == TAB_DASHBOARD ? View.VISIBLE : View.GONE);
         updateBottomNavStyles();
 
-        View activeTabView = index == TAB_HUB ? hubTabView
-                : (index == TAB_DASHBOARD ? dashboardTabView : settingsTabView);
-        if (activeTabView != null) {
-            activeTabView.animate().cancel();
-            if (slideDir != 0) {
-                activeTabView.setTranslationX(slideDir > 0 ? dp(24) : -dp(24));
-                activeTabView.setAlpha(0.65f);
-                activeTabView.animate()
-                        .translationX(0f)
-                        .alpha(1f)
-                        .setDuration(180)
-                        .start();
-            } else {
-                activeTabView.setTranslationX(0f);
-                activeTabView.setAlpha(1f);
+        View outgoing = changed ? tabViewFor(prevTab) : null;
+        View incoming = tabViewFor(index);
+        View[] all = {hubTabView, dashboardTabView, settingsTabView};
+
+        // Cancel stale animations cleanly
+        final int token = ++tabAnimToken;
+        for (View v : all) {
+            if (v != null) v.animate().cancel();
+        }
+        // Subtle pop on the active bottom-dock tab pill
+        NavTabItem activeNav = index == TAB_HUB ? navHubItem : (index == TAB_DASHBOARD ? navDashItem : navSettingsItem);
+        if (changed && activeNav != null && activeNav.iconView != null) {
+            activeNav.iconView.animate().cancel();
+            activeNav.iconView.setScaleX(0.84f);
+            activeNav.iconView.setScaleY(0.84f);
+            activeNav.iconView.animate()
+                    .scaleX(1f).scaleY(1f)
+                    .setDuration(260)
+                    .setInterpolator(new OvershootInterpolator(1.6f))
+                    .start();
+        }
+
+        float w = (rootLayout != null && rootLayout.getWidth() > 0)
+                ? rootLayout.getWidth()
+                : getResources().getDisplayMetrics().widthPixels;
+        float slidePx = Math.max(dp(72), w * 0.24f);
+
+        if (changed && effectiveDir != 0 && outgoing != null && incoming != null) {
+            for (View v : all) {
+                if (v != null && v != outgoing && v != incoming) {
+                    v.setVisibility(View.GONE);
+                    v.setTranslationX(0f);
+                    v.setAlpha(1f);
+                    v.setScaleX(1f);
+                    v.setScaleY(1f);
+                }
+            }
+            float outTargetX = effectiveDir > 0 ? -slidePx : slidePx;
+            float inStartX = effectiveDir > 0 ? slidePx : -slidePx;
+
+            outgoing.setVisibility(View.VISIBLE);
+            outgoing.animate()
+                    .translationX(outTargetX)
+                    .alpha(0f)
+                    .scaleX(0.965f)
+                    .scaleY(0.965f)
+                    .setDuration(260)
+                    .setInterpolator(smoothInterpolator)
+                    .withEndAction(() -> {
+                        if (tabAnimToken == token && currentTab != prevTab) {
+                            outgoing.setVisibility(View.GONE);
+                            outgoing.setTranslationX(0f);
+                            outgoing.setAlpha(1f);
+                            outgoing.setScaleX(1f);
+                            outgoing.setScaleY(1f);
+                        }
+                    })
+                    .start();
+
+            incoming.setVisibility(View.VISIBLE);
+            incoming.setTranslationX(inStartX);
+            incoming.setAlpha(0.18f);
+            incoming.setScaleX(0.97f);
+            incoming.setScaleY(0.97f);
+            incoming.animate()
+                    .translationX(0f)
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(310)
+                    .setInterpolator(smoothInterpolator)
+                    .start();
+        } else {
+            for (View v : all) {
+                if (v == null) continue;
+                boolean on = v == incoming;
+                v.setVisibility(on ? View.VISIBLE : View.GONE);
+                v.setTranslationX(0f);
+                v.setAlpha(1f);
+                v.setScaleX(1f);
+                v.setScaleY(1f);
             }
         }
 
@@ -3021,19 +3097,45 @@ public class MainActivity extends Activity implements SensorEventListener {
         return false;
     }
 
+    private void resetTabDrag(View view, boolean spring) {
+        if (view == null) return;
+        view.animate().cancel();
+        if (spring) {
+            view.animate()
+                    .translationX(0f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .alpha(1f)
+                    .setDuration(240)
+                    .setInterpolator(new OvershootInterpolator(0.75f))
+                    .start();
+        } else {
+            view.setTranslationX(0f);
+            view.setScaleX(1f);
+            view.setScaleY(1f);
+            view.setAlpha(1f);
+        }
+        if (spatialBackdrop != null) {
+            float activeScroll = (currentTab == TAB_SETTINGS) ? settingsScrollNorm : hubScrollNorm;
+            spatialBackdrop.updateMotion(activeScroll, tiltX, tiltY);
+        }
+    }
+
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
         if (ev != null && (currentTab == TAB_HUB || currentTab == TAB_SETTINGS)) {
             int action = ev.getActionMasked();
+            View activeView = (currentTab == TAB_HUB) ? hubTabView : settingsTabView;
+            int width = (rootLayout != null && rootLayout.getWidth() > 0)
+                    ? rootLayout.getWidth()
+                    : getResources().getDisplayMetrics().widthPixels;
             if (action == MotionEvent.ACTION_DOWN) {
                 swipeTracking = false;
+                swipeLockedHorizontal = false;
+                swipeLastDx = 0f;
                 float x = ev.getX();
                 float y = ev.getY();
-                int width = (rootLayout != null && rootLayout.getWidth() > 0)
-                        ? rootLayout.getWidth()
-                        : getResources().getDisplayMetrics().widthPixels;
                 int edgeMargin = dp(28);
-                View activeView = (currentTab == TAB_HUB) ? hubTabView : settingsTabView;
                 if (x >= edgeMargin && x <= (width - edgeMargin) && activeView != null) {
                     int[] vLoc = new int[2];
                     activeView.getLocationInWindow(vLoc);
@@ -3045,25 +3147,66 @@ public class MainActivity extends Activity implements SensorEventListener {
                         swipeTracking = true;
                     }
                 }
+            } else if (action == MotionEvent.ACTION_MOVE && swipeTracking && activeView != null) {
+                float dx = ev.getX() - swipeStartX;
+                float dy = ev.getY() - swipeStartY;
+                float absX = Math.abs(dx);
+                float absY = Math.abs(dy);
+                if (!swipeLockedHorizontal) {
+                    if (absY > dp(16) && absY > absX) {
+                        swipeTracking = false;
+                    } else if (absX >= dp(12) && absX > absY * 1.25f) {
+                        swipeLockedHorizontal = true;
+                        activeView.animate().cancel();
+                    }
+                }
+                if (swipeLockedHorizontal) {
+                    // Only let valid direction drag freely; apply subtle rubberband resistance on outer edge
+                    boolean validDir = (currentTab == TAB_HUB && dx < 0) || (currentTab == TAB_SETTINGS && dx > 0);
+                    float factor = validDir ? 0.44f : 0.14f;
+                    float maxDrag = validDir ? dp(110) : dp(34);
+                    float tx = Math.max(-maxDrag, Math.min(maxDrag, dx * factor));
+                    float sc = Math.max(0.968f, 1f - (Math.abs(tx) / Math.max(1f, width)) * 0.11f);
+                    activeView.setTranslationX(tx);
+                    activeView.setScaleX(sc);
+                    activeView.setScaleY(sc);
+                    activeView.setAlpha(Math.max(0.76f, 1f - (Math.abs(tx) / Math.max(1f, width)) * 0.45f));
+                    swipeLastDx = dx;
+                    if (spatialBackdrop != null) {
+                        float activeScroll = (currentTab == TAB_SETTINGS) ? settingsScrollNorm : hubScrollNorm;
+                        float dragTilt = Math.max(-1f, Math.min(1f, tiltX - (tx / Math.max(1f, width)) * 1.4f));
+                        spatialBackdrop.updateMotion(activeScroll, dragTilt, tiltY);
+                    }
+                }
             } else if (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_CANCEL) {
+                boolean wasLocked = swipeLockedHorizontal;
                 swipeTracking = false;
+                swipeLockedHorizontal = false;
+                if (wasLocked) {
+                    resetTabDrag(activeView, true);
+                }
             } else if (action == MotionEvent.ACTION_UP && swipeTracking) {
+                boolean wasLocked = swipeLockedHorizontal;
                 swipeTracking = false;
+                swipeLockedHorizontal = false;
                 float dx = ev.getX() - swipeStartX;
                 float dy = ev.getY() - swipeStartY;
                 long dt = System.currentTimeMillis() - swipeStartTime;
                 float absX = Math.abs(dx);
                 float absY = Math.abs(dy);
-                if (dt <= 750 && absX >= dp(56) && absX >= absY * 1.45f && absY <= dp(80)) {
-                    if (currentTab == TAB_HUB && dx < 0) {
-                        showTab(TAB_DASHBOARD, true, 1);
-                    } else if (currentTab == TAB_SETTINGS && dx > 0) {
-                        showTab(TAB_DASHBOARD, true, -1);
-                    }
+                boolean isCommit = (dt <= 800 && absX >= dp(52) && absX >= absY * 1.35f && absY <= dp(95))
+                        || (dt <= 280 && absX >= dp(32) && absX >= absY * 1.5f);
+                if (isCommit && currentTab == TAB_HUB && dx < 0) {
+                    showTab(TAB_DASHBOARD, true, 1);
+                } else if (isCommit && currentTab == TAB_SETTINGS && dx > 0) {
+                    showTab(TAB_DASHBOARD, true, -1);
+                } else if (wasLocked || Math.abs(swipeLastDx) > dp(6)) {
+                    resetTabDrag(activeView, true);
                 }
             }
         } else {
             swipeTracking = false;
+            swipeLockedHorizontal = false;
         }
         return super.dispatchTouchEvent(ev);
     }

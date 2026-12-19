@@ -13,49 +13,57 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #f3f6f5;
-      --surface: rgba(255, 255, 255, 0.86);
-      --surface-solid: #ffffff;
-      --surface-alt: rgba(241, 246, 244, 0.9);
-      --surface-2: rgba(244, 248, 246, 0.92);
-      --header-bg: rgba(249, 251, 250, 0.82);
-      --text: #0d1b1e;
-      --muted: #4b6166;
-      --border: rgba(13, 38, 35, 0.10);
-      --border-strong: rgba(13, 38, 35, 0.18);
+      --bg: #e7f4f1;
+      --surface: rgba(255, 255, 255, 0.34);
+      --surface-solid: rgba(255, 255, 255, 0.86);
+      --surface-alt: rgba(255, 255, 255, 0.24);
+      --surface-2: rgba(255, 255, 255, 0.30);
+      --header-bg: rgba(242, 252, 249, 0.42);
+      --glass-sheen: linear-gradient(142deg, rgba(255, 255, 255, 0.56) 0%, rgba(255, 255, 255, 0.14) 38%, rgba(255, 255, 255, 0.02) 64%, rgba(6, 182, 212, 0.08) 100%);
+      --glass-rim: rgba(255, 255, 255, 0.86);
+      --glass-rim-bottom: rgba(10, 74, 64, 0.16);
+      --glass-blur: blur(22px) saturate(185%);
+      --text: #07191c;
+      --muted: #2d4c52;
+      --border: rgba(255, 255, 255, 0.58);
+      --border-strong: rgba(13, 58, 52, 0.22);
       --green: #047857;
       --accent: #047857;
-      --green-soft: rgba(4, 120, 87, 0.10);
-      --green-border: rgba(4, 120, 87, 0.26);
+      --green-soft: rgba(5, 150, 105, 0.15);
+      --green-border: rgba(5, 150, 105, 0.36);
       --blue: #1d4ed8;
-      --blue-soft: rgba(29, 78, 216, 0.09);
-      --blue-border: rgba(29, 78, 216, 0.24);
+      --blue-soft: rgba(29, 78, 216, 0.13);
+      --blue-border: rgba(29, 78, 216, 0.30);
       --red: #b91c1c;
-      --shadow-card: 0 2px 12px rgba(13, 27, 30, 0.045), 0 1px 2px rgba(13, 27, 30, 0.04);
-      --shadow-hero: 0 16px 36px rgba(13, 27, 30, 0.09);
+      --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.90), inset 0 -1px 0 rgba(10, 74, 64, 0.08), 0 12px 32px rgba(6, 44, 38, 0.12);
+      --shadow-hero: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 18px 42px rgba(6, 44, 38, 0.14);
     }
 
     body.dark {
-      --bg: #070d11;
-      --surface: rgba(16, 24, 32, 0.84);
-      --surface-solid: #101820;
-      --surface-alt: rgba(11, 18, 25, 0.90);
-      --surface-2: rgba(12, 20, 28, 0.92);
-      --header-bg: rgba(9, 15, 20, 0.82);
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --border: rgba(148, 163, 184, 0.15);
-      --border-strong: rgba(148, 163, 184, 0.26);
+      --bg: #03070b;
+      --surface: rgba(8, 20, 28, 0.34);
+      --surface-solid: rgba(10, 22, 30, 0.86);
+      --surface-alt: rgba(6, 16, 24, 0.30);
+      --surface-2: rgba(10, 24, 34, 0.38);
+      --header-bg: rgba(5, 14, 21, 0.42);
+      --glass-sheen: linear-gradient(142deg, rgba(255, 255, 255, 0.14) 0%, rgba(165, 243, 252, 0.04) 36%, rgba(255, 255, 255, 0.0) 62%, rgba(16, 185, 129, 0.07) 100%);
+      --glass-rim: rgba(220, 255, 248, 0.36);
+      --glass-rim-bottom: rgba(34, 211, 238, 0.14);
+      --glass-blur: blur(22px) saturate(190%);
+      --text: #f3fbff;
+      --muted: #a6c1d1;
+      --border: rgba(175, 245, 235, 0.16);
+      --border-strong: rgba(165, 243, 252, 0.30);
       --green: #10b981;
       --accent: #10b981;
-      --green-soft: rgba(16, 185, 129, 0.15);
-      --green-border: rgba(16, 185, 129, 0.36);
+      --green-soft: rgba(16, 185, 129, 0.18);
+      --green-border: rgba(52, 211, 153, 0.42);
       --blue: #60a5fa;
-      --blue-soft: rgba(59, 130, 246, 0.15);
-      --blue-border: rgba(59, 130, 246, 0.36);
+      --blue-soft: rgba(59, 130, 246, 0.18);
+      --blue-border: rgba(96, 165, 250, 0.40);
       --red: #f87171;
-      --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.28);
-      --shadow-hero: 0 18px 42px rgba(0, 0, 0, 0.44);
+      --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -1px 0 rgba(34, 211, 238, 0.10), 0 16px 40px rgba(0, 0, 0, 0.42);
+      --shadow-hero: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 20px 46px rgba(0, 0, 0, 0.50);
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -69,6 +77,10 @@
       padding-bottom: 3rem;
       overflow-x: clip;
       -webkit-font-smoothing: antialiased;
+    }
+
+    body.in-native-app {
+      padding-bottom: 5.9rem;
     }
 
     body.theme-flowing,
@@ -88,52 +100,71 @@
                   box-shadow 0.42s ease;
     }
 
-    /* Full-page ambient Nano Banana parallax backdrop */
+    /* Full-page living 3-layer Nano Banana spatial glass backdrop (real backdrop-filter refraction!) */
     .ambient-parallax {
       position: fixed;
       inset: 0;
       z-index: 0;
       pointer-events: none;
       overflow: hidden;
+      background: var(--bg);
     }
+
+    .ambient-stack {
+      position: absolute;
+      inset: -10% -8%;
+      width: 116%;
+      height: 120%;
+      transition: opacity 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .ambient-stack-light { opacity: 1; }
+    .ambient-stack-dark { opacity: 0; }
+    body.dark .ambient-stack-light { opacity: 0; }
+    body.dark .ambient-stack-dark { opacity: 1; }
 
     .ambient-layer {
       position: absolute;
-      inset: -12% -6%;
-      width: 112%;
-      height: 124%;
+      inset: 0;
+      width: 100%;
+      height: 100%;
       object-fit: cover;
-      will-change: transform, opacity;
-      transition: opacity 0.6s cubic-bezier(0.22, 1, 0.36, 1);
-      filter: blur(26px) saturate(1.08);
+      will-change: transform;
+      transform: translate3d(0, 0, 0) scale(1.08);
     }
 
-    .ambient-light { opacity: 0.24; }
-    .ambient-dark { opacity: 0; }
-    body.dark .ambient-light { opacity: 0; }
-    body.dark .ambient-dark { opacity: 0.30; }
+    .ambient-stack-dark .ambient-bg { z-index: 1; opacity: 0.96; }
+    .ambient-stack-dark .ambient-mid { z-index: 2; mix-blend-mode: screen; opacity: 0.88; }
+    .ambient-stack-dark .ambient-fg { z-index: 3; mix-blend-mode: screen; opacity: 0.72; }
+
+    .ambient-stack-light .ambient-bg { z-index: 1; opacity: 0.98; }
+    .ambient-stack-light .ambient-mid { z-index: 2; mix-blend-mode: multiply; opacity: 0.90; }
+    .ambient-stack-light .ambient-fg { z-index: 3; mix-blend-mode: multiply; opacity: 0.74; }
 
     .ambient-wash {
       position: absolute;
       inset: 0;
-      background: radial-gradient(110% 70% at 85% 0%, rgba(16, 185, 129, 0.08) 0%, transparent 56%),
-                  linear-gradient(180deg, rgba(243, 246, 245, 0.55) 0%, rgba(243, 246, 245, 0.92) 55%, var(--bg) 100%);
+      z-index: 4;
+      background: radial-gradient(120% 70% at 88% 4%, rgba(6, 182, 212, 0.14) 0%, transparent 55%),
+                  linear-gradient(180deg, rgba(235, 248, 245, 0.22) 0%, rgba(235, 248, 245, 0.08) 52%, rgba(231, 244, 241, 0.28) 100%);
       transition: background 0.5s ease;
     }
 
     body.dark .ambient-wash {
-      background: radial-gradient(110% 70% at 85% 0%, rgba(16, 185, 129, 0.12) 0%, transparent 56%),
-                  linear-gradient(180deg, rgba(7, 13, 17, 0.52) 0%, rgba(7, 13, 17, 0.88) 55%, var(--bg) 100%);
+      background: radial-gradient(120% 70% at 88% 4%, rgba(16, 185, 129, 0.16) 0%, transparent 55%),
+                  linear-gradient(180deg, rgba(3, 7, 11, 0.22) 0%, rgba(3, 7, 11, 0.08) 52%, rgba(3, 7, 11, 0.30) 100%);
     }
 
     header {
       position: sticky;
       top: 0;
       z-index: 25;
-      background: var(--header-bg);
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
+      background-color: var(--header-bg);
+      background-image: var(--glass-sheen);
+      backdrop-filter: var(--glass-blur);
+      -webkit-backdrop-filter: var(--glass-blur);
       border-bottom: 1px solid var(--border);
+      box-shadow: inset 0 -1px 0 var(--glass-rim-bottom), 0 8px 24px rgba(0, 0, 0, 0.12);
     }
 
     .nav-wrap {
@@ -291,11 +322,14 @@
     }
 
     .card {
-      background: var(--surface);
-      backdrop-filter: blur(14px);
-      -webkit-backdrop-filter: blur(14px);
+      background-color: var(--surface);
+      background-image: var(--glass-sheen);
+      backdrop-filter: var(--glass-blur);
+      -webkit-backdrop-filter: var(--glass-blur);
       border: 1px solid var(--border);
-      border-radius: 1rem;
+      border-top-color: var(--glass-rim);
+      border-bottom-color: var(--glass-rim-bottom);
+      border-radius: 1.15rem;
       padding: 1.2rem;
       box-shadow: var(--shadow-card);
     }
@@ -545,11 +579,14 @@
       -webkit-overflow-scrolling: touch;
       scrollbar-width: none;
       padding: 0.3rem;
-      background: var(--surface);
-      backdrop-filter: blur(14px);
-      -webkit-backdrop-filter: blur(14px);
+      background-color: var(--surface);
+      background-image: var(--glass-sheen);
+      backdrop-filter: var(--glass-blur);
+      -webkit-backdrop-filter: var(--glass-blur);
       border: 1px solid var(--border);
-      border-radius: 0.9rem;
+      border-top-color: var(--glass-rim);
+      border-bottom-color: var(--glass-rim-bottom);
+      border-radius: 1.05rem;
       box-shadow: var(--shadow-card);
     }
 
@@ -634,28 +671,43 @@
 
     .tab-panel.active {
       display: flex;
+      will-change: transform, opacity;
+    }
+
+    #app-shell {
+      will-change: transform;
+      transform: translate3d(0, 0, 0);
+    }
+
+    #app-shell.udo-dragging {
+      transition: none !important;
+    }
+
+    #app-shell.udo-spring-back {
+      transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1) !important;
     }
 
     @keyframes udoSlideInRight {
-      from { opacity: 0.48; transform: translate3d(26px, 0, 0); }
-      to { opacity: 1; transform: translate3d(0, 0, 0); }
+      0% { opacity: 0.12; transform: translate3d(44px, 0, 0) scale(0.985); }
+      100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
     }
 
     @keyframes udoSlideInLeft {
-      from { opacity: 0.48; transform: translate3d(-26px, 0, 0); }
-      to { opacity: 1; transform: translate3d(0, 0, 0); }
+      0% { opacity: 0.12; transform: translate3d(-44px, 0, 0) scale(0.985); }
+      100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
     }
 
     .udo-anim-from-right {
-      animation: udoSlideInRight 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+      animation: udoSlideInRight 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
     }
 
     .udo-anim-from-left {
-      animation: udoSlideInLeft 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+      animation: udoSlideInLeft 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
     }
 
     @media (prefers-reduced-motion: reduce) {
       .udo-anim-from-right, .udo-anim-from-left { animation: none; }
+      #app-shell.udo-spring-back { transition: none !important; }
     }
 
     textarea {
@@ -1833,11 +1885,14 @@
       -webkit-overflow-scrolling: touch;
       scrollbar-width: none;
       padding: 0.3rem;
-      background: var(--surface);
-      backdrop-filter: blur(14px);
-      -webkit-backdrop-filter: blur(14px);
+      background-color: var(--surface);
+      background-image: var(--glass-sheen);
+      backdrop-filter: var(--glass-blur);
+      -webkit-backdrop-filter: var(--glass-blur);
       border: 1px solid var(--border);
-      border-radius: 0.9rem;
+      border-top-color: var(--glass-rim);
+      border-bottom-color: var(--glass-rim-bottom);
+      border-radius: 1.05rem;
       box-shadow: var(--shadow-card);
     }
 
@@ -1907,8 +1962,16 @@
 </head>
 <body>
   <div class="ambient-parallax" aria-hidden="true">
-    <img class="ambient-layer ambient-light" data-ambient-parallax="1" src="/assets/parallax/udo_light_bg.webp" alt="" loading="eager" decoding="async" />
-    <img class="ambient-layer ambient-dark" data-ambient-parallax="1" src="/assets/parallax/udo_bg.webp" alt="" loading="eager" decoding="async" />
+    <div class="ambient-stack ambient-stack-light">
+      <img class="ambient-layer ambient-bg" data-ambient-parallax="1" data-ambient-depth="0.16" src="/assets/parallax/udo_light_bg.webp" alt="" loading="eager" decoding="async" />
+      <img class="ambient-layer ambient-mid" data-ambient-parallax="1" data-ambient-depth="0.38" src="/assets/parallax/udo_light_mid.webp" alt="" loading="eager" decoding="async" />
+      <img class="ambient-layer ambient-fg" data-ambient-parallax="1" data-ambient-depth="0.64" src="/assets/parallax/udo_light_fg.webp" alt="" loading="eager" decoding="async" />
+    </div>
+    <div class="ambient-stack ambient-stack-dark">
+      <img class="ambient-layer ambient-bg" data-ambient-parallax="1" data-ambient-depth="0.16" src="/assets/parallax/udo_bg.webp" alt="" loading="eager" decoding="async" />
+      <img class="ambient-layer ambient-mid" data-ambient-parallax="1" data-ambient-depth="0.38" src="/assets/parallax/udo_mid.webp" alt="" loading="eager" decoding="async" />
+      <img class="ambient-layer ambient-fg" data-ambient-parallax="1" data-ambient-depth="0.64" src="/assets/parallax/udo_fg.webp" alt="" loading="eager" decoding="async" />
+    </div>
     <div class="ambient-wash"></div>
   </div>
   <header>
@@ -3604,19 +3667,23 @@
       el.classList.remove('udo-anim-from-right', 'udo-anim-from-left');
       void el.offsetWidth;
       el.classList.add(animDir === 'left' ? 'udo-anim-from-right' : 'udo-anim-from-left');
-      setTimeout(() => {
+      clearTimeout(el._udoAnimTimer);
+      el._udoAnimTimer = setTimeout(() => {
         el.classList.remove('udo-anim-from-right', 'udo-anim-from-left');
-      }, 240);
+      }, 390);
     }
 
     function switchSettingsSection(sec, opts) {
       const options = opts || {};
       const sections = ['device', 'bot', 'keys', 'automations'];
       const target = sections.includes(sec) ? sec : 'device';
+      const prevSubIdx = sections.indexOf(activeSettingsSection || 'device');
+      const nextSubIdx = sections.indexOf(target);
       const prevState = getCurrentNavState();
       if (!options.fromBack && !options.skipHistory && activeTab === 'settings' && target !== activeSettingsSection) {
         pushNavHistoryStep(prevState, { tab: 'settings', sub: target, inboxChat: '' });
       }
+      const changed = target !== activeSettingsSection;
       activeSettingsSection = target;
       for (const s of sections) {
         const btn = document.getElementById('set-subbtn-' + s);
@@ -3633,8 +3700,9 @@
           panel.classList.toggle('active', on);
         }
       }
-      if (options.animDir) {
-        triggerPanelSlideAnim(document.getElementById('set-sub-' + target), options.animDir);
+      const subDir = options.animDir || (!options.skipHistory && changed && prevSubIdx >= 0 && nextSubIdx >= 0 ? (nextSubIdx > prevSubIdx ? 'left' : 'right') : '');
+      if (subDir) {
+        triggerPanelSlideAnim(document.getElementById('set-sub-' + target), subDir);
       }
       if (activeTab === 'settings') {
         try {
@@ -3709,6 +3777,9 @@
       } else if (nextTab !== 'settings') {
         lastNonSettingsTab = nextTab;
       }
+      const prevTabIdx = tabs.indexOf(activeTab || 'monitor');
+      const nextTabIdx = tabs.indexOf(nextTab);
+      const tabChanged = nextTab !== activeTab;
       activeTab = nextTab;
       for (const t of tabs) {
         const btn = document.getElementById('tab-btn-' + t);
@@ -3725,8 +3796,9 @@
           panel.classList.toggle('active', on);
         }
       }
-      if (options.animDir) {
-        triggerPanelSlideAnim(document.getElementById('tab-' + activeTab), options.animDir);
+      const tabDir = options.animDir || (!options.skipHistory && tabChanged && prevTabIdx >= 0 && nextTabIdx >= 0 ? (nextTabIdx > prevTabIdx ? 'left' : 'right') : '');
+      if (tabDir) {
+        triggerPanelSlideAnim(document.getElementById('tab-' + activeTab), tabDir);
       }
       const navSetBtn = document.getElementById('btn-nav-settings');
       if (navSetBtn) {
@@ -7388,11 +7460,13 @@
       if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
       const vh = window.innerHeight || 800;
       const sy = window.scrollY || window.pageYOffset || 0;
-      const ambientY = Math.max(-28, Math.min(28, -(sy * 0.04)));
-      const ambientX = Math.max(-12, Math.min(12, parallaxTilt.x * 10));
+      const ambientDragX = Number(window._udoAmbientDragX || 0);
       const ambientEls = document.querySelectorAll('[data-ambient-parallax]');
       for (const el of ambientEls) {
-        el.style.transform = `translate3d(${ambientX.toFixed(2)}px, ${ambientY.toFixed(2)}px, 0) scale(1.06)`;
+        const depth = Math.max(0.08, Math.min(1, parseFloat(el.getAttribute('data-ambient-depth') || '0.28') || 0.28));
+        const ax = Math.max(-34, Math.min(34, (parallaxTilt.x * 26 - ambientDragX * 0.22) * depth));
+        const ay = Math.max(-44, Math.min(44, (-(sy * 0.08) + parallaxTilt.y * 18) * depth));
+        el.style.transform = `translate3d(${ax.toFixed(2)}px, ${ay.toFixed(2)}px, 0) scale(1.09)`;
       }
       const stages = document.querySelectorAll('[data-parallax-stage]');
       for (const stage of stages) {
@@ -7573,35 +7647,99 @@
       const shell = document.getElementById('app-shell');
       if (!shell || shell.dataset.swipeBound === '1') return;
       shell.dataset.swipeBound = '1';
-      let sx = 0, sy = 0, st = 0, active = false;
+      let sx = 0, sy = 0, st = 0, active = false, lockedHorizontal = false, lastDx = 0;
+
+      function resetShellTransform(spring) {
+        window._udoAmbientDragX = 0;
+        scheduleParallaxUpdate();
+        shell.classList.remove('udo-dragging');
+        if (spring) {
+          shell.classList.add('udo-spring-back');
+          shell.style.transform = 'translate3d(0, 0, 0)';
+          clearTimeout(shell._udoSpringTimer);
+          shell._udoSpringTimer = setTimeout(() => {
+            shell.classList.remove('udo-spring-back');
+            shell.style.transform = '';
+          }, 280);
+        } else {
+          shell.classList.remove('udo-spring-back');
+          shell.style.transform = '';
+        }
+      }
 
       shell.addEventListener('touchstart', (e) => {
-        if (!e.touches || e.touches.length !== 1) { active = false; return; }
+        if (!e.touches || e.touches.length !== 1) { active = false; lockedHorizontal = false; return; }
         const lb = document.getElementById('status-lightbox');
-        if (lb && lb.classList.contains('open')) { active = false; return; }
+        if (lb && lb.classList.contains('open')) { active = false; lockedHorizontal = false; return; }
         const t = e.touches[0];
         // Leave outer 28px screen edge free for Android system back gesture
-        if (t.clientX < 28 || t.clientX > (window.innerWidth - 28)) { active = false; return; }
-        if (isSwipeBlockedTarget(e.target)) { active = false; return; }
+        if (t.clientX < 28 || t.clientX > (window.innerWidth - 28)) { active = false; lockedHorizontal = false; return; }
+        if (isSwipeBlockedTarget(e.target)) { active = false; lockedHorizontal = false; return; }
         sx = t.clientX;
         sy = t.clientY;
         st = Date.now();
+        lastDx = 0;
+        lockedHorizontal = false;
         active = true;
       }, { passive: true });
 
-      shell.addEventListener('touchcancel', () => { active = false; }, { passive: true });
+      shell.addEventListener('touchmove', (e) => {
+        if (!active || !e.touches || e.touches.length !== 1) return;
+        const t = e.touches[0];
+        const dx = t.clientX - sx;
+        const dy = t.clientY - sy;
+        const absX = Math.abs(dx);
+        const absY = Math.abs(dy);
+        if (!lockedHorizontal) {
+          if (absY > 14 && absY > absX) {
+            active = false;
+            return;
+          }
+          if (absX >= 12 && absX > absY * 1.25) {
+            lockedHorizontal = true;
+            shell.classList.remove('udo-spring-back');
+            shell.classList.add('udo-dragging');
+          } else {
+            return;
+          }
+        }
+        lastDx = dx;
+        const damped = Math.max(-92, Math.min(92, dx * 0.34));
+        const sc = Math.max(0.978, 1 - Math.abs(dx) / 2600);
+        shell.style.transform = `translate3d(${damped.toFixed(1)}px, 0, 0) scale(${sc.toFixed(4)})`;
+        window._udoAmbientDragX = damped;
+        scheduleParallaxUpdate();
+      }, { passive: true });
+
+      shell.addEventListener('touchcancel', () => {
+        active = false;
+        if (lockedHorizontal) resetShellTransform(true);
+        lockedHorizontal = false;
+      }, { passive: true });
 
       shell.addEventListener('touchend', (e) => {
-        if (!active || !e.changedTouches || !e.changedTouches.length) { active = false; return; }
+        if (!active || !e.changedTouches || !e.changedTouches.length) {
+          active = false;
+          if (lockedHorizontal) resetShellTransform(true);
+          lockedHorizontal = false;
+          return;
+        }
+        const wasLocked = lockedHorizontal;
         active = false;
+        lockedHorizontal = false;
         const t = e.changedTouches[0];
         const dx = t.clientX - sx;
         const dy = t.clientY - sy;
         const dt = Date.now() - st;
         const absX = Math.abs(dx);
         const absY = Math.abs(dy);
-        if (dt <= 750 && absX >= 58 && absX >= absY * 1.45 && absY <= 85) {
+        const isCommit = (absX >= 52 && absX >= absY * 1.35 && absY <= 95 && dt <= 800)
+          || (dt <= 280 && absX >= 34 && absX >= absY * 1.5);
+        if (isCommit) {
+          resetShellTransform(false);
           udoSwipeStep(dx < 0 ? 'next' : 'prev');
+        } else if (wasLocked || Math.abs(lastDx) > 6) {
+          resetShellTransform(true);
         }
       }, { passive: true });
     }
