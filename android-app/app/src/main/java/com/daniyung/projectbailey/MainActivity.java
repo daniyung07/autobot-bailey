@@ -16,6 +16,7 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.Icon;
@@ -78,7 +79,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     private static final String APK_DOWNLOAD_URL =
             "https://github.com/daniyung07/autobot-bailey/releases/latest/download/ProjectUdo.apk";
-    private static final String APP_VERSION_LABEL = "v1.7.0";
+    private static final String APP_VERSION_LABEL = "v1.7.1";
 
     private static final int REQ_LOC = 1001;
     private static final int REQ_BG_LOC = 1002;
@@ -1976,6 +1977,11 @@ public class MainActivity extends Activity implements SensorEventListener {
         switchRowView.setBackground(ThemePalette.rounded(this, p.surfaceAlt, p.border, 13));
         switchIconBox.setBackground(ThemePalette.rounded(this, p.greenSoft, p.greenBorder, 9));
         switchIconView.setImageDrawable(UdoIcons.of(this, UdoIcons.Icon.SHIELD, 15, p.greenText));
+        if (trackingSwitch != null) {
+            int[][] swStates = new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}};
+            trackingSwitch.setThumbTintList(new ColorStateList(swStates, new int[]{p.green, p.muted}));
+            trackingSwitch.setTrackTintList(new ColorStateList(swStates, new int[]{p.greenBorder, p.border}));
+        }
 
         monitorJumpPill.setTextColor(p.violetText);
         monitorJumpPill.setBackground(ThemePalette.rippleRounded(this, p.violetSoft, p.violetBorder, 999, p.ripple));

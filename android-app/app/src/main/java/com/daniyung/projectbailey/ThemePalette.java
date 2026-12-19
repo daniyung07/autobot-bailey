@@ -204,50 +204,50 @@ public final class ThemePalette {
 
     public static final ThemePalette DARK = new ThemePalette(
             true,
-            Color.parseColor("#03070B"),
-            Color.parseColor("#61091822"),   // smoked translucent liquid glass (38% alpha)
-            Color.parseColor("#4708161F"),   // inner cut-glass pod (28% alpha)
-            Color.parseColor("#6B08151F"),   // floating glass HUD capsule
-            Color.parseColor("#3D67E8F9"),
-            Color.parseColor("#8AE8FFF9"),   // luminous top-left specular glass rim
-            Color.parseColor("#3822D3EE"),   // cyan optical under-edge
-            Color.parseColor("#38FFFFFF"),   // crisp diagonal glass sheen
-            Color.parseColor("#7A07131C"),   // floating spatial dock
-            Color.parseColor("#F5FCFF"),
-            Color.parseColor("#A9C4D6"),
-            Color.parseColor("#6A8A9E"),
-            Color.parseColor("#10B981"),
-            Color.parseColor("#06B6D4"),   // bioluminescent emerald -> cyan
-            Color.parseColor("#22D3EE"),
+            Color.parseColor("#040A09"),
+            Color.parseColor("#8F081613"),   // smoked obsidian-jade glass (56% alpha)
+            Color.parseColor("#750B1C18"),   // inner cut-glass pod (46% alpha)
+            Color.parseColor("#AD050E0D"),   // floating glass HUD capsule
+            Color.parseColor("#246EE7B7"),   // soft cohesive hairline border
+            Color.parseColor("#38D1FAE5"),   // subtle sunlit hairline top rim
+            Color.parseColor("#2410B981"),   // quiet jade under-edge
+            Color.parseColor("#18FFFFFF"),   // restrained diagonal glass sheen
+            Color.parseColor("#B5050F0D"),   // floating spatial dock
+            Color.parseColor("#EFFDF9"),
+            Color.parseColor("#9BC0B6"),
+            Color.parseColor("#668A81"),
+            Color.parseColor("#34D399"),
+            Color.parseColor("#14B8A6"),   // emerald -> sea-teal
+            Color.parseColor("#2DD4BF"),
+            Color.parseColor("#6EE7B7"),
+            Color.parseColor("#38064E3B"),
+            Color.parseColor("#6134D399"),
+            Color.parseColor("#2DD4BF"),
+            Color.parseColor("#380B3A35"),
             Color.parseColor("#5EEAD4"),
-            Color.parseColor("#4D064E3B"),
-            Color.parseColor("#8C34D399"),
-            Color.parseColor("#3B82F6"),
-            Color.parseColor("#4D1E3A8A"),
-            Color.parseColor("#67E8F9"),
-            Color.parseColor("#4D083344"),
-            Color.parseColor("#8C22D3EE"),
-            Color.parseColor("#C4B5FD"),
-            Color.parseColor("#4D2E1065"),
-            Color.parseColor("#8CA78BFA"),
-            Color.parseColor("#58451A03"),
+            Color.parseColor("#38083330"),
+            Color.parseColor("#592DD4BF"),
+            Color.parseColor("#A7F3D0"),
+            Color.parseColor("#33064E3B"),
+            Color.parseColor("#526EE7B7"),
+            Color.parseColor("#3B451A03"),
             Color.parseColor("#FCD34D"),
-            Color.parseColor("#88F59E0B"),
-            Color.parseColor("#58450A0A"),
+            Color.parseColor("#66F59E0B"),
+            Color.parseColor("#47450A0A"),
             Color.parseColor("#FCA5A5"),
-            Color.parseColor("#88EF4444"),
-            Color.parseColor("#420B1D29"),
-            Color.parseColor("#5C0D2230"),
-            Color.parseColor("#6BFFFFFF"),
-            Color.parseColor("#F8FDFF"),
-            Color.parseColor("#B8040B10"),
-            Color.parseColor("#64040C12"),
-            Color.parseColor("#1E040C12"),
-            Color.parseColor("#5EEAD4"),
-            Color.parseColor("#FFFFFF"),
-            Color.parseColor("#CBE4F0"),
-            Color.parseColor("#3B22D3EE"),
-            Color.WHITE
+            Color.parseColor("#6BEF4444"),
+            Color.parseColor("#6E091A16"),
+            Color.parseColor("#8A0B201B"),
+            Color.parseColor("#33D1FAE5"),
+            Color.parseColor("#EFFDF9"),
+            Color.parseColor("#C7040A09"),
+            Color.parseColor("#7A040A09"),
+            Color.parseColor("#2E040A09"),
+            Color.parseColor("#6EE7B7"),
+            Color.parseColor("#F4FFFC"),
+            Color.parseColor("#B5D8CF"),
+            Color.parseColor("#3334D399"),
+            Color.parseColor("#031510")
     );
 
     public static ThemePalette of(boolean dark) {
@@ -260,39 +260,107 @@ public final class ThemePalette {
         switch (p) {
             case "sapphire":
                 return dark
-                        ? withPackAccent(base, "#02050B", "#61061326", "#47061122", "#6B061428", "#7A061322",
-                                "#3822D3EE", "#8ADBEAFE", "#38BDF8", "#2563EB", "#22D3EE", "#7DD3FC",
-                                "#4D172554", "#8C38BDF8", "#3B38BDF8", Color.parseColor("#031018"))
+                        ? darkPack("#030712", "#94091122", "#750C172D", "#B5040A16", "#BA040B18",
+                                "#2493C5FD", "#38DBEAFE", "#2438BDF8",
+                                "#F0F7FF", "#9DB5D4", "#637FA3",
+                                "#38BDF8", "#2563EB", "#7DD3FC", "#38172554", "#6138BDF8",
+                                "#60A5FA", "#38172B57",
+                                "#93C5FD", "#33172A4D", "#5460A5FA",
+                                "#A5B4FC", "#331E1B4B", "#52818CF8",
+                                "#700A1428", "#8C0C1A33", "#B5D0F2",
+                                "#3338BDF8", "#031018")
                         : withPackAccent(base, "#EDF4FC", "#78FFFFFF", "#57FFFFFF", "#85F2F8FE", "#94F5F9FE",
                                 "#4D1E40AF", "#FAFFFFFF", "#1D4ED8", "#0284C7", "#0284C7", "#1D4ED8",
                                 "#8AE0EEFF", "#852563EB", "#242563EB", Color.WHITE);
             case "sunset":
                 return dark
-                        ? withPackAccent(base, "#080405", "#611F0D10", "#471A0B0E", "#6B1D0D11", "#7A180A0C",
-                                "#38FB7185", "#8AFFEDD5", "#FB923C", "#F43F5E", "#FDBA74", "#FDBA74",
-                                "#4D431407", "#8CFB923C", "#3BFB923C", Color.parseColor("#190902"))
+                        ? darkPack("#0B0706", "#9E160F0D", "#781C1310", "#B80D0908", "#BD0C0807",
+                                "#24FDBA74", "#36FFEDD5", "#29FB923C",
+                                "#FFF8F3", "#C9B0A1", "#8C7263",
+                                "#FB923C", "#F59E0B", "#FDBA74", "#38431407", "#61FB923C",
+                                "#FBBF24", "#38451A03",
+                                "#FDBA74", "#333A1908", "#54F59E0B",
+                                "#FDA4AF", "#333B101B", "#52FB7185",
+                                "#751C1310", "#91221713", "#E3C8B8",
+                                "#33FB923C", "#190902")
                         : withPackAccent(base, "#FBF3EE", "#78FFFFFF", "#57FFFFFF", "#85FEF7F2", "#94FEF8F5",
                                 "#4D9A3412", "#FAFFFFFF", "#C2410C", "#E11D48", "#EA580C", "#C2410C",
                                 "#8AFFEBDE", "#85EA580C", "#24EA580C", Color.WHITE);
             case "violet":
                 return dark
-                        ? withPackAccent(base, "#06040D", "#61150E2A", "#47120C24", "#6B140C28", "#7A120A22",
-                                "#38A78BFA", "#8AEDE9FE", "#A78BFA", "#38BDF8", "#38BDF8", "#C4B5FD",
-                                "#4D2E1065", "#8CA78BFA", "#3BA78BFA", Color.parseColor("#0C071B"))
+                        ? darkPack("#07050F", "#99120D21", "#7817112A", "#B80A0714", "#BD090613",
+                                "#24C4B5FD", "#36EDE9FE", "#29A78BFA",
+                                "#F6F3FF", "#B6A9D6", "#7E70A0",
+                                "#A78BFA", "#7C3AED", "#C4B5FD", "#382E1065", "#61A78BFA",
+                                "#C084FC", "#383B0764",
+                                "#D8B4FE", "#332E1065", "#54C084FC",
+                                "#A5B4FC", "#331E1B4B", "#52818CF8",
+                                "#73140E26", "#8F1A1230", "#CFC3EC",
+                                "#33A78BFA", "#0C071B")
                         : withPackAccent(base, "#F3F1FB", "#78FFFFFF", "#57FFFFFF", "#85F8F6FE", "#94FAF8FE",
                                 "#4D4C1D95", "#FAFFFFFF", "#6D28D9", "#0284C7", "#0284C7", "#6D28D9",
                                 "#8AEDE9FE", "#857C3AED", "#247C3AED", Color.WHITE);
             case "titanium":
                 return dark
-                        ? withPackAccent(base, "#07080A", "#6114171D", "#47101318", "#6B12151B", "#7A0F1217",
-                                "#3894A3B8", "#8AF1F5F9", "#E2E8F0", "#94A3B8", "#CBD5E1", "#F1F5F9",
-                                "#4D334155", "#8CCBD5E1", "#3B94A3B8", Color.parseColor("#070A0F"))
+                        ? darkPack("#090A0C", "#9E13151A", "#78191C22", "#B80B0C0F", "#BD0A0B0E",
+                                "#21E2E8F0", "#36F1F5F9", "#2194A3B8",
+                                "#F5F7FA", "#A8B0BC", "#727B88",
+                                "#E2E8F0", "#94A3B8", "#F1F5F9", "#2E334155", "#52CBD5E1",
+                                "#CBD5E1", "#2E1E293B",
+                                "#CBD5E1", "#2B1E232B", "#4794A3B8",
+                                "#E2E8F0", "#2B252A33", "#47CBD5E1",
+                                "#7316181E", "#8F1D2027", "#CBD2DC",
+                                "#2ECBD5E1", "#090B0F")
                         : withPackAccent(base, "#F1F3F5", "#7AFFFFFF", "#5AFFFFFF", "#85F7F8FA", "#94F9FAFB",
                                 "#4D334155", "#FAFFFFFF", "#1E293B", "#475569", "#475569", "#1E293B",
                                 "#8AE2E8F0", "#85475569", "#24475569", Color.WHITE);
             default:
                 return base;
         }
+    }
+
+    private static ThemePalette darkPack(
+            String bg, String surface, String surfaceAlt, String headerBg, String dockBg,
+            String border, String borderTop, String borderBottom,
+            String text, String muted, String hint,
+            String accent, String accentEnd, String accentText, String accentSoft, String accentBorder,
+            String sec, String secSoft,
+            String tertA, String tertASoft, String tertABorder,
+            String tertB, String tertBSoft, String tertBBorder,
+            String glassBg, String glassBgStrong, String heroSub,
+            String ripple, String accentContrast
+    ) {
+        int bgC = Color.parseColor(bg);
+        int r = Color.red(bgC), g = Color.green(bgC), bl = Color.blue(bgC);
+        return new ThemePalette(
+                true,
+                bgC,
+                Color.parseColor(surface),
+                Color.parseColor(surfaceAlt),
+                Color.parseColor(headerBg),
+                Color.parseColor(border),
+                Color.parseColor(borderTop),
+                Color.parseColor(borderBottom),
+                Color.parseColor("#18FFFFFF"),
+                Color.parseColor(dockBg),
+                Color.parseColor(text), Color.parseColor(muted), Color.parseColor(hint),
+                Color.parseColor(accent),
+                Color.parseColor(accentEnd),
+                Color.parseColor(sec),
+                Color.parseColor(accentText),
+                Color.parseColor(accentSoft),
+                Color.parseColor(accentBorder),
+                Color.parseColor(sec), Color.parseColor(secSoft),
+                Color.parseColor(tertA), Color.parseColor(tertASoft), Color.parseColor(tertABorder),
+                Color.parseColor(tertB), Color.parseColor(tertBSoft), Color.parseColor(tertBBorder),
+                Color.parseColor("#3B451A03"), Color.parseColor("#FCD34D"), Color.parseColor("#66F59E0B"),
+                Color.parseColor("#47450A0A"), Color.parseColor("#FCA5A5"), Color.parseColor("#6BEF4444"),
+                Color.parseColor(glassBg), Color.parseColor(glassBgStrong), Color.parseColor(borderTop), Color.parseColor(text),
+                Color.argb(199, r, g, bl), Color.argb(122, r, g, bl), Color.argb(46, r, g, bl),
+                Color.parseColor(accentText), Color.parseColor(text), Color.parseColor(heroSub),
+                Color.parseColor(ripple),
+                Color.parseColor(accentContrast)
+        );
     }
 
     private static ThemePalette withPackAccent(
