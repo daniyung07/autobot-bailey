@@ -22,13 +22,18 @@
       --glass-sheen: linear-gradient(142deg, rgba(255, 255, 255, 0.56) 0%, rgba(255, 255, 255, 0.14) 38%, rgba(255, 255, 255, 0.02) 64%, rgba(6, 182, 212, 0.08) 100%);
       --glass-rim: rgba(255, 255, 255, 0.86);
       --glass-rim-bottom: rgba(10, 74, 64, 0.16);
-      --glass-blur: blur(22px) saturate(185%);
+      --glass-blur-px: 22px;
+      --glass-blur: blur(var(--glass-blur-px)) saturate(185%);
+      --glare-x: 28%;
+      --glare-y: 16%;
+      --glass-glare: rgba(255, 255, 255, 0.30);
       --text: #07191c;
       --muted: #2d4c52;
       --border: rgba(255, 255, 255, 0.58);
       --border-strong: rgba(13, 58, 52, 0.22);
       --green: #047857;
       --accent: #047857;
+      --accent-contrast: #ffffff;
       --green-soft: rgba(5, 150, 105, 0.15);
       --green-border: rgba(5, 150, 105, 0.36);
       --blue: #1d4ed8;
@@ -49,13 +54,15 @@
       --glass-sheen: linear-gradient(142deg, rgba(255, 255, 255, 0.14) 0%, rgba(165, 243, 252, 0.04) 36%, rgba(255, 255, 255, 0.0) 62%, rgba(16, 185, 129, 0.07) 100%);
       --glass-rim: rgba(220, 255, 248, 0.36);
       --glass-rim-bottom: rgba(34, 211, 238, 0.14);
-      --glass-blur: blur(22px) saturate(190%);
+      --glass-blur: blur(var(--glass-blur-px)) saturate(190%);
+      --glass-glare: rgba(255, 255, 255, 0.10);
       --text: #f3fbff;
       --muted: #a6c1d1;
       --border: rgba(175, 245, 235, 0.16);
       --border-strong: rgba(165, 243, 252, 0.30);
       --green: #10b981;
       --accent: #10b981;
+      --accent-contrast: #ffffff;
       --green-soft: rgba(16, 185, 129, 0.18);
       --green-border: rgba(52, 211, 153, 0.42);
       --blue: #60a5fa;
@@ -115,7 +122,64 @@
       inset: -10% -8%;
       width: 116%;
       height: 120%;
-      transition: opacity 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+      transition: opacity 0.55s cubic-bezier(0.22, 1, 0.36, 1), filter 0.7s ease;
+    }
+
+    @keyframes udoAmbientDrift {
+      0%   { transform: translate3d(0px, 0px, 0) scale(1.01); }
+      50%  { transform: translate3d(8px, -6px, 0) scale(1.03); }
+      100% { transform: translate3d(-6px, 5px, 0) scale(1.015); }
+    }
+
+    .ambient-parallax:not([data-motion="off"]) .ambient-stack {
+      animation: udoAmbientDrift 18s ease-in-out infinite alternate;
+    }
+
+    .ambient-xfade {
+      position: absolute;
+      inset: -10% -8%;
+      width: 116%;
+      height: 120%;
+      z-index: 3;
+      pointer-events: none;
+      opacity: 1;
+      transition: opacity 0.58s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .ambient-parallax::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: 5;
+      pointer-events: none;
+      opacity: 0;
+      background: radial-gradient(95% 38% at 50% 0%, var(--green) 0%, transparent 72%);
+    }
+
+    @keyframes udoAlertAuraPulse {
+      0%   { opacity: 0; }
+      22%  { opacity: 0.34; }
+      55%  { opacity: 0.14; }
+      78%  { opacity: 0.28; }
+      100% { opacity: 0; }
+    }
+
+    body.alert-aura-pulse .ambient-parallax::after {
+      animation: udoAlertAuraPulse 2.6s ease-out forwards;
+    }
+
+    /* Living Bot-State Aura */
+    body[data-bot-aura="paused"] .ambient-stack {
+      filter: saturate(0.55) brightness(0.92);
+    }
+    body[data-bot-aura="paused"] .ambient-wash {
+      box-shadow: inset 0 2px 0 rgba(245, 158, 11, 0.45);
+    }
+    body[data-bot-aura="offline"] .ambient-stack {
+      filter: saturate(0.38) brightness(0.84);
+    }
+    body[data-bot-aura="offline"] .ambient-wash {
+      box-shadow: inset 0 2px 0 rgba(239, 68, 68, 0.48);
     }
 
     .ambient-stack-light { opacity: 1; }
@@ -147,7 +211,7 @@
       z-index: 4;
       background: radial-gradient(120% 70% at 88% 4%, rgba(6, 182, 212, 0.14) 0%, transparent 55%),
                   linear-gradient(180deg, rgba(235, 248, 245, 0.22) 0%, rgba(235, 248, 245, 0.08) 52%, rgba(231, 244, 241, 0.28) 100%);
-      transition: background 0.5s ease;
+      transition: background 0.5s ease, box-shadow 0.5s ease;
     }
 
     body.dark .ambient-wash {
@@ -155,17 +219,27 @@
                   linear-gradient(180deg, rgba(3, 7, 11, 0.22) 0%, rgba(3, 7, 11, 0.08) 52%, rgba(3, 7, 11, 0.30) 100%);
     }
 
-    /* Per-pack ambient wash + glass tint harmonization (Emerald Mint remains default) */
+    /* Full accent-color sync + ambient wash + glass tint per Nano Banana pack (Emerald Mint remains default) */
     body[data-bg-pack="sapphire"] {
       --bg: #edf4fc;
+      --green: #1d4ed8;
+      --accent: #1d4ed8;
+      --accent-contrast: #ffffff;
+      --green-soft: rgba(37, 99, 235, 0.14);
+      --green-border: rgba(37, 99, 235, 0.34);
       --glass-sheen: linear-gradient(142deg, rgba(255, 255, 255, 0.56) 0%, rgba(255, 255, 255, 0.14) 38%, rgba(255, 255, 255, 0.02) 64%, rgba(37, 99, 235, 0.08) 100%);
     }
     body[data-bg-pack="sapphire"] .ambient-wash {
-      background: radial-gradient(120% 70% at 88% 4%, rgba(37, 99, 235, 0.12) 0%, transparent 55%),
+      background: radial-gradient(120% 70% at 88% 4%, rgba(37, 99, 235, 0.13) 0%, transparent 55%),
                   linear-gradient(180deg, rgba(237, 244, 252, 0.22) 0%, rgba(237, 244, 252, 0.08) 52%, rgba(232, 241, 252, 0.28) 100%);
     }
     body.dark[data-bg-pack="sapphire"] {
       --bg: #02050b;
+      --green: #38bdf8;
+      --accent: #38bdf8;
+      --accent-contrast: #031018;
+      --green-soft: rgba(56, 189, 248, 0.18);
+      --green-border: rgba(56, 189, 248, 0.44);
       --glass-sheen: linear-gradient(142deg, rgba(255, 255, 255, 0.14) 0%, rgba(147, 197, 253, 0.05) 36%, rgba(255, 255, 255, 0.0) 62%, rgba(34, 211, 238, 0.07) 100%);
       --glass-rim: rgba(219, 234, 254, 0.36);
       --glass-rim-bottom: rgba(56, 189, 248, 0.14);
@@ -177,14 +251,24 @@
 
     body[data-bg-pack="sunset"] {
       --bg: #fbf3ee;
+      --green: #c2410c;
+      --accent: #c2410c;
+      --accent-contrast: #ffffff;
+      --green-soft: rgba(234, 88, 12, 0.14);
+      --green-border: rgba(234, 88, 12, 0.34);
       --glass-sheen: linear-gradient(142deg, rgba(255, 255, 255, 0.58) 0%, rgba(255, 255, 255, 0.14) 38%, rgba(255, 255, 255, 0.02) 64%, rgba(245, 158, 11, 0.09) 100%);
     }
     body[data-bg-pack="sunset"] .ambient-wash {
-      background: radial-gradient(120% 70% at 88% 4%, rgba(245, 158, 11, 0.12) 0%, transparent 55%),
+      background: radial-gradient(120% 70% at 88% 4%, rgba(245, 158, 11, 0.13) 0%, transparent 55%),
                   linear-gradient(180deg, rgba(251, 243, 238, 0.22) 0%, rgba(251, 243, 238, 0.08) 52%, rgba(249, 238, 233, 0.28) 100%);
     }
     body.dark[data-bg-pack="sunset"] {
       --bg: #080405;
+      --green: #fb923c;
+      --accent: #fb923c;
+      --accent-contrast: #190902;
+      --green-soft: rgba(251, 146, 60, 0.18);
+      --green-border: rgba(251, 146, 60, 0.44);
       --glass-sheen: linear-gradient(142deg, rgba(255, 255, 255, 0.14) 0%, rgba(253, 186, 116, 0.05) 36%, rgba(255, 255, 255, 0.0) 62%, rgba(244, 63, 94, 0.08) 100%);
       --glass-rim: rgba(255, 237, 213, 0.34);
       --glass-rim-bottom: rgba(251, 113, 133, 0.14);
@@ -196,14 +280,24 @@
 
     body[data-bg-pack="violet"] {
       --bg: #f3f1fb;
+      --green: #6d28d9;
+      --accent: #6d28d9;
+      --accent-contrast: #ffffff;
+      --green-soft: rgba(124, 58, 237, 0.14);
+      --green-border: rgba(124, 58, 237, 0.34);
       --glass-sheen: linear-gradient(142deg, rgba(255, 255, 255, 0.56) 0%, rgba(255, 255, 255, 0.14) 38%, rgba(255, 255, 255, 0.02) 64%, rgba(139, 92, 246, 0.08) 100%);
     }
     body[data-bg-pack="violet"] .ambient-wash {
-      background: radial-gradient(120% 70% at 88% 4%, rgba(139, 92, 246, 0.12) 0%, transparent 55%),
+      background: radial-gradient(120% 70% at 88% 4%, rgba(139, 92, 246, 0.13) 0%, transparent 55%),
                   linear-gradient(180deg, rgba(243, 241, 251, 0.22) 0%, rgba(243, 241, 251, 0.08) 52%, rgba(238, 237, 249, 0.28) 100%);
     }
     body.dark[data-bg-pack="violet"] {
       --bg: #06040d;
+      --green: #a78bfa;
+      --accent: #a78bfa;
+      --accent-contrast: #0c071b;
+      --green-soft: rgba(167, 139, 250, 0.20);
+      --green-border: rgba(167, 139, 250, 0.46);
       --glass-sheen: linear-gradient(142deg, rgba(255, 255, 255, 0.14) 0%, rgba(221, 214, 254, 0.05) 36%, rgba(255, 255, 255, 0.0) 62%, rgba(56, 189, 248, 0.07) 100%);
       --glass-rim: rgba(237, 233, 254, 0.36);
       --glass-rim-bottom: rgba(167, 139, 250, 0.16);
@@ -215,6 +309,11 @@
 
     body[data-bg-pack="titanium"] {
       --bg: #f1f3f5;
+      --green: #1e293b;
+      --accent: #1e293b;
+      --accent-contrast: #ffffff;
+      --green-soft: rgba(71, 85, 105, 0.14);
+      --green-border: rgba(71, 85, 105, 0.34);
       --glass-sheen: linear-gradient(142deg, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0.16) 38%, rgba(255, 255, 255, 0.02) 64%, rgba(100, 116, 139, 0.06) 100%);
     }
     body[data-bg-pack="titanium"] .ambient-wash {
@@ -223,6 +322,11 @@
     }
     body.dark[data-bg-pack="titanium"] {
       --bg: #07080a;
+      --green: #e2e8f0;
+      --accent: #e2e8f0;
+      --accent-contrast: #070a0f;
+      --green-soft: rgba(226, 232, 240, 0.16);
+      --green-border: rgba(226, 232, 240, 0.38);
       --glass-sheen: linear-gradient(142deg, rgba(255, 255, 255, 0.15) 0%, rgba(226, 232, 240, 0.05) 36%, rgba(255, 255, 255, 0.0) 62%, rgba(148, 163, 184, 0.06) 100%);
       --glass-rim: rgba(241, 245, 249, 0.34);
       --glass-rim-bottom: rgba(148, 163, 184, 0.14);
@@ -316,7 +420,7 @@
       height: 20px;
       border-radius: 999px;
       background: var(--green);
-      color: #fff;
+      color: var(--accent-contrast);
       font-size: 0.7rem;
       font-weight: 800;
       display: none;
@@ -326,6 +430,68 @@
     }
     .bg-theme-card.active .bg-theme-check {
       display: flex;
+    }
+    .bg-controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.85rem 1.15rem;
+      margin-top: 0.9rem;
+      padding-top: 0.8rem;
+      border-top: 1px solid var(--border);
+    }
+    .bg-ctrl-group {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+    .bg-ctrl-label {
+      font-size: 0.76rem;
+      font-weight: 700;
+      color: var(--muted);
+      letter-spacing: 0.02em;
+    }
+    .bg-seg {
+      display: inline-flex;
+      padding: 2px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: rgba(255, 255, 255, 0.16);
+      gap: 2px;
+    }
+    body.dark .bg-seg {
+      background: rgba(15, 23, 32, 0.45);
+    }
+    .bg-seg button {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font-size: 0.73rem;
+      font-weight: 700;
+      font-family: inherit;
+      padding: 0.28rem 0.62rem;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background-color 0.18s ease, color 0.18s ease;
+    }
+    .bg-seg button.active {
+      background: var(--green);
+      color: var(--accent-contrast);
+    }
+    .bg-blur-slider {
+      width: 118px;
+      accent-color: var(--green);
+      cursor: pointer;
+    }
+    .bg-blur-val {
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 0.72rem;
+      color: var(--muted);
+      min-width: 2.3rem;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .ambient-parallax .ambient-stack { animation: none !important; }
     }
 
     header {
@@ -475,8 +641,8 @@
 
     .btn:active { transform: scale(0.98); }
     .btn:hover { border-color: var(--green); color: var(--green); }
-    .btn-primary { background: var(--green); border-color: var(--green); color: #ffffff; }
-    .btn-primary:hover { opacity: 0.92; color: #ffffff; }
+    .btn-primary { background: var(--green); border-color: var(--green); color: var(--accent-contrast); }
+    .btn-primary:hover { opacity: 0.92; color: var(--accent-contrast); }
     .btn-blue { background: var(--blue); border-color: var(--blue); color: #ffffff; }
     .btn-blue:hover { opacity: 0.92; color: #ffffff; }
 
@@ -496,7 +662,9 @@
 
     .card {
       background-color: var(--surface);
-      background-image: var(--glass-sheen);
+      background-image:
+        radial-gradient(520px circle at var(--glare-x, 28%) var(--glare-y, 16%), var(--glass-glare), transparent 58%),
+        var(--glass-sheen);
       backdrop-filter: var(--glass-blur);
       -webkit-backdrop-filter: var(--glass-blur);
       border: 1px solid var(--border);
@@ -2697,6 +2865,22 @@
             <span id="bg-theme-badge" class="badge ok">Emerald Mint</span>
           </div>
           <div id="bg-theme-grid" class="bg-theme-grid" role="radiogroup" aria-label="Parallax background design"></div>
+          <div class="bg-controls-row">
+            <div class="bg-ctrl-group">
+              <span class="bg-ctrl-label">Motion</span>
+              <div class="bg-seg" role="radiogroup" aria-label="Parallax motion intensity">
+                <button type="button" id="bg-mot-off" onclick="setBgMotion('off')">Off</button>
+                <button type="button" id="bg-mot-subtle" onclick="setBgMotion('subtle')">Subtle</button>
+                <button type="button" id="bg-mot-vivid" onclick="setBgMotion('vivid')">Vivid</button>
+              </div>
+            </div>
+            <div class="bg-ctrl-group">
+              <label class="bg-ctrl-label" for="bg-blur-slider">Glass Frost</label>
+              <input id="bg-blur-slider" class="bg-blur-slider" type="range" min="8" max="34" step="1" value="22" oninput="setBgBlur(this.value)" />
+              <span id="bg-blur-val" class="bg-blur-val">22px</span>
+            </div>
+            <button type="button" id="btn-bg-tilt" class="btn" style="display:none;font-size:0.74rem;padding:0.3rem 0.65rem;" onclick="enableTiltParallax()">Enable Tilt</button>
+          </div>
         </section>
 
         <section class="card">
@@ -3896,18 +4080,134 @@
       { id: 'violet',   prefix: 'violet',   name: 'Cyber Violet',        sub: 'Amethyst & cyan prism',     dot: 'linear-gradient(135deg,#8b5cf6,#38bdf8)', lightBg: '#f3f1fb', darkBg: '#06040d' },
       { id: 'titanium', prefix: 'titanium', name: 'Monochrome Titanium', sub: 'Brushed silver & quartz',   dot: 'linear-gradient(135deg,#94a3b8,#e2e8f0)', lightBg: '#f1f3f5', darkBg: '#07080a' }
     ];
+    let bgThemeSelectedMode = 'emerald'; // 'auto' or concrete pack id
+    let bgMotionMode = 'subtle';         // 'off' | 'subtle' | 'vivid'
+    let bgBlurPx = 22;
+    let bgXfadeToken = 0;
+    let bgTiltBound = false;
+    let bgAutoTimer = 0;
+    let lastSeenAlertTotal = null;
+    let alertPulseTimer = 0;
 
     function getBgThemeMeta(id) {
       const key = String(id || '').trim().toLowerCase();
       return BG_THEMES.find((t) => t.id === key) || BG_THEMES[0];
     }
 
+    function resolveAutoBgPackId() {
+      // Nigeria WAT = UTC+1 regardless of device timezone
+      const now = new Date();
+      const watMinutes = (((now.getUTCHours() + 1) % 24) * 60) + now.getUTCMinutes();
+      if (watMinutes >= 360 && watMinutes < 540) return 'sunset';     // 06:00 - 08:59 dawn
+      if (watMinutes >= 540 && watMinutes < 1020) return 'sapphire';  // 09:00 - 16:59 daytime
+      if (watMinutes >= 1020 && watMinutes < 1170) return 'sunset';   // 17:00 - 19:29 golden hour
+      if (watMinutes >= 1170 && watMinutes < 1380) return 'emerald';  // 19:30 - 22:59 evening
+      return 'violet';                                                // 23:00 - 05:59 late night
+    }
+
     function detectInitialBgTheme() {
       try {
         const saved = String(localStorage.getItem('bailey_bg_theme') || '').trim().toLowerCase();
-        if (BG_THEMES.some((t) => t.id === saved)) return saved;
+        if (saved === 'auto' || BG_THEMES.some((t) => t.id === saved)) return saved;
       } catch (e) {}
       return 'emerald';
+    }
+
+    function detectInitialBgMotion() {
+      try {
+        const saved = String(localStorage.getItem('bailey_bg_motion') || '').trim().toLowerCase();
+        if (saved === 'off' || saved === 'subtle' || saved === 'vivid') return saved;
+      } catch (e) {}
+      return 'subtle';
+    }
+
+    function detectInitialBgBlur() {
+      try {
+        const n = parseInt(localStorage.getItem('bailey_bg_blur') || '22', 10);
+        if (!Number.isNaN(n)) return Math.max(8, Math.min(34, n));
+      } catch (e) {}
+      return 22;
+    }
+
+    function setBgMotion(mode, opts = {}) {
+      const m = (mode === 'off' || mode === 'vivid') ? mode : 'subtle';
+      bgMotionMode = m;
+      const amb = document.querySelector('.ambient-parallax');
+      if (amb) amb.setAttribute('data-motion', m);
+      for (const k of ['off', 'subtle', 'vivid']) {
+        const btn = document.getElementById('bg-mot-' + k);
+        if (btn) btn.classList.toggle('active', k === m);
+      }
+      try { localStorage.setItem('bailey_bg_motion', m); } catch (e) {}
+      if (typeof scheduleParallaxUpdate === 'function') scheduleParallaxUpdate();
+      if (!opts.silent && typeof showToast === 'function') {
+        showToast('Motion: ' + m.charAt(0).toUpperCase() + m.slice(1));
+      }
+    }
+
+    function setBgBlur(val, opts = {}) {
+      const px = Math.max(8, Math.min(34, parseInt(val, 10) || 22));
+      bgBlurPx = px;
+      document.documentElement.style.setProperty('--glass-blur-px', px + 'px');
+      const sl = document.getElementById('bg-blur-slider');
+      if (sl && String(sl.value) !== String(px)) sl.value = String(px);
+      const out = document.getElementById('bg-blur-val');
+      if (out) out.textContent = px + 'px';
+      if (!opts.skipSave) {
+        try { localStorage.setItem('bailey_bg_blur', String(px)); } catch (e) {}
+      }
+    }
+
+    function bindTiltListener() {
+      if (bgTiltBound) return;
+      bgTiltBound = true;
+      window.addEventListener('deviceorientation', (e) => {
+        if (bgMotionMode === 'off') return;
+        if (typeof e.gamma !== 'number' || typeof e.beta !== 'number') return;
+        const gx = Math.max(-1, Math.min(1, e.gamma / 28));
+        const gy = Math.max(-1, Math.min(1, (e.beta - 42) / 32));
+        parallaxTilt.x = parallaxTilt.x * 0.80 + gx * 0.20;
+        parallaxTilt.y = parallaxTilt.y * 0.80 + gy * 0.20;
+        if (typeof scheduleParallaxUpdate === 'function') scheduleParallaxUpdate();
+      }, { passive: true });
+    }
+
+    function syncTiltButtonUi() {
+      const btn = document.getElementById('btn-bg-tilt');
+      if (!btn) return;
+      const needsPerm = Boolean(window.DeviceOrientationEvent && typeof DeviceOrientationEvent.requestPermission === 'function');
+      btn.style.display = (needsPerm && !bgTiltBound) ? 'inline-flex' : 'none';
+    }
+
+    async function enableTiltParallax() {
+      try {
+        if (window.DeviceOrientationEvent && typeof DeviceOrientationEvent.requestPermission === 'function') {
+          const res = await DeviceOrientationEvent.requestPermission();
+          if (res !== 'granted') {
+            if (typeof showToast === 'function') showToast('Tilt permission denied');
+            return;
+          }
+        }
+        bindTiltListener();
+        syncTiltButtonUi();
+        if (typeof showToast === 'function') showToast('Tilt parallax enabled');
+      } catch (e) {
+        if (typeof showToast === 'function') showToast('Tilt unavailable on this device');
+      }
+    }
+
+    function preloadPackImages(prefix, dark) {
+      const urls = [
+        '/assets/parallax/' + prefix + (dark ? '_bg.webp' : '_light_bg.webp'),
+        '/assets/parallax/' + prefix + (dark ? '_mid.webp' : '_light_mid.webp'),
+        '/assets/parallax/' + prefix + (dark ? '_fg.webp' : '_light_fg.webp'),
+      ];
+      return Promise.all(urls.map((u) => new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => resolve(true);
+        img.onerror = () => resolve(false);
+        img.src = u;
+      })));
     }
 
     function swapParallaxStackSources(prefix) {
@@ -3923,16 +4223,88 @@
       });
     }
 
+    function applyParallaxPackWithCrossfade(theme, opts = {}) {
+      const dark = document.body.classList.contains('dark');
+      const token = ++bgXfadeToken;
+      const amb = document.querySelector('.ambient-parallax');
+      const curPrefix = document.body.getAttribute('data-bg-pack-prefix') || '';
+      if (opts.instant || !amb || !curPrefix || curPrefix === theme.prefix) {
+        document.body.setAttribute('data-bg-pack', theme.id);
+        document.body.setAttribute('data-bg-pack-prefix', theme.prefix);
+        swapParallaxStackSources(theme.prefix);
+        return;
+      }
+      preloadPackImages(theme.prefix, dark).then(() => {
+        if (token !== bgXfadeToken) return;
+        const activeStack = amb.querySelector(dark ? '.ambient-stack-dark' : '.ambient-stack-light');
+        if (activeStack) {
+          const prevGhost = amb.querySelector('.ambient-xfade');
+          if (prevGhost) prevGhost.remove();
+          const ghost = activeStack.cloneNode(true);
+          ghost.className = 'ambient-xfade ' + (dark ? 'ambient-stack-dark' : 'ambient-stack-light');
+          ghost.style.opacity = '1';
+          ghost.querySelectorAll('[data-ambient-parallax]').forEach((el) => el.removeAttribute('data-ambient-parallax'));
+          amb.appendChild(ghost);
+          document.body.setAttribute('data-bg-pack', theme.id);
+          document.body.setAttribute('data-bg-pack-prefix', theme.prefix);
+          swapParallaxStackSources(theme.prefix);
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              ghost.style.opacity = '0';
+              setTimeout(() => { if (ghost.parentNode) ghost.remove(); }, 650);
+            });
+          });
+        } else {
+          document.body.setAttribute('data-bg-pack', theme.id);
+          document.body.setAttribute('data-bg-pack-prefix', theme.prefix);
+          swapParallaxStackSources(theme.prefix);
+        }
+      });
+    }
+
+    function updateBotAura(connected, paused) {
+      const next = !connected ? 'offline' : (paused ? 'paused' : 'active');
+      if (document.body.getAttribute('data-bot-aura') !== next) {
+        document.body.setAttribute('data-bot-aura', next);
+      }
+    }
+
+    function triggerAlertAuraPulse() {
+      document.body.classList.remove('alert-aura-pulse');
+      void document.body.offsetWidth;
+      document.body.classList.add('alert-aura-pulse');
+      clearTimeout(alertPulseTimer);
+      alertPulseTimer = setTimeout(() => document.body.classList.remove('alert-aura-pulse'), 2800);
+    }
+
     function renderBgThemePicker() {
       const grid = document.getElementById('bg-theme-grid');
       if (!grid) return;
-      const activeId = getBgThemeMeta(document.body.getAttribute('data-bg-pack')).id;
+      const resolvedId = getBgThemeMeta(document.body.getAttribute('data-bg-pack') || resolveAutoBgPackId()).id;
+      const resolvedMeta = getBgThemeMeta(resolvedId);
       const dark = document.body.classList.contains('dark');
       const badge = document.getElementById('bg-theme-badge');
-      if (badge) badge.textContent = getBgThemeMeta(activeId).name;
+      if (badge) {
+        badge.textContent = bgThemeSelectedMode === 'auto'
+          ? ('Auto · ' + resolvedMeta.name)
+          : resolvedMeta.name;
+      }
       const midCls = dark ? 'prev-mid-dark' : 'prev-mid-light';
-      grid.innerHTML = BG_THEMES.map((t) => {
-        const isActive = t.id === activeId;
+      const autoActive = bgThemeSelectedMode === 'auto';
+      const autoCard = `
+        <button type="button" class="bg-theme-card${autoActive ? ' active' : ''}" role="radio" aria-checked="${autoActive ? 'true' : 'false'}" onclick="applyBgTheme('auto')">
+          <div class="bg-theme-preview" style="background:linear-gradient(145deg,#0f172a 0%,#1d4ed8 32%,#f59e0b 68%,#8b5cf6 100%);display:flex;align-items:center;justify-content:center;">
+            <span style="font-size:1.45rem;filter:drop-shadow(0 4px 12px rgba(0,0,0,0.45));">&#127749;</span>
+          </div>
+          <span class="bg-theme-check" aria-hidden="true">&#10003;</span>
+          <div class="bg-theme-meta">
+            <span class="bg-theme-name">Auto (Day Cycle)</span>
+            <span class="bg-theme-dot" style="background:linear-gradient(135deg,#2563eb,#f59e0b,#8b5cf6);"></span>
+          </div>
+          <div class="bg-theme-sub">Follows Lagos time (WAT)</div>
+        </button>`;
+      const packCards = BG_THEMES.map((t) => {
+        const isActive = (!autoActive) && t.id === resolvedId;
         const bgSrc = '/assets/parallax/' + t.prefix + (dark ? '_bg.webp' : '_light_bg.webp');
         const midSrc = '/assets/parallax/' + t.prefix + (dark ? '_mid.webp' : '_light_mid.webp');
         const fgSrc = '/assets/parallax/' + t.prefix + (dark ? '_fg.webp' : '_light_fg.webp');
@@ -3951,22 +4323,36 @@
             <div class="bg-theme-sub">${t.sub}</div>
           </button>`;
       }).join('');
+      grid.innerHTML = autoCard + packCards;
     }
 
     function applyBgTheme(id, opts = {}) {
-      const theme = getBgThemeMeta(id);
-      document.body.setAttribute('data-bg-pack', theme.id);
-      swapParallaxStackSources(theme.prefix);
+      const requested = String(id || '').trim().toLowerCase();
+      const isAuto = requested === 'auto';
+      bgThemeSelectedMode = isAuto ? 'auto' : getBgThemeMeta(requested).id;
+      const theme = getBgThemeMeta(isAuto ? resolveAutoBgPackId() : bgThemeSelectedMode);
+      applyParallaxPackWithCrossfade(theme, { instant: Boolean(opts.silent) });
       const dark = document.body.classList.contains('dark');
       const metaTheme = document.getElementById('meta-theme-color');
       if (metaTheme) metaTheme.setAttribute('content', dark ? theme.darkBg : theme.lightBg);
-      try { localStorage.setItem('bailey_bg_theme', theme.id); } catch (e) {}
+      try { localStorage.setItem('bailey_bg_theme', bgThemeSelectedMode); } catch (e) {}
+      clearInterval(bgAutoTimer);
+      if (isAuto) {
+        bgAutoTimer = setInterval(() => {
+          if (bgThemeSelectedMode !== 'auto') return;
+          const nextAuto = getBgThemeMeta(resolveAutoBgPackId());
+          if (nextAuto.id !== document.body.getAttribute('data-bg-pack')) {
+            applyParallaxPackWithCrossfade(nextAuto, { instant: false });
+            renderBgThemePicker();
+          }
+        }, 300000);
+      }
       renderBgThemePicker();
       if (typeof scheduleParallaxUpdate === 'function') {
         scheduleParallaxUpdate();
       }
       if (!opts.silent && typeof showToast === 'function') {
-        showToast('Background: ' + theme.name);
+        showToast(isAuto ? ('Auto Day Cycle: ' + theme.name) : ('Background: ' + theme.name));
       }
     }
 
@@ -3985,7 +4371,8 @@
       if (themeBtn) themeBtn.textContent = label;
       const setThemeBtn = document.getElementById('btn-settings-theme');
       if (setThemeBtn) setThemeBtn.textContent = label;
-      const activePack = getBgThemeMeta(document.body.getAttribute('data-bg-pack') || detectInitialBgTheme());
+      const curId = document.body.getAttribute('data-bg-pack') || (bgThemeSelectedMode === 'auto' ? resolveAutoBgPackId() : detectInitialBgTheme());
+      const activePack = getBgThemeMeta(curId === 'auto' ? resolveAutoBgPackId() : curId);
       const metaTheme = document.getElementById('meta-theme-color');
       if (metaTheme) metaTheme.setAttribute('content', dark ? activePack.darkBg : activePack.lightBg);
       try { localStorage.setItem('bailey_theme', dark ? 'dark' : 'light'); } catch (e) {}
@@ -4011,8 +4398,11 @@
         document.body.classList.add('in-native-app');
       }
     } catch (e) {}
+    setBgBlur(detectInitialBgBlur(), { skipSave: true });
+    setBgMotion(detectInitialBgMotion(), { silent: true });
     applyTheme(detectInitialTheme(), { animate: false, syncNative: false });
     applyBgTheme(detectInitialBgTheme(), { silent: true });
+    syncTiltButtonUi();
 
     function toggleTheme() {
       const next = document.body.classList.contains('dark') ? 'light' : 'dark';
@@ -4232,6 +4622,10 @@
       const nextTabIdx = tabs.indexOf(nextTab);
       const tabChanged = nextTab !== activeTab;
       activeTab = nextTab;
+      if (nextTabIdx >= 0 && tabs.length > 1) {
+        window._udoTabPanTarget = ((nextTabIdx / (tabs.length - 1)) * 2) - 1;
+        if (typeof scheduleParallaxUpdate === 'function') scheduleParallaxUpdate();
+      }
       for (const t of tabs) {
         const btn = document.getElementById('tab-btn-' + t);
         const panel = document.getElementById('tab-' + t);
@@ -6279,6 +6673,9 @@
         }
 
         isPaused = Boolean(d.pause_mode);
+        if (typeof updateBotAura === 'function') {
+          updateBotAura(Boolean(w.connected), isPaused);
+        }
         document.getElementById('pause-state').textContent = isPaused
           ? `Paused (${d.pause_mode})`
           : (pacer.quiet_hours_active ? 'Quiet Hours' : (w.connected ? 'Active' : 'Waiting Link'));
@@ -7133,9 +7530,14 @@
         }
         alertsVaultCache = Array.isArray(d.alerts) ? d.alerts : [];
         alertsCountsCache = d.counts || { total: alertsVaultCache.length };
+        const _curAlertTotal = Number(alertsCountsCache.total || 0);
+        if (lastSeenAlertTotal !== null && _curAlertTotal > lastSeenAlertTotal && typeof triggerAlertAuraPulse === 'function') {
+          triggerAlertAuraPulse();
+        }
+        lastSeenAlertTotal = _curAlertTotal;
         syncTokenCardsUI(d.media_token_cards_enabled !== false);
         const pill = document.getElementById('alerts-tab-pill');
-        if (pill) pill.textContent = String(alertsCountsCache.total || 0);
+        if (pill) pill.textContent = String(_curAlertTotal);
         renderAlertsVault();
       } catch (e) {
         if (!silent) showAlertsFeedback('', 'Could not reach backend.');
@@ -7978,16 +8380,49 @@
 
     function applyParallaxTransforms() {
       parallaxRafId = 0;
-      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const reduced = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+      const motionGain = (reduced || bgMotionMode === 'off') ? 0 : (bgMotionMode === 'vivid' ? 1.45 : 0.85);
       const vh = window.innerHeight || 800;
       const sy = window.scrollY || window.pageYOffset || 0;
       const ambientDragX = Number(window._udoAmbientDragX || 0);
+      const panTarget = Number(window._udoTabPanTarget || 0);
+      let panCur = Number(window._udoTabPanCur || 0);
+      const panDiff = panTarget - panCur;
+      let needsMoreFrames = false;
+      if (motionGain === 0) {
+        panCur = panTarget;
+      } else if (Math.abs(panDiff) > 0.002) {
+        panCur += panDiff * 0.14;
+        needsMoreFrames = true;
+      } else {
+        panCur = panTarget;
+      }
+      window._udoTabPanCur = panCur;
+
+      // Update tilt/pointer specular glass glare coords on cards & heroes
+      const glareBase = window._udoGlobalPtr || { x: 0, y: 0 };
+      const gxMix = Math.max(-1, Math.min(1, parallaxTilt.x * 0.9 + glareBase.x * 0.65));
+      const gyMix = Math.max(-1, Math.min(1, parallaxTilt.y * 0.9 + glareBase.y * 0.65));
+      if (motionGain > 0) {
+        const glareX = (50 + gxMix * 36 * Math.min(1.2, motionGain)).toFixed(1) + '%';
+        const glareY = (28 + gyMix * 30 * Math.min(1.2, motionGain)).toFixed(1) + '%';
+        document.documentElement.style.setProperty('--glare-x', glareX);
+        document.documentElement.style.setProperty('--glare-y', glareY);
+      } else {
+        document.documentElement.style.setProperty('--glare-x', '28%');
+        document.documentElement.style.setProperty('--glare-y', '16%');
+      }
+
       const ambientEls = document.querySelectorAll('[data-ambient-parallax]');
       for (const el of ambientEls) {
+        if (motionGain === 0) {
+          el.style.transform = 'translate3d(0px, 0px, 0) scale(1.06)';
+          continue;
+        }
         const depth = Math.max(0.08, Math.min(1, parseFloat(el.getAttribute('data-ambient-depth') || '0.28') || 0.28));
-        const ax = Math.max(-34, Math.min(34, (parallaxTilt.x * 26 - ambientDragX * 0.22) * depth));
-        const ay = Math.max(-44, Math.min(44, (-(sy * 0.08) + parallaxTilt.y * 18) * depth));
-        el.style.transform = `translate3d(${ax.toFixed(2)}px, ${ay.toFixed(2)}px, 0) scale(1.09)`;
+        const ax = Math.max(-44, Math.min(44, ((parallaxTilt.x * 26) - (panCur * 36) - (ambientDragX * 0.24)) * depth * motionGain));
+        const ay = Math.max(-52, Math.min(52, (-(sy * 0.08) + parallaxTilt.y * 18) * depth * motionGain));
+        el.style.transform = `translate3d(${ax.toFixed(2)}px, ${ay.toFixed(2)}px, 0) scale(1.10)`;
       }
       const stages = document.querySelectorAll('[data-parallax-stage]');
       for (const stage of stages) {
@@ -7995,15 +8430,22 @@
         const rect = stage.getBoundingClientRect();
         const centerNorm = Math.max(-1, Math.min(1, ((rect.top + rect.height * 0.5) - vh * 0.5) / (vh * 0.75)));
         const ptr = parallaxPointer.get(stage) || { x: 0, y: 0 };
-        const mixX = Math.max(-1, Math.min(1, ptr.x + parallaxTilt.x * 0.85));
+        const mixX = Math.max(-1, Math.min(1, ptr.x + parallaxTilt.x * 0.85 - panCur * 0.45));
         const mixY = Math.max(-1, Math.min(1, ptr.y + parallaxTilt.y * 0.75));
         const layers = stage.querySelectorAll('.parallax-layer[data-depth]');
         for (const layer of layers) {
+          if (motionGain === 0) {
+            layer.style.transform = 'translate3d(0px, 0px, 0) scale(1.04)';
+            continue;
+          }
           const depth = Math.max(0, Math.min(1, parseFloat(layer.getAttribute('data-depth') || '0.2') || 0.2));
-          const tx = Math.max(-20, Math.min(20, mixX * depth * 24));
-          const ty = Math.max(-22, Math.min(22, centerNorm * depth * 28 + mixY * depth * 15));
-          layer.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(1.05)`;
+          const tx = Math.max(-28, Math.min(28, mixX * depth * 24 * motionGain));
+          const ty = Math.max(-28, Math.min(28, (centerNorm * depth * 28 + mixY * depth * 15) * motionGain));
+          layer.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(1.06)`;
         }
+      }
+      if (needsMoreFrames) {
+        scheduleParallaxUpdate();
       }
     }
 
@@ -8036,18 +8478,22 @@
           scheduleParallaxUpdate();
         });
       }
+      window.addEventListener('pointermove', (e) => {
+        if (e.pointerType === 'touch' || bgMotionMode === 'off') return;
+        const w = window.innerWidth || 1;
+        const h = window.innerHeight || 1;
+        window._udoGlobalPtr = {
+          x: Math.max(-1, Math.min(1, (e.clientX / w - 0.5) * 2)),
+          y: Math.max(-1, Math.min(1, (e.clientY / h - 0.5) * 2)),
+        };
+        scheduleParallaxUpdate();
+      }, { passive: true });
       window.addEventListener('scroll', scheduleParallaxUpdate, { passive: true });
       window.addEventListener('resize', scheduleParallaxUpdate, { passive: true });
       if (window.DeviceOrientationEvent && typeof DeviceOrientationEvent.requestPermission !== 'function') {
-        window.addEventListener('deviceorientation', (e) => {
-          if (typeof e.gamma !== 'number' || typeof e.beta !== 'number') return;
-          const gx = Math.max(-1, Math.min(1, e.gamma / 28));
-          const gy = Math.max(-1, Math.min(1, (e.beta - 42) / 32));
-          parallaxTilt.x = parallaxTilt.x * 0.82 + gx * 0.18;
-          parallaxTilt.y = parallaxTilt.y * 0.82 + gy * 0.18;
-          scheduleParallaxUpdate();
-        }, { passive: true });
+        bindTiltListener();
       }
+      syncTiltButtonUi();
       scheduleParallaxUpdate();
     }
 
