@@ -7342,7 +7342,7 @@ class AIBrain:
 
     def generate_reply(self, chat_name, sender, message, is_must_reply, quote_text=None, image_data=None,
                        document_path=None, audio_path=None, is_group=False, group_engaged=False, quoted_msg_id="",
-                       abort_check=None):
+                       abort_check=None, silent_media_only=False):
         existing_ctx = self._get_usage_context()
         active_media_info = str(existing_ctx.get("media_info") or "").strip()
         if not active_media_info:
@@ -7382,13 +7382,14 @@ class AIBrain:
                 group_engaged=group_engaged,
                 quoted_msg_id=quoted_msg_id,
                 abort_check=abort_check,
+                silent_media_only=silent_media_only,
             )
         finally:
             self.clear_usage_context()
 
     def _generate_reply_core(self, chat_name, sender, message, is_must_reply, quote_text=None, image_data=None,
                              document_path=None, audio_path=None, is_group=False, group_engaged=False,
-                             quoted_msg_id="", abort_check=None):
+                             quoted_msg_id="", abort_check=None, silent_media_only=False):
         is_dm = not is_group
 
         # --- BANNED INPUTS ---
@@ -7618,12 +7619,29 @@ class AIBrain:
                         )
                     else:
                         bare_img_intent_note = ""
+                    if silent_media_only:
+                        step2_rule = (
+                            "2. IMMEDIATELY AFTER the closing ']' of [VISUAL_ANALYSIS: ...], on a new line, output ONLY `[IGNORE]` "
+                            "(silent background memory inspection — do NOT speak in chat)."
+                        )
+                    elif is_group:
+                        step2_rule = (
+                            "2. IMMEDIATELY AFTER the closing ']' of [VISUAL_ANALYSIS: ...], on a new line, output `[IGNORE]` by default "
+                            "unless you have a genuinely sharp, specific, natural reaction worth saying as Udo "
+                            "(no 'Reply:' label, no narration of UI icons, no dry Captain-Obvious filler — silence is always cooler than reacting to every image)."
+                        )
+                    else:
+                        step2_rule = (
+                            "2. IMMEDIATELY AFTER the closing ']' of [VISUAL_ANALYSIS: ...], on a new line, write ONLY your natural WhatsApp reply as Udo "
+                            "reacting directly to the sharpest/funniest/most important line you just transcribed in [VISUAL_ANALYSIS] "
+                            "(no 'Reply:' label, no narration of UI icons, no dry Captain-Obvious filler)."
+                        )
                     final_context_msg += (
                         f" [Photo Attached - {bare_img_intent_note}"
                         "REQUIRED 2-STEP OUTPUT FORMAT (STRICT ORDER):\n"
                         "1. ALWAYS START your output with the hidden visual memory tag: "
                         "[VISUAL_ANALYSIS: Lead IMMEDIATELY with the core content — for WhatsApp/DM/SMS chat screenshots, transcribe EVERY visible message bubble word-for-word in chronological order with speaker side (e.g. 'Quoted: \"...\" | Other person (left/grey): \"What the hell is that\" | Sender (right/green): \"...\"') — NEVER summarize away blunt, funny, angry, sarcastic, or dramatic lines; for emails/notifications/docs/receipts, transcribe the exact subject/banner, sender/recipient names, full main message/body text, errors, numbers, and prices verbatim FIRST (DO NOT waste words listing phone status bar time, battery %, signal/Wi-Fi/4G icons, network speed, app toolbar arrows, or bottom navigation buttons unless directly relevant); for real-world photos/scenes, describe the main people, actions, objects, setting, and any visible text clearly.]\n"
-                        "2. IMMEDIATELY AFTER the closing ']' of [VISUAL_ANALYSIS: ...], on a new line, write ONLY your natural WhatsApp reply as Udo reacting directly to the sharpest/funniest/most important line you just transcribed in [VISUAL_ANALYSIS] (no 'Reply:' label, no narration of UI icons, no dry Captain-Obvious filler).]"
+                        f"{step2_rule}]"
                     )
 
         # --- YOUTUBE VIDEO & WEB LINK INSPECTION (ZERO BLUFFING + INTENT-AWARE) ---
@@ -8625,7 +8643,7 @@ class AIBrain:
         # --- PARENT / ELDER SAFEGUARD (MUM / DAD CAN NEVER BE IGNORED) ---
         _parent_pat = r"(?<![a-z])(?:mum|mummy|mumsy|mom|mommy|mother|dad|daddy|father|mama|papa)(?![a-z])"
         is_parent_elder = bool(re.search(_parent_pat, chat_name.lower()) or re.search(_parent_pat, sender.lower()))
-        if is_parent_elder and (not reply_text or "[IGNORE]" in reply_text):
+        if not silent_media_only and is_parent_elder and (not reply_text or "[IGNORE]" in reply_text):
             print("   ❤️ [Parent Safeguard Activated] Suppressing [IGNORE] for Mum/Dad. Generating respectful fallback.")
             reply_text = random.choice([
                 "Yes ma, I hear you.",
@@ -8635,7 +8653,7 @@ class AIBrain:
             ])
 
         # NEW: Drain Battery after reply
-        if reply_text and "[IGNORE]" not in reply_text:
+        if not silent_media_only and reply_text and "[IGNORE]" not in reply_text:
             self.mood_manager.drain_battery(5)
 
         # --- POST PROCESSING ---
@@ -8665,6 +8683,9 @@ class AIBrain:
             self.set_image_analysis(chat_name, reply_text.strip())
 
         # 1A. Bare-Screenshot Context Rescue & Anti-Captain-Obvious Guard (0 extra image tokens)
+        if silent_media_only and image_data is not None:
+            print("   🤫 [Silent Group Image] Visual memory saved — suppressing spoken reply -> [IGNORE].")
+            return "[IGNORE]"
         if (
             image_data is not None
             and extracted_visual_breakdown
@@ -8672,95 +8693,99 @@ class AIBrain:
             and not any(tag in (reply_text or "") for tag in ("[IGNORE]", "[SILENT_ALARM]", "[PERSONAL_ALARM]", "[GAME_MANUAL_HOLD]"))
         ):
             rep_cur = (reply_text or "").strip()
-            rep_clean = re.sub(r"[^\w\s']", "", rep_cur.lower()).strip()
-            vis_low = extracted_visual_breakdown.lower()
-            is_clueless_dodge = bool(
-                len(rep_clean.split()) <= 8
-                and re.match(
-                    r"^(?:whats this for|what is this for|whats this|what is this|what should i do with this|what do you want me to do with this|why did you send this)$",
-                    rep_clean,
+            if is_group and not rep_cur:
+                print("   🤫 [Group Image] Model chose silence after [VISUAL_ANALYSIS] — keeping [IGNORE].")
+                reply_text = "[IGNORE]"
+            else:
+                rep_clean = re.sub(r"[^\w\s']", "", rep_cur.lower()).strip()
+                vis_low = extracted_visual_breakdown.lower()
+                is_clueless_dodge = bool(
+                    len(rep_clean.split()) <= 8
+                    and re.match(
+                        r"^(?:whats this for|what is this for|whats this|what is this|what should i do with this|what do you want me to do with this|why did you send this)$",
+                        rep_clean,
+                    )
                 )
-            )
-            is_dry_obvious_filler = bool(
-                len(rep_clean.split()) <= 10
-                and re.match(
-                    r"^(?:(?:so\s+)?(?:na\s+)?this\s+(?:person|one|guy|girl|babe|bro|dude)\s+(?:you|u)\s+(?:text|texted|message|messaged|dm|send|sent)|"
-                    r"(?:so\s+)?(?:na\s+)?(?:them|him|her)\s+(?:you|u)\s+(?:text|texted|message|messaged)|"
-                    r"(?:so|oh)\s+(?:you|u)\s+(?:texted|messaged|dm'?d)\s+(?:them|him|her|this\s+person)|"
-                    r"(?:so\s+)?this\s+is\s+(?:who\s+(?:you|u)\s+texted|the\s+person\s+(?:you|u)\s+texted|what\s+(?:they|he|she)\s+(?:said|replied)|a\s+screenshot)|"
-                    r"(?:oh|so)\s+(?:they|he|she)\s+replied|"
-                    r"(?:that|the)\s+math(?:s)?\s+(?:is|looks)\s+(?:correct|right)|"
-                    r"nice\s+(?:screenshot|pic|picture|photo))$",
-                    rep_clean,
+                is_dry_obvious_filler = bool(
+                    len(rep_clean.split()) <= 10
+                    and re.match(
+                        r"^(?:(?:so\s+)?(?:na\s+)?this\s+(?:person|one|guy|girl|babe|bro|dude)\s+(?:you|u)\s+(?:text|texted|message|messaged|dm|send|sent)|"
+                        r"(?:so\s+)?(?:na\s+)?(?:them|him|her)\s+(?:you|u)\s+(?:text|texted|message|messaged)|"
+                        r"(?:so|oh)\s+(?:you|u)\s+(?:texted|messaged|dm'?d)\s+(?:them|him|her|this\s+person)|"
+                        r"(?:so\s+)?this\s+is\s+(?:who\s+(?:you|u)\s+texted|the\s+person\s+(?:you|u)\s+texted|what\s+(?:they|he|she)\s+(?:said|replied)|a\s+screenshot)|"
+                        r"(?:oh|so)\s+(?:they|he|she)\s+replied|"
+                        r"(?:that|the)\s+math(?:s)?\s+(?:is|looks)\s+(?:correct|right)|"
+                        r"nice\s+(?:screenshot|pic|picture|photo))$",
+                        rep_clean,
+                    )
                 )
-            )
-            has_self_explanatory_ctx = bool(
-                re.search(
-                    r"\b(?:eze udochukwu|dani yung|dani eze|daniel eze|family group|no longer|removed|email|notification|alert|error|failed|receipt|transfer|account|google|message|chat|invoice|order|suspended|expired|confirm|approved|rejected|password|login|security|warning|notice|announcement)\b",
-                    vis_low,
+                has_self_explanatory_ctx = bool(
+                    re.search(
+                        r"\b(?:eze udochukwu|dani yung|dani eze|daniel eze|family group|no longer|removed|email|notification|alert|error|failed|receipt|transfer|account|google|message|chat|invoice|order|suspended|expired|confirm|approved|rejected|password|login|security|warning|notice|announcement)\b",
+                        vis_low,
+                    )
                 )
-            )
-            looks_like_homework = bool(
-                re.search(
-                    r"\b(?:assignment|homework|question\s+\d+|exercise\s+\d+|solve\s+for|calculate\s+the|exam\s+paper|past\s+question)\b",
-                    vis_low,
+                looks_like_homework = bool(
+                    re.search(
+                        r"\b(?:assignment|homework|question\s+\d+|exercise\s+\d+|solve\s+for|calculate\s+the|exam\s+paper|past\s+question)\b",
+                        vis_low,
+                    )
                 )
-            )
-            needs_visual_rescue = (not rep_cur) or is_dry_obvious_filler or (
-                is_clueless_dodge and has_self_explanatory_ctx and not looks_like_homework
-            )
-            if needs_visual_rescue and not _owner_aborted():
-                full_name_ref = getattr(Config, "MY_FULL_NAME", "Eze Udochukwu")
-                group_opt = (
-                    " If this is a group chat and you have nothing genuinely funny, sharp, or useful to say about a specific line/detail inside the screenshot, output ONLY `[IGNORE]`."
-                    if is_group
-                    else ""
+                needs_visual_rescue = ((not is_group) and (not rep_cur)) or is_dry_obvious_filler or (
+                    is_clueless_dodge and has_self_explanatory_ctx and not looks_like_homework
                 )
-                rescue_prompt = (
-                    f"You are {Config.MY_NAME} (real name: {full_name_ref}; also Dani Yung / Dani Eze / Daniel / Udo).\n"
-                    f"Chat: {chat_name} ({'Group' if is_group else 'DM'}) | Sender: {sender}\n"
-                    f"Screenshot content you ALREADY read:\n{extracted_visual_breakdown[:1000]}\n\n"
-                    "Recent chat history:\n"
-                    f"{full_history[-800:]}{quote_context}\n\n"
-                    f"Rejected weak draft (DO NOT repeat anything similar): \"{rep_cur or 'EMPTY'}\"\n"
-                    "TASK: React directly like a sharp Nigerian friend in ONE brief, natural lowercase WhatsApp line "
-                    f"({lang_style_hint}) to the FUNNIEST, WILDEST, OR MOST IMPORTANT specific line/detail inside that screenshot "
-                    f"(if it's a chat screenshot, roast/react to the other person's actual attitude or punchline; if it mentions {full_name_ref} or Dani Yung, remember that is YOU!).{group_opt}\n"
-                    "STRICT RULES: NEVER say 'whats this for', NEVER say 'so na this person you text' or dry narration like 'oh they replied', "
-                    "NEVER output [VISUAL_ANALYSIS], NEVER use 'lol'/'lmao', no ending full stop (.)."
-                )
-                reason_lbl = "dry obvious filler" if is_dry_obvious_filler else "missed context reply"
-                print(
-                    f"   🛡️ [Screenshot Rescue] Rewriting {reason_lbl} ('{rep_cur or 'EMPTY'}') "
-                    "from extracted visual memory via flagship text brain..."
-                )
-                rescued = self._safe_generate(
-                    rescue_prompt,
-                    image_data=None,
-                    use_search=False,
-                    long_output=False,
-                    deep_work=False,
-                    category="text_reply",
-                    abort_check=abort_check,
-                )
-                if rescued and rescued.strip():
-                    rescued_clean = rescued.strip()
-                    if re.search(r"\[VISUAL_ANALYSIS\s*:", rescued_clean, re.IGNORECASE):
-                        _, r_span = self.extract_bracket_tag(rescued_clean, "VISUAL_ANALYSIS")
-                        if r_span:
-                            rescued_clean = rescued_clean.replace(r_span, "").strip()
-                    rescued_clean = re.sub(
-                        r"^(?:whatsapp\s+reply|reply|response|udo)\s*:\s*",
-                        "",
-                        rescued_clean,
-                        flags=re.IGNORECASE,
-                    ).strip()
-                    if rescued_clean:
-                        reply_text = rescued_clean
-                        print(f"   ✅ [Screenshot Rescue] New sharp reply: '{reply_text[:90]}'")
-                elif is_dry_obvious_filler and is_group:
-                    print("   🤫 [Screenshot Rescue] Suppressing dry obvious group filler -> [IGNORE].")
-                    reply_text = "[IGNORE]"
+                if needs_visual_rescue and not _owner_aborted():
+                    full_name_ref = getattr(Config, "MY_FULL_NAME", "Eze Udochukwu")
+                    group_opt = (
+                        " If this is a group chat and you have nothing genuinely funny, sharp, or useful to say about a specific line/detail inside the screenshot, output ONLY `[IGNORE]`."
+                        if is_group
+                        else ""
+                    )
+                    rescue_prompt = (
+                        f"You are {Config.MY_NAME} (real name: {full_name_ref}; also Dani Yung / Dani Eze / Daniel / Udo).\n"
+                        f"Chat: {chat_name} ({'Group' if is_group else 'DM'}) | Sender: {sender}\n"
+                        f"Screenshot content you ALREADY read:\n{extracted_visual_breakdown[:1000]}\n\n"
+                        "Recent chat history:\n"
+                        f"{full_history[-800:]}{quote_context}\n\n"
+                        f"Rejected weak draft (DO NOT repeat anything similar): \"{rep_cur or 'EMPTY'}\"\n"
+                        "TASK: React directly like a sharp Nigerian friend in ONE brief, natural lowercase WhatsApp line "
+                        f"({lang_style_hint}) to the FUNNIEST, WILDEST, OR MOST IMPORTANT specific line/detail inside that screenshot "
+                        f"(if it's a chat screenshot, roast/react to the other person's actual attitude or punchline; if it mentions {full_name_ref} or Dani Yung, remember that is YOU!).{group_opt}\n"
+                        "STRICT RULES: NEVER say 'whats this for', NEVER say 'so na this person you text' or dry narration like 'oh they replied', "
+                        "NEVER output [VISUAL_ANALYSIS], NEVER use 'lol'/'lmao', no ending full stop (.)."
+                    )
+                    reason_lbl = "dry obvious filler" if is_dry_obvious_filler else "missed context reply"
+                    print(
+                        f"   🛡️ [Screenshot Rescue] Rewriting {reason_lbl} ('{rep_cur or 'EMPTY'}') "
+                        "from extracted visual memory via flagship text brain..."
+                    )
+                    rescued = self._safe_generate(
+                        rescue_prompt,
+                        image_data=None,
+                        use_search=False,
+                        long_output=False,
+                        deep_work=False,
+                        category="text_reply",
+                        abort_check=abort_check,
+                    )
+                    if rescued and rescued.strip():
+                        rescued_clean = rescued.strip()
+                        if re.search(r"\[VISUAL_ANALYSIS\s*:", rescued_clean, re.IGNORECASE):
+                            _, r_span = self.extract_bracket_tag(rescued_clean, "VISUAL_ANALYSIS")
+                            if r_span:
+                                rescued_clean = rescued_clean.replace(r_span, "").strip()
+                        rescued_clean = re.sub(
+                            r"^(?:whatsapp\s+reply|reply|response|udo)\s*:\s*",
+                            "",
+                            rescued_clean,
+                            flags=re.IGNORECASE,
+                        ).strip()
+                        if rescued_clean:
+                            reply_text = rescued_clean
+                            print(f"   ✅ [Screenshot Rescue] New sharp reply: '{reply_text[:90]}'")
+                    elif is_dry_obvious_filler and is_group:
+                        print("   🤫 [Screenshot Rescue] Suppressing dry obvious group filler -> [IGNORE].")
+                        reply_text = "[IGNORE]"
 
         # 1B. YouTube / Video Analysis Memory Extraction & Caching
         if reply_text and re.search(r"\[VIDEO_ANALYSIS\s*:", reply_text, re.IGNORECASE):
