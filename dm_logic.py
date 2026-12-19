@@ -700,20 +700,32 @@ def _passes_dm_security(bot, sender, message):
 
 _BENIGN_DM_CLOSERS = frozenset({
     "k", "kk", "ok", "okay", "alright", "aight", "seen", "cool", "nice", "fine",
-    "done", "noted", "understood", "got it", "gotcha", "i understand",
-    "i now understand", "now i understand", "oh i understand", "ok i understand",
-    "okay i understand", "makes sense", "that makes sense", "fair enough",
-    "no problem", "no wahala", "no worries", "thanks", "thank you", "thx", "ty",
-    "sure", "bet", "okay then", "alright then", "ok then", "ok thanks", "okay thanks",
-    "alright thanks", "sharp", "valid", "roger", "copy that",
+    "yes", "yea", "yeah", "yep", "yup", "done", "noted", "understood", "got it", "gotcha",
+    "i understand", "i now understand", "now i understand", "oh i understand",
+    "ok i understand", "okay i understand", "makes sense", "that makes sense", "fair enough",
+    "no problem", "no wahala", "no worries", "ok no problem", "okay no problem",
+    "ok no wahala", "okay no wahala", "alright no wahala", "ok no worries", "okay no worries",
+    "alright no worries", "thanks", "thank you", "thx", "ty",
+    "sure", "bet", "ok bet", "okay bet", "okay then", "alright then", "ok then",
+    "ok thanks", "okay thanks", "alright thanks", "sharp", "ok sharp", "okay sharp",
+    "valid", "roger", "copy", "copy that", "will do", "i will", "ok i will", "okay i will",
+    "alright i will", "i ll check it", "ill check it", "i will check it",
+    "ok i ll check it", "ok ill check it", "okay i ll check it", "okay ill check it",
+    "alright i ll check it", "alright ill check it", "i go check am",
+    "ok i go check am", "okay i go check am",
 })
+
+_CLOSER_VOCATIVES = (
+    "my guy", "bossman", "boss", "sir", "ma", "bro", "bros", "oga", "chief", "dear", "man", "guy", "fam",
+)
 
 
 def _is_benign_dm_closer(message: str) -> bool:
     """
     Returns True when a DM message (or every line of a merged burst) is strictly a short
-    conversation-closing acknowledgment ('Okay', 'I now understand', 'Seen', '👍') where a normal
-    human stays silent rather than sending 'enjoy' or triggering an unread alert.
+    conversation-closing acknowledgment or polite agreement ('Okay', 'Okay sir', 'Yes boss',
+    'Okay I'll check it', 'Seen', '👍') where a normal human stays silent rather than fighting
+    titles ('stop calling me sir'), saying 'bet'/'enjoy', or triggering an unread alert.
     """
     txt = str(message or "").strip()
     if not txt or "?" in txt:
@@ -732,7 +744,22 @@ def _is_benign_dm_closer(message: str) -> bool:
         if not alnum:
             return False
         collapsed = " ".join(re.sub(r"(.)\1{2,}", r"\1", w) for w in alnum.split())
-        if alnum not in _BENIGN_DM_CLOSERS and collapsed not in _BENIGN_DM_CLOSERS:
+        if alnum in _BENIGN_DM_CLOSERS or collapsed in _BENIGN_DM_CLOSERS:
+            continue
+        matched = False
+        for voc in _CLOSER_VOCATIVES:
+            suffix = " " + voc
+            if alnum.endswith(suffix):
+                base_a = alnum[: -len(suffix)].strip()
+                if base_a in _BENIGN_DM_CLOSERS:
+                    matched = True
+                    break
+            if collapsed.endswith(suffix):
+                base_c = collapsed[: -len(suffix)].strip()
+                if base_c in _BENIGN_DM_CLOSERS:
+                    matched = True
+                    break
+        if not matched:
             return False
     return True
 

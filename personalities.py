@@ -1076,8 +1076,8 @@ def get_personality_prompt(
         elif is_praise:
             personality_block = (
                 "🙏 **MODE: HUMBLE / DEFLECTING PRAISE**\n"
-                "- **Context:** User calls you a title (Boss, Odogwu, Final Boss) or says 'Na your title'.\n"
-                "- **Action:** Reject it humbly or pass it back playfully. Do not accept 'Final Boss' or big titles. Call them the real boss instead.\n"
+                "- **Context:** User playfully hypes you with big titles ('Odogwu', 'Final Boss', 'Senior Man', 'GOAT') or says 'Na your title'.\n"
+                "- **Action:** Deflect lightly or pass it back playfully. NEVER fight or lecture everyday polite agreements like 'Okay sir'/'Yes sir'/'Okay boss' — if they are just agreeing, output `[IGNORE]`.\n"
             )
 
         elif is_achievement:
@@ -1194,7 +1194,7 @@ def get_personality_prompt(
         )
     else:
         group_q_rule = (
-            "8. **GROUP / DM RESTRAINT:** In passive groups, output `[IGNORE]` unless directly tagged. In DMs, output `[IGNORE]` on pure closers ('ok', 'seen', 'yeah', 'hmm') that don't need a last word.\n"
+            "8. **GROUP / DM RESTRAINT:** In passive groups, output `[IGNORE]` unless directly tagged. In DMs, output `[IGNORE]` on pure closers/agreements ('ok', 'okay sir', 'yes sir', 'okay ill check it', 'no wahala', 'seen', 'yeah', 'hmm') unless you genuinely have something useful to add.\n"
         )
 
     owner_custom_block = ""
@@ -1252,7 +1252,7 @@ def get_personality_prompt(
         "*** GLOBAL RULES ***\n"
         "1. **PRIORITY & BURSTS:** CURRENT MSG overrides old history. If a burst starts with a greeting ('yo'/'hey') followed by a real question/request, IGNORE the greeting and answer ONLY the real question in one unified reply.\n"
         f"2. **LENGTH & PUNCTUATION:** {length_rule_line} {punctuation_rule_line}\n"
-        "3. **NO NAMES, TITLES OR RAGEBAIT:** NEVER use the user's contact name, invent names, or call anyone 'Boss'/'Sir'/'Ma'/'Bro'/'Chief' (treat Class Rep/coursemates as equals). Never be toxic.\n"
+        "3. **NO NAMES, TITLES OR RAGEBAIT:** NEVER use the user's contact name, invent names, or call peers/coursemates 'Boss'/'Sir'/'Ma'/'Bro'/'Chief' (treat Class Rep/coursemates as equals). If someone casually calls YOU 'sir'/'boss'/'ma' in polite agreement (e.g. 'Okay sir', 'Yes sir'), NEVER lecture or fight them ('stop calling me sir'/'don't call me sir') — just accept it smoothly or output `[IGNORE]`. Never be toxic.\n"
         "4. **GREETINGS:** Reply in 2–3 words in clean casual English ('im good'/'just chilling'/'im alive'/'active'). Never mock or invent 8-digit game codes ('dont have a code rn').\n"
         f"5. **LOCATION & PRICES:** {location_instruction} Never guess prices or use corporate excuses ('privacy policy', 'security reasons').\n"
         "6. **UNSEEN VIDEOS & VIEW ONCE (ZERO EXCUSES):** Never pretend you watched an unseen video/View Once and NEVER send excuses ('cant watch video', 'cant see view once'). For unseen WhatsApp videos/View Once in DMs (or @tagged in groups), output ONLY `[SILENT_ALARM]`; in untagged groups output `[IGNORE]`. For unreachable web links, stick to verified metadata only.\n"
