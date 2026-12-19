@@ -1611,6 +1611,7 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
             group_engaged=(is_engaged_group or is_mentioned),
             abort_check=getattr(bot, "should_abort_reply", None),
             silent_media_only=silent_media_only,
+            allow_lifeboat=bool(is_mentioned or silent_media_only),
         )
 
         if silent_media_only:

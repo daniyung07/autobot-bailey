@@ -5703,6 +5703,7 @@ class AIBrain:
         deep_work=False,
         category: str = "",
         abort_check=None,
+        allow_lifeboat: bool = True,
     ):
         """
         Generates content with instant (<=10ms) Model-First, Key-Sweep rotation
@@ -5818,6 +5819,12 @@ class AIBrain:
                 return gemma_res
             if _should_abort():
                 print("   ✋ [Abort Guard] Owner already replied manually — skipping Flash-Lite overflow.")
+                return "[IGNORE]"
+            if not allow_lifeboat:
+                print(
+                    "   🤫 [Lifeboat Guard] Flagship Gemini + Gemma 4 unavailable on unmentioned group turn — "
+                    "staying silent instead of risking a low-quality lifeboat take."
+                )
                 return "[IGNORE]"
             return self._generate_emergency_lifeboat(
                 active_prompt,
@@ -7342,7 +7349,7 @@ class AIBrain:
 
     def generate_reply(self, chat_name, sender, message, is_must_reply, quote_text=None, image_data=None,
                        document_path=None, audio_path=None, is_group=False, group_engaged=False, quoted_msg_id="",
-                       abort_check=None, silent_media_only=False):
+                       abort_check=None, silent_media_only=False, allow_lifeboat=None):
         existing_ctx = self._get_usage_context()
         active_media_info = str(existing_ctx.get("media_info") or "").strip()
         if not active_media_info:
@@ -7383,14 +7390,20 @@ class AIBrain:
                 quoted_msg_id=quoted_msg_id,
                 abort_check=abort_check,
                 silent_media_only=silent_media_only,
+                allow_lifeboat=allow_lifeboat,
             )
         finally:
             self.clear_usage_context()
 
     def _generate_reply_core(self, chat_name, sender, message, is_must_reply, quote_text=None, image_data=None,
                              document_path=None, audio_path=None, is_group=False, group_engaged=False,
-                             quoted_msg_id="", abort_check=None, silent_media_only=False):
+                             quoted_msg_id="", abort_check=None, silent_media_only=False, allow_lifeboat=None):
         is_dm = not is_group
+        effective_allow_lifeboat = (
+            bool(allow_lifeboat)
+            if allow_lifeboat is not None
+            else bool(is_dm or is_must_reply or silent_media_only)
+        )
 
         # --- BANNED INPUTS ---
         if any(b in message.lower() for b in Config.BANNED_INPUTS):
@@ -7590,7 +7603,7 @@ class AIBrain:
                         "DO NOT summarize, skip, condense, or gloss over anything. "
                         "If it is a real-world scene/photo/art/people/environment: describe the overall setting, foreground, midground, background, every person (appearance, pose, expression, clothing, accessories, actions), every visible object and its placement, lighting/time/weather, colors, textures, mood, and any small signs/text/details. "
                         "If it is a screenshot/UI/chat/logs/document/table: transcribe EVERY readable heading, button, badge, timestamp, username, message, status indicator, command, and footer line verbatim from top to bottom. "
-                        "ANTI-GUESSING RULE: If a small card/face has no printed name label and you are NOT 100% sure who it is (e.g. small eFootball player portraits), NEVER confidently guess the wrong player name — state the exact visible rating, position, club/flag badge, and kit color instead, and cross-check every slot so nobody in the Starting XI or bench is skipped. "
+                        "ANTI-GUESSING RULE: If a small card/face has no printed name label and you are NOT 100% sure who it is (e.g. small eFootball player portraits), NEVER confidently guess the wrong player name — state the exact visible rating, position, club/flag badge, and kit color instead, and cross-check every slot so nobody in the Starting XI or bench is skipped. Note that eFootball pack/player-reveal screenshots display UNTRAINED level-1 base ratings before training/boosters — never call a revealed card weak or mid off its base rating alone. "
                         "FORMAT RULE: Reply directly in clean WhatsApp text unless the user EXPLICITLY asked for a PDF file — ONLY wrap in `[CREATE_PDF: <Title> | <Full Exhaustive Content>]` if they explicitly asked for a PDF.]"
                         f"{prior_vis_ref}"
                     )
@@ -7603,7 +7616,7 @@ class AIBrain:
                             "- **WhatsApp/DM/Chat Screenshots:** Look straight at the funniest, wildest, rudest, or most dramatic line inside the chat bubbles! React directly to that attitude/energy like a sharp friend in clean casual English (e.g. if someone snapped 'What the hell is that' over a small favor, roast that energy like 'why did she hit you with \"what the hell is that\" like you insulted her' or 'that \"what the hell is that\" had crazy attitude'). "
                             "STRICTLY NEVER drop dry, lazy, Captain-Obvious filler that just echoes history or narrates that a chat exists ('so na this person you text', 'so you texted them', 'oh they replied', 'this is what they said')!\n"
                             "- **Calculator/Budget/Price Screenshots:** NEVER say 'that math is correct' — react to the real money/plan or ask what an unclear multiplier means (e.g. '624k is actually decent, whats the 6 for?'); if it shows the wrong plan/price/option, tell them what to check.\n"
-                            "- **Memes / eFootball Squads:** Drop a sharp casual reaction to ONE specific standout detail.\n"
+                            "- **Memes / eFootball Squads & Pulls:** Drop a sharp casual reaction to ONE specific standout detail. Remember eFootball reveal screens show untrained level-1 base ratings before progression/boosters — never call a revealed card 'mid' off that number!\n"
                             "STRICTLY NEVER state dumb/obvious facts ('so na this person you text', 'that math is correct', 'this is a screenshot', 'nice pic') or transcribe phone status bars/battery/UI headers. "
                             "Silence (`[IGNORE]`) is ALWAYS cooler than a dead/obvious bot line — if you missed the backstory or have nothing genuinely sharp/funny/useful to add and nobody tagged you directly, output `[IGNORE]`. "
                         )
@@ -7613,7 +7626,7 @@ class AIBrain:
                             "- **Self-Explanatory Screenshots (Emails, Google/App Notifications, Family-Group/Account Alerts, Errors, Receipts, Chats, or ANYTHING mentioning your name — Eze Udochukwu / Dani Yung / Dani Eze / Daniel / Udo):** THE SCREENSHOT *IS* THE MESSAGE! React directly and naturally in 1 sharp sentence to what it actually says (e.g. 'wait why did i get removed from the family group?' or if it's a chat screenshot where someone gave an aggressive/funny reply like 'What the hell is that', react straight to THAT line/attitude!) — NEVER brush it off with 'whats this for?' and NEVER drop empty Captain-Obvious narration like 'so na this person you text' or 'oh they replied'!\n"
                             "- If they ALREADY asked for answers/solution/PDF in HISTORY, fulfill it directly (`[CREATE_PDF: ...]` if PDF was asked).\n"
                             "- If it's a calculator/budget/receipt screenshot, NEVER grade the calculator ('that math is correct') — react to the real-world figure/meaning in context or ask casually what an unclear multiplier means.\n"
-                            "- If it's an eFootball squad or gaming pic, react naturally to ONE standout player/card + ask (e.g. 'crazy squad, is that van der sar in goal?' or 'is this your main team?').\n"
+                            "- If it's an eFootball squad, pull, or gaming pic, react naturally to ONE standout player/card + ask (remember reveal screens show untrained level-1 base ratings before training/boosters — never call a pull 'mid' off its base rating!).\n"
                             "- If it's a meme, react naturally to the punchline; if a selfie, keep it brief.\n"
                             "- ONLY if it is a genuinely ambiguous homework sheet/document/photo with NO readable alert/news/email/chat AND NO prior request in HISTORY, ask casually in clean English what it's for ('do you want me to solve this or is it just notes?', 'what should i do with this?').\n"
                         )
@@ -7636,8 +7649,15 @@ class AIBrain:
                             "reacting directly to the sharpest/funniest/most important line you just transcribed in [VISUAL_ANALYSIS] "
                             "(no 'Reply:' label, no narration of UI icons, no dry Captain-Obvious filler)."
                         )
+                    gaming_card_note = (
+                        "EFOOTBALL / GAMING CARD RULE: Pack-opening and player-reveal screens (e.g., eFootball reveals with a 'Skip' button) show "
+                        "UNTRAINED level-1 BASE ratings (83–88 OVR cards often train/boost to 98–104+ OVR). NEVER call a revealed Epic/Legend/Highlight/Showtime card "
+                        "'mid', 'trash', or 'disrespectful' based on that base number! Match the sender's caption/mood first (if happy/relieved like 'Konami don remember me', "
+                        "congratulate or banter lightly — don't blindly trash the pull), and never bluff if unsure of a card's max rating.\n"
+                    )
                     final_context_msg += (
                         f" [Photo Attached - {bare_img_intent_note}"
+                        f"{gaming_card_note}"
                         "REQUIRED 2-STEP OUTPUT FORMAT (STRICT ORDER):\n"
                         "1. ALWAYS START your output with the hidden visual memory tag: "
                         "[VISUAL_ANALYSIS: Lead IMMEDIATELY with the core content — for WhatsApp/DM/SMS chat screenshots, transcribe EVERY visible message bubble word-for-word in chronological order with speaker side (e.g. 'Quoted: \"...\" | Other person (left/grey): \"What the hell is that\" | Sender (right/green): \"...\"') — NEVER summarize away blunt, funny, angry, sarcastic, or dramatic lines; for emails/notifications/docs/receipts, transcribe the exact subject/banner, sender/recipient names, full main message/body text, errors, numbers, and prices verbatim FIRST (DO NOT waste words listing phone status bar time, battery %, signal/Wi-Fi/4G icons, network speed, app toolbar arrows, or bottom navigation buttons unless directly relevant); for real-world photos/scenes, describe the main people, actions, objects, setting, and any visible text clearly.]\n"
@@ -8595,6 +8615,7 @@ class AIBrain:
                 deep_work=is_coding_or_assignment,
                 category=call_category,
                 abort_check=abort_check,
+                allow_lifeboat=effective_allow_lifeboat,
             )
 
         # --- ANTI-ROBOTIC VOICE-NOTE QUIZ GUARD ---
@@ -8767,6 +8788,7 @@ class AIBrain:
                         deep_work=False,
                         category="text_reply",
                         abort_check=abort_check,
+                        allow_lifeboat=effective_allow_lifeboat,
                     )
                     if rescued and rescued.strip():
                         rescued_clean = rescued.strip()
