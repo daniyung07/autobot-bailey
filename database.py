@@ -361,8 +361,15 @@ class UdoDB:
                             reply_kind TEXT DEFAULT 'text',
                             followed_up INTEGER DEFAULT 0,
                             followup_text TEXT DEFAULT '',
-                            followed_up_at REAL DEFAULT 0
+                            followed_up_at REAL DEFAULT 0,
+                            sent_msg_id TEXT DEFAULT '',
+                            status TEXT DEFAULT ''
                         )''')
+            for col_name, col_def in (("sent_msg_id", "TEXT DEFAULT ''"), ("status", "TEXT DEFAULT ''")):
+                try:
+                    c.execute(f"ALTER TABLE bot_replies ADD COLUMN {col_name} {col_def}")
+                except Exception:
+                    pass
             c.execute('''CREATE INDEX IF NOT EXISTS idx_bot_replies_created
                          ON bot_replies(created_at DESC, id DESC)''')
             c.execute('''CREATE INDEX IF NOT EXISTS idx_bot_replies_scope
@@ -3849,6 +3856,8 @@ class UdoDB:
             "wat_time": wat_time,
             "wat_date": wat_date,
             "wat_day_key": wat_day_key,
+            "sent_msg_id": str(row[13] or "") if len(row) > 13 else "",
+            "status": str(row[14] or "") if len(row) > 14 else "",
         }
 
     def add_bot_reply(
@@ -3862,6 +3871,7 @@ class UdoDB:
         incoming_text: str = "",
         reply_kind: str = "text",
         created_at: float = None,
+        sent_msg_id: str = "",
     ) -> int:
         clean_chat = str(chat_name or "").strip()
         clean_reply = str(reply_text or "").strip()
@@ -3875,6 +3885,7 @@ class UdoDB:
         clean_in = str(incoming_text or "").strip()[:800]
         clean_out = clean_reply[:1600]
         clean_kind = str(reply_kind or "text").strip().lower()[:32] or "text"
+        clean_sent_id = str(sent_msg_id or "").strip()[:160]
 
         def op():
             conn = self._connect()
@@ -3885,12 +3896,13 @@ class UdoDB:
                     INSERT INTO bot_replies (
                         created_at, chat_name, chat_jid, is_group, sender,
                         incoming_msg_id, incoming_text, reply_text, reply_kind,
-                        followed_up, followup_text, followed_up_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', 0)
+                        followed_up, followup_text, followed_up_at,
+                        sent_msg_id, status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', 0, ?, '')
                     """,
                     (
                         now_ts, clean_chat[:140], clean_jid[:140], grp_flag, clean_sender,
-                        clean_msg_id, clean_in, clean_out, clean_kind,
+                        clean_msg_id, clean_in, clean_out, clean_kind, clean_sent_id,
                     ),
                 )
                 rid = int(c.lastrowid or 0)
@@ -3927,7 +3939,8 @@ class UdoDB:
                     """
                     SELECT id, created_at, chat_name, chat_jid, is_group, sender,
                            incoming_msg_id, incoming_text, reply_text, reply_kind,
-                           followed_up, followup_text, followed_up_at
+                           followed_up, followup_text, followed_up_at,
+                           sent_msg_id, status
                     FROM bot_replies
                     WHERE id = ?
                     """,
@@ -3996,7 +4009,8 @@ class UdoDB:
                     """
                     SELECT id, created_at, chat_name, chat_jid, is_group, sender,
                            incoming_msg_id, incoming_text, reply_text, reply_kind,
-                           followed_up, followup_text, followed_up_at
+                           followed_up, followup_text, followed_up_at,
+                           sent_msg_id, status
                     FROM bot_replies
                     ORDER BY created_at DESC, id DESC
                     LIMIT 400
@@ -4078,6 +4092,83 @@ class UdoDB:
                     """,
                     (ft, now_ts, rid),
                 )
+                ok = c.rowcount > 0
+                conn.commit()
+                return ok
+            finally:
+                conn.close()
+
+        try:
+            return bool(self._execute_with_retry(op))
+        except Exception:
+            return False
+
+    def get_latest_sent_bot_reply(self):
+        """Returns the newest non-deleted bot reply that has a sent WhatsApp message ID."""
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    SELECT id, created_at, chat_name, chat_jid, is_group, sender,
+                           incoming_msg_id, incoming_text, reply_text, reply_kind,
+                           followed_up, followup_text, followed_up_at,
+                           sent_msg_id, status
+                    FROM bot_replies
+                    WHERE sent_msg_id != '' AND chat_jid != '' AND COALESCE(status, '') != 'deleted'
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT 1
+                    """
+                )
+                return self._bot_reply_row_to_dict(c.fetchone())
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return None
+
+    def mark_bot_reply_edited(self, reply_id, new_text: str) -> bool:
+        try:
+            rid = int(reply_id)
+        except Exception:
+            return False
+        nt = str(new_text or "").strip()[:1600]
+        if not nt:
+            return False
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    "UPDATE bot_replies SET reply_text = ?, status = 'edited' WHERE id = ?",
+                    (nt, rid),
+                )
+                ok = c.rowcount > 0
+                conn.commit()
+                return ok
+            finally:
+                conn.close()
+
+        try:
+            return bool(self._execute_with_retry(op))
+        except Exception:
+            return False
+
+    def mark_bot_reply_deleted(self, reply_id) -> bool:
+        try:
+            rid = int(reply_id)
+        except Exception:
+            return False
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute("UPDATE bot_replies SET status = 'deleted' WHERE id = ?", (rid,))
                 ok = c.rowcount > 0
                 conn.commit()
                 return ok

@@ -2557,6 +2557,60 @@ function startControlServer() {
         });
       }
 
+      if (req.method === "POST" && pathname === "/delete-message") {
+        const body = await readJsonBody(req);
+        if (!activeSock || connStatus !== "ONLINE") {
+          return sendJson(res, 503, { ok: false, error: "not_connected" });
+        }
+        const jid = body.jid ? (jidNormalizedUser(body.jid) || body.jid) : "";
+        const msgId = String(body.msg_id || "").trim();
+        if (!jid || !msgId) {
+          return sendJson(res, 400, { ok: false, error: "jid and msg_id required" });
+        }
+        try {
+          const cached = rawMessageById.get(msgId);
+          const key = cached?.key
+            ? { ...cached.key, remoteJid: jid, fromMe: true, id: msgId }
+            : { remoteJid: jid, fromMe: true, id: msgId };
+          await activeSock.sendMessage(jid, { delete: key });
+          log(`🗑️ [Delete] Revoked bot message ${msgId} in ${jid}`);
+          return sendJson(res, 200, { ok: true, id: msgId, jid });
+        } catch (err) {
+          const msg = String(err?.message || err || "delete_failed");
+          log(`Delete failed for ${msgId} in ${jid}: ${msg}`);
+          return sendJson(res, 500, { ok: false, error: msg });
+        }
+      }
+
+      if (req.method === "POST" && pathname === "/edit-message") {
+        const body = await readJsonBody(req);
+        if (!activeSock || connStatus !== "ONLINE") {
+          return sendJson(res, 503, { ok: false, error: "not_connected" });
+        }
+        const jid = body.jid ? (jidNormalizedUser(body.jid) || body.jid) : "";
+        const msgId = String(body.msg_id || "").trim();
+        const text = String(body.text || "").trim();
+        if (!jid || !msgId || !text) {
+          return sendJson(res, 400, { ok: false, error: "jid, msg_id, and text required" });
+        }
+        try {
+          const cached = rawMessageById.get(msgId);
+          const key = cached?.key
+            ? { ...cached.key, remoteJid: jid, fromMe: true, id: msgId }
+            : { remoteJid: jid, fromMe: true, id: msgId };
+          trackPendingBotSend([jid], text);
+          const edited = await activeSock.sendMessage(jid, { text, edit: key });
+          trackSentId(edited?.key?.id);
+          trackSentId(msgId);
+          log(`✏️ [Edit] Edited bot message ${msgId} in ${jid}`);
+          return sendJson(res, 200, { ok: true, id: msgId, jid });
+        } catch (err) {
+          const msg = String(err?.message || err || "edit_failed");
+          log(`Edit failed for ${msgId} in ${jid}: ${msg}`);
+          return sendJson(res, 500, { ok: false, error: msg });
+        }
+      }
+
       if (req.method === "POST" && pathname === "/send-file") {
         const body = await readJsonBody(req);
         if (!activeSock || connStatus !== "ONLINE") {

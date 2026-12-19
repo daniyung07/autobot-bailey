@@ -8135,6 +8135,16 @@
         const fuBadge = item.followed_up
           ? '<span class="badge ok" style="font-size:0.68rem;">✓ Followed Up</span>'
           : '';
+        const statusBadge = item.status === 'deleted'
+          ? '<span class="badge err" style="font-size:0.68rem;">Unsent from WA</span>'
+          : (item.status === 'edited'
+            ? '<span class="badge" style="font-size:0.68rem;">Edited</span>'
+            : '');
+        const canControlWa = Boolean(item.sent_msg_id && item.status !== 'deleted');
+        const waBtnsHtml = canControlWa
+          ? `<button type="button" id="br-ed-btn-${id}" class="btn btn-sm" onclick="editBotReplyOnWa(${id})" title="Edit on WhatsApp (~15m window)">Edit</button>
+             <button type="button" id="br-un-btn-${id}" class="btn btn-danger btn-sm" onclick="unsendBotReplyOnWa(${id})" title="Delete for everyone on WhatsApp">Unsend</button>`
+          : '';
 
         const inText = String(item.incoming_text || '').trim();
         const inHtml = inText
@@ -8161,9 +8171,11 @@
                 ${kindTag}
                 <strong style="word-break:break-word;">${esc(whoTitle)}</strong>
                 <span class="sub" style="font-size:0.74rem;">${esc(when)}</span>
+                ${statusBadge}
                 ${fuBadge}
               </div>
-              <div style="display:flex;gap:0.35rem;flex-shrink:0;">
+              <div style="display:flex;gap:0.35rem;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
+                ${waBtnsHtml}
                 <button type="button" class="btn btn-sm" onclick="openBotReplyInInbox(${id})">Open Chat</button>
                 <button type="button" class="btn btn-sm" onclick="deleteBotReplyEntry(${id})" title="Remove from feed">&times;</button>
               </div>
@@ -8237,6 +8249,73 @@
         showToast('Network error sending follow-up');
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = 'Send'; }
+      }
+    }
+
+    async function editBotReplyOnWa(id) {
+      const hit = botRepliesCache.find(x => Number(x.id) === Number(id));
+      const inp = document.getElementById('br-fu-inp-' + id);
+      const btn = document.getElementById('br-ed-btn-' + id);
+      let text = (inp?.value || '').trim();
+      if (!text) {
+        if (inp) {
+          inp.value = String(hit?.reply_text || '');
+          inp.focus();
+          inp.select();
+          showToast('Update the text below, then tap Edit again');
+        }
+        return;
+      }
+      if (btn) { btn.disabled = true; btn.textContent = '...'; }
+      try {
+        const r = await apiFetch('/api/bot-replies/edit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, text }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showToast(d.error || 'Edit failed');
+          return;
+        }
+        if (inp) inp.value = '';
+        if (hit) {
+          hit.reply_text = d.reply_text || text;
+          hit.status = 'edited';
+        }
+        renderBotRepliesFeed();
+        showToast(d.message || 'Edited on WhatsApp!');
+      } catch (e) {
+        showToast('Network error editing message');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Edit'; }
+      }
+    }
+
+    async function unsendBotReplyOnWa(id) {
+      const hit = botRepliesCache.find(x => Number(x.id) === Number(id));
+      const label = hit?.chat_name || 'this chat';
+      if (!confirm(`Delete this bot message for everyone in ${label}?`)) return;
+      const btn = document.getElementById('br-un-btn-' + id);
+      if (btn) { btn.disabled = true; btn.textContent = '...'; }
+      try {
+        const r = await apiFetch('/api/bot-replies/unsend', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id }),
+        });
+        const d = await parseJsonSafe(r);
+        if (!r.ok || !d.ok) {
+          showToast(d.error || 'Unsend failed');
+          return;
+        }
+        if (hit) hit.status = 'deleted';
+        renderBotRepliesFeed();
+        showToast(d.message || 'Deleted from WhatsApp!');
+      } catch (e) {
+        showToast('Network error deleting message');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Unsend'; }
       }
     }
 

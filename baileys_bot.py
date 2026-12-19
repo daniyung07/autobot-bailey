@@ -430,6 +430,38 @@ class BaileysBot:
             return False
         return self.media_handler.send_attachment(full_path, as_ptt=True)
 
+    @staticmethod
+    def _strip_leaked_internal_tags(text: str) -> str:
+        """Defense-in-depth outbound filter blocking leaked internal history/prompt brackets."""
+        if not text:
+            return ""
+        leaked_re = re.compile(
+            r"\[(?:quoting|replying\s+to|locked\s+quote\s+target|system\s+note|"
+            r"visual_analysis|video_analysis|audio_transcript|visual\s+memory[^\]]*|"
+            r"voice\s+note\s+transcript|video\s+memory[^\]]*|recent\s+image\s+visual\s+breakdown[^\]]*|"
+            r"recent\s+shared\s+link\s+memory)\s*:[^\]]*\]\s*:?\s*",
+            flags=re.IGNORECASE,
+        )
+        in_fence = False
+        cleaned = []
+        for ln in str(text).splitlines():
+            if ln.strip().startswith("```"):
+                in_fence = not in_fence
+                cleaned.append(ln)
+                continue
+            if in_fence:
+                cleaned.append(ln)
+                continue
+            cur = leaked_re.sub("", ln)
+            cur = re.sub(
+                r"\[(?:quoting|replying\s+to|locked\s+quote\s+target|system\s+note)\s*:[^\]]*$",
+                "",
+                cur,
+                flags=re.IGNORECASE,
+            )
+            cleaned.append(re.sub(r"[ \t]{2,}", " ", cur).rstrip())
+        return "\n".join(cleaned).strip()
+
     def send_msg(
         self,
         text: str,
@@ -449,6 +481,8 @@ class BaileysBot:
             .replace("[PERSONAL_ALARM]", "")
             .strip()
         )
+        if clean_text and not clean_text.startswith("AUDIO::") and not clean_text.startswith("🚨 *UDO SYSTEM ALERT*"):
+            clean_text = self._strip_leaked_internal_tags(clean_text)
         if not clean_text:
             return False
 
@@ -504,6 +538,7 @@ class BaileysBot:
             else 0
         )
 
+        self.last_sent_msg_id = ""
         timeout_sec = max(20.0, (total_typing_ms / 1000.0) + 15.0)
         res = self._post(
             "/send-text",
@@ -541,6 +576,39 @@ class BaileysBot:
             return True
         print(f"   ❌ [Baileys] Send Error: {res}")
         return False
+
+    def delete_message(self, jid: str, msg_id: str):
+        """Revokes a sent bot message for everyone on WhatsApp."""
+        clean_jid = str(jid or "").strip()
+        clean_id = str(msg_id or "").strip()
+        if not clean_jid or not clean_id:
+            return False, "missing_jid_or_msg_id"
+        res = self._post("/delete-message", {"jid": clean_jid, "msg_id": clean_id}, timeout=20.0)
+        if isinstance(res, dict) and res.get("ok"):
+            print(f"   🗑️ [Baileys] Deleted bot message {clean_id} in {clean_jid}")
+            return True, ""
+        err = (res or {}).get("error", "delete_failed") if isinstance(res, dict) else "delete_failed"
+        print(f"   ❌ [Baileys] Delete Error ({clean_id}): {err}")
+        return False, str(err)
+
+    def edit_message(self, jid: str, msg_id: str, new_text: str):
+        """Edits a sent bot message in place on WhatsApp (WhatsApp enforces a ~15m edit window)."""
+        clean_jid = str(jid or "").strip()
+        clean_id = str(msg_id or "").strip()
+        clean_text = self._strip_leaked_internal_tags(str(new_text or "").strip())
+        if not clean_jid or not clean_id or not clean_text:
+            return False, "missing_jid_msg_id_or_text"
+        res = self._post(
+            "/edit-message",
+            {"jid": clean_jid, "msg_id": clean_id, "text": clean_text},
+            timeout=20.0,
+        )
+        if isinstance(res, dict) and res.get("ok"):
+            print(f"   ✏️ [Baileys] Edited bot message {clean_id} in {clean_jid}: {clean_text[:80]}")
+            return True, ""
+        err = (res or {}).get("error", "edit_failed") if isinstance(res, dict) else "edit_failed"
+        print(f"   ❌ [Baileys] Edit Error ({clean_id}): {err}")
+        return False, str(err)
 
     def react_to_message(self, message_element=None, emoji_char: str = None) -> bool:
         if not self.current_jid:
@@ -721,7 +789,7 @@ class BaileysBot:
         or group WITHOUT altering self.current_jid / self.current_contact.
         Returns (ok: bool, target_jid: str, canonical_name: str, err: str).
         """
-        clean_text = str(text or "").strip()
+        clean_text = self._strip_leaked_internal_tags(str(text or "").strip())
         if (not target_name and not target_jid_override) or not clean_text:
             return False, "", str(target_name or ""), "empty_target_or_text"
 

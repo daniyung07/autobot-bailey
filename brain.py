@@ -2057,11 +2057,49 @@ class AIBrain:
                 if not re.search(pat, u_msg):
                     out = re.sub(pat, "", out)
 
+        # Strip leaked internal chat-history / prompt prefixes (e.g. "[Quoting: Young Dave|You?] no way")
+        # while preserving fenced code blocks (```...```) untouched.
+        leaked_tag_re = re.compile(
+            r"\[(?:quoting|replying\s+to|locked\s+quote\s+target|system\s+note|"
+            r"visual_analysis|video_analysis|audio_transcript|visual\s+memory[^\]]*|"
+            r"voice\s+note\s+transcript|video\s+memory[^\]]*|recent\s+image\s+visual\s+breakdown[^\]]*|"
+            r"recent\s+shared\s+link\s+memory)\s*:[^\]]*\]\s*:?\s*",
+            flags=re.IGNORECASE,
+        )
+        leading_media_re = re.compile(
+            r"^(?:\[(?:image|photo|video)\s+attached\]|\[voice\s+note\]|\[sticker\])\s*:?\s*",
+            flags=re.IGNORECASE,
+        )
+        leading_log_prefix_re = re.compile(
+            r"^(?:\d{1,2}:\d{2}(?:\s*[ap]m)?\s+[A-Za-z0-9_.\- ]{1,28}\s*:\s*|"
+            r"(?:whatsapp\s+reply|reply|response|udo|me|you)\s*:\s*)",
+            flags=re.IGNORECASE,
+        )
+
         # Strip invisible bidi/control/replacement garbage (keep \u200D ZWJ for compound emojis)
         out = re.sub(r"[\u200B\u200E\u200F\u202A-\u202E\uFEFF\uFFFD]", "", out)
 
-        # Normalize whitespace per line without breaking multi-line detailed outputs
-        cleaned_lines = [re.sub(r"[ \t]{2,}", " ", ln).rstrip() for ln in out.splitlines()]
+        # Process lines outside fenced code blocks so code examples remain intact
+        in_fence = False
+        cleaned_lines = []
+        for idx, ln in enumerate(out.splitlines()):
+            if ln.strip().startswith("```"):
+                in_fence = not in_fence
+                cleaned_lines.append(ln.rstrip())
+                continue
+            if in_fence:
+                cleaned_lines.append(ln.rstrip())
+                continue
+            cur = leaked_tag_re.sub("", ln)
+            # Run once more in case two tags were stacked back-to-back
+            cur = leaked_tag_re.sub("", cur)
+            cur = re.sub(r"\[(?:quoting|replying\s+to|locked\s+quote\s+target|system\s+note)\s*:[^\]]*$", "", cur, flags=re.IGNORECASE)
+            if idx == 0 or not any(c.strip() for c in cleaned_lines):
+                while leading_media_re.match(cur):
+                    cur = leading_media_re.sub("", cur, count=1)
+                cur = leading_log_prefix_re.sub("", cur, count=1)
+            cur = re.sub(r"[ \t]{2,}", " ", cur).rstrip()
+            cleaned_lines.append(cur)
         return "\n".join(cleaned_lines).strip()
 
     @staticmethod

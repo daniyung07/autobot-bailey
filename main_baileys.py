@@ -1769,6 +1769,36 @@ class UdoBaileysProcessor:
             info = Config.set_live_location(label=new_loc, source="whatsapp_cmd", db=db)
             record_activity("sys", "Location", f"Updated to {info['location']} (WhatsApp Cmd)")
             reply_text = f"📍 Location updated to: {info['location']}"
+        elif low in ("udo undo", "udo delete", "udo unsend", "udo delete last", "udo undo last"):
+            latest = db.get_latest_sent_bot_reply()
+            if not latest:
+                reply_text = "⚠️ No recent bot reply with a WhatsApp message ID found to delete."
+            else:
+                ok_d, d_err = self.bot.delete_message(latest.get("chat_jid"), latest.get("sent_msg_id"))
+                if ok_d:
+                    db.mark_bot_reply_deleted(latest["id"])
+                    record_activity("sys", "Undo Reply", f"Deleted in {latest.get('chat_name')}: {(latest.get('reply_text') or '')[:80]}")
+                    reply_text = f"🗑️ Deleted my last reply in *{latest.get('chat_name')}*:\n> {(latest.get('reply_text') or '')[:120]}"
+                else:
+                    reply_text = f"⚠️ Could not delete last reply in *{latest.get('chat_name')}* ({d_err})."
+        elif low.startswith("udo edit "):
+            new_txt = text[9:].strip()
+            latest = db.get_latest_sent_bot_reply()
+            if not new_txt:
+                reply_text = "✏️ Usage: *udo edit <fixed message>*"
+            elif not latest:
+                reply_text = "⚠️ No recent bot reply with a WhatsApp message ID found to edit."
+            else:
+                ok_e, e_err = self.bot.edit_message(latest.get("chat_jid"), latest.get("sent_msg_id"), new_txt)
+                if ok_e:
+                    db.mark_bot_reply_edited(latest["id"], new_txt)
+                    record_activity("sys", "Edit Reply", f"Edited in {latest.get('chat_name')}: {new_txt[:80]}")
+                    reply_text = f"✏️ Edited my last reply in *{latest.get('chat_name')}* to:\n> {new_txt[:140]}"
+                else:
+                    reply_text = (
+                        f"⚠️ Could not edit in *{latest.get('chat_name')}* ({e_err}). "
+                        "WhatsApp only allows edits within ~15 mins — send *udo undo* to delete it for everyone instead."
+                    )
         elif "udo stop running" in low:
             set_pause("pause", "admin")
             reply_text = "I don sleep."
@@ -2775,6 +2805,7 @@ class UdoBaileysProcessor:
                             incoming_msg_id=str(m.get("id") or ""),
                             incoming_text=in_preview[:600],
                             reply_kind=logged_kind,
+                            sent_msg_id=(str(getattr(self.bot, "last_sent_msg_id", "") or "") if logged_kind == "text" else ""),
                         )
                         if logged_kind == "text":
                             threading.Thread(
@@ -4995,6 +5026,49 @@ def _start_callback_and_monitor_server(
                     return self._send_json(200, {"ok": True, "cleared": n, "message": f"Cleared {n} bot reply entry(s)."})
                 ok_del = db.delete_bot_reply(payload.get("id"))
                 return self._send_json(200, {"ok": bool(ok_del), "message": "Entry removed." if ok_del else "Entry not found."})
+            if path_only == "/api/bot-replies/unsend":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                row = db.get_bot_reply_by_id(payload.get("id"))
+                if not row:
+                    return self._send_json(404, {"ok": False, "error": "Bot reply entry not found."})
+                sent_id = str(row.get("sent_msg_id") or "").strip()
+                src_jid = str(row.get("chat_jid") or "").strip()
+                if not sent_id or not src_jid:
+                    return self._send_json(400, {"ok": False, "error": "No WhatsApp message ID stored for this older reply."})
+                ok_d, d_err = bot.delete_message(src_jid, sent_id)
+                if not ok_d:
+                    return self._send_json(502, {"ok": False, "error": f"Unsend failed ({d_err})."})
+                db.mark_bot_reply_deleted(int(row["id"]))
+                record_activity("sys", f"Unsent -> {row.get('chat_name')}", (row.get("reply_text") or "")[:120])
+                return self._send_json(200, {"ok": True, "status": "deleted", "message": f"Deleted from WhatsApp in {row.get('chat_name')}."})
+            if path_only == "/api/bot-replies/edit":
+                user = self._require_auth(require_owner=True)
+                if not user:
+                    return
+                payload, err = self._read_json_body()
+                if err:
+                    return self._send_json(400, {"ok": False, "error": err})
+                row = db.get_bot_reply_by_id(payload.get("id"))
+                new_text = str(payload.get("text") or "").strip()
+                if not row:
+                    return self._send_json(404, {"ok": False, "error": "Bot reply entry not found."})
+                if not new_text:
+                    return self._send_json(400, {"ok": False, "error": "Type the edited message first."})
+                sent_id = str(row.get("sent_msg_id") or "").strip()
+                src_jid = str(row.get("chat_jid") or "").strip()
+                if not sent_id or not src_jid:
+                    return self._send_json(400, {"ok": False, "error": "No WhatsApp message ID stored for this older reply."})
+                ok_e, e_err = bot.edit_message(src_jid, sent_id, new_text)
+                if not ok_e:
+                    return self._send_json(502, {"ok": False, "error": f"Edit failed ({e_err}). WhatsApp only allows edits within ~15 mins — try Unsend instead."})
+                db.mark_bot_reply_edited(int(row["id"]), new_text)
+                record_activity("sys", f"Edited -> {row.get('chat_name')}", new_text[:120])
+                return self._send_json(200, {"ok": True, "status": "edited", "reply_text": new_text, "message": f"Edited message in {row.get('chat_name')}."})
             if path_only == "/api/inbox/send":
                 user = self._require_auth(require_owner=True)
                 if not user:
