@@ -2326,6 +2326,30 @@ class AIBrain:
         return re.sub(r"\s+", " ", txt).strip()
 
     @staticmethod
+    def _is_visual_critique_request(message: str) -> bool:
+        """Detects requests asking for flaws, mistakes, defects, bugs, critique, honest feedback, or fixes."""
+        clean_low = AIBrain._strip_internal_tags(message).lower()
+        if not clean_low:
+            return False
+        critique_re = re.compile(
+            r"\b(?:flaw|flaws|flawed|mistake|mistakes|defect|defects|glitch|glitches|"
+            r"bug|bugs|typo|typos|clipping|floating|anatomy|proportions?|rigging|"
+            r"critique|criticize|criticise|honest\s+(?:opinion|review|feedback|thoughts?|take)|"
+            r"what['’]?s\s+wrong|whats\s+wrong|anything\s+wrong|what\s+is\s+wrong|"
+            r"any\s+(?:issue|issues|problem|problems|error|errors|flaw|flaws|mistake|mistakes)|"
+            r"what\s+(?:looks?|is|seems?)\s+(?:off|weird|bad|wrong|odd|stiff|flat|broken|messy|crooked|unbalanced|cheap|fake)|"
+            r"looks?\s+(?:off|weird|wrong|stiff|flat|broken|clipped|messy|crooked|unbalanced)|"
+            r"spot\s+the\s+(?:flaw|mistake|error|issue|problem|bug|difference)|"
+            r"find\s+the\s+(?:flaw|mistake|error|issue|problem|bug)|"
+            r"check\s+(?:for\s+)?(?:flaws?|mistakes?|errors?|issues?|bugs?|defects?)|"
+            r"(?:how|what)\s+(?:can|should)\s+(?:i|we)\s+(?:fix|improve)|"
+            r"needs?\s+(?:work|fixing)|rate\s+(?:this|it|the\s+\w+)|"
+            r"roast\s+(?:this|it|the\s+\w+)|review\s+(?:this|it|my)|feedback\s+on)\b",
+            re.IGNORECASE,
+        )
+        return bool(critique_re.search(clean_low))
+
+    @staticmethod
     def _detect_detail_request(
         message: str,
         quote_text: str = "",
@@ -2369,6 +2393,7 @@ class AIBrain:
             r"^\s*(?:everything|all\s+of\s+it|more\s+details?|full\s+details?)\s*[.!?]*$",
         )
         explicit_detail = bool(clean_low) and any(re.search(pat, clean_low) for pat in no_summary_patterns)
+        is_critique_req = AIBrain._is_visual_critique_request(clean_low)
         wants_pdf = bool(clean_low) and bool(re.search(r"\bpdf\b", clean_low))
         is_agent_cmd = bool(clean_low) and bool(re.search(r"(?:^|\s)/agent\b", clean_low))
 
@@ -2382,6 +2407,7 @@ class AIBrain:
         )
         refers_to_recent_img = has_recent_image and (not is_group) and (
             explicit_detail
+            or is_critique_req
             or wants_pdf
             or (bool(clean_low) and bool(visual_followup_re.search(clean_low)))
             or (is_agent_cmd and len(re.sub(r"/agent\b", "", clean_low).strip()) < 24)
@@ -2402,13 +2428,14 @@ class AIBrain:
         )
         fresh_img_detail = is_fresh_image and bool(clean_low) and (
             explicit_detail
+            or is_critique_req
             or wants_pdf
             or is_agent_cmd
             or bool(explicit_solve_re.search(clean_low))
             or ((not is_group) and bool(fresh_img_caption_re.search(clean_low)))
         )
 
-        wants_full_detail = bool(explicit_detail or wants_pdf or fresh_img_detail or is_agent_cmd)
+        wants_full_detail = bool(explicit_detail or wants_pdf or fresh_img_detail or is_agent_cmd or (has_recent_image and (not is_group) and is_critique_req))
         wants_image_rescan = bool((not is_fresh_image) and refers_to_recent_img)
         return wants_full_detail, wants_image_rescan
 
@@ -7701,6 +7728,7 @@ class AIBrain:
         cached_raw_img = None if is_fresh_wa_video else self.get_last_image_cached(chat_name)
         cached_vis_early = None if is_fresh_wa_video else self.get_image_analysis(chat_name)
         has_recent_img = (not is_fresh_wa_video) and bool(cached_raw_img or cached_vis_early)
+        is_critique_req = self._is_visual_critique_request(message)
         wants_full_detail, wants_image_rescan = self._detect_detail_request(
             message,
             quote_text=quote_text or "",
@@ -7851,12 +7879,26 @@ class AIBrain:
                             f"\n[PRIOR HIGH-DETAIL VISUAL MEMORY — VERIFY & REFINE AGAINST THE ATTACHED IMAGE PIXELS; "
                             f"DO NOT DROP OR MISRENAME ITEMS ALREADY ACCURATELY IDENTIFIED]:\n{cached_vis_early}\n"
                         )
+                    critique_block = (
+                        " CRITIQUE & FLAW-DETECTION MODE (HONEST ART/DESIGN/TECH CRITIC — NO BLIND PRAISE!): "
+                        "The user is asking for flaws, mistakes, feedback, or what looks off. DO NOT reflexively reply 'no flaw', 'looks clean', or 'looks sick'. "
+                        "Zoom in mentally across every area of the ACTUAL attached pixels and check strictly for concrete issues: "
+                        "(a) 3D renders/characters/art/edits: anatomy, hands/fingers, face/eyes, proportions, pose/balance/weight, mesh clipping or overlap, floating gear/limbs, bowstring/weapon/tool grip physics & alignment, flat/plastic textures, harsh/inconsistent shadows/lighting, low-res edges, or awkward background; "
+                        "(b) Logos/graphics/UI screenshots: spacing, padding, alignment, typography, readability/contrast, color clashes, glowing borders, cramped/clipped text, outdated styling, visual hierarchy, or typos; "
+                        "(c) Code/math/documents/receipts: wrong steps, logic errors, typos, missing units, or mismatched numbers; "
+                        "(d) Photos/scenes: framing, blur/focus, exposure, lighting, or clutter. "
+                        "Call out the exact visible flaw(s) (where it is + why it looks off + quick concrete fix) in a natural, direct tone — match the prompt's brevity unless they asked for a full breakdown. "
+                        "ZERO HALLUCINATION: If an angle/crop hides part of the subject (e.g. back view hiding the face/hands), state honestly what you can't see from this angle — NEVER invent fake flaws that aren't in the pixels!"
+                        if is_critique_req
+                        else " Also briefly flag any obvious visible mistake, typo, clipping, alignment/contrast bug, or flaw if present (never invent fake flaws)."
+                    )
                     final_context_msg += (
                         " [Photo Attached — EXHAUSTIVE INSPECTION REQUIRED: Look closely at EVERY corner of this image. "
                         "DO NOT summarize, skip, condense, or gloss over anything. "
                         "If it is a real-world scene/photo/art/people/environment: describe the overall setting, foreground, midground, background, every person (appearance, pose, expression, clothing, accessories, actions), every visible object and its placement, lighting/time/weather, colors, textures, mood, and any small signs/text/details. "
                         "If it is a screenshot/UI/chat/logs/document/table: transcribe EVERY readable heading, button, badge, timestamp, username, message, status indicator, command, and footer line verbatim from top to bottom. "
                         "ANTI-GUESSING RULE: If a small card/face has no printed name label and you are NOT 100% sure who it is (e.g. small eFootball player portraits), NEVER confidently guess the wrong player name — state the exact visible rating, position, club/flag badge, and kit color instead, and cross-check every slot so nobody in the Starting XI or bench is skipped. Note that eFootball pack/player-reveal screenshots display UNTRAINED level-1 base ratings before training/boosters — never call a revealed card weak or mid off its base rating alone. "
+                        f"{critique_block} "
                         "FORMAT RULE: Reply directly in clean WhatsApp text unless the user EXPLICITLY asked for a PDF file — ONLY wrap in `[CREATE_PDF: <Title> | <Full Exhaustive Content>]` if they explicitly asked for a PDF.]"
                         f"{prior_vis_ref}"
                     )
@@ -7899,8 +7941,9 @@ class AIBrain:
                     else:
                         step2_rule = (
                             "2. IMMEDIATELY AFTER the closing ']' of [VISUAL_ANALYSIS: ...], on a new line, write ONLY your natural WhatsApp reply as Udo "
-                            "reacting directly to the sharpest/funniest/most important line you just transcribed in [VISUAL_ANALYSIS] "
-                            "(no 'Reply:' label, no narration of UI icons, no dry Captain-Obvious filler; NEVER compare it to an 'old version'/'previous build' unless an earlier image is literally shown in memory above)."
+                            "reacting directly to the sharpest/funniest/most important line or detail you just transcribed in [VISUAL_ANALYSIS] "
+                            "(for 3D renders, logos, UI designs, edits, or work, give an honest sharp reaction — do NOT reflexively glaze with 'looks clean'/'looks sick' if you spotted a real flaw in Flaws/Issues; "
+                            "no 'Reply:' label, no narration of UI icons, no dry Captain-Obvious filler; NEVER compare it to an 'old version'/'previous build' unless an earlier image is literally shown in memory above)."
                         )
                     gaming_card_note = (
                         "EFOOTBALL / GAMING CARD RULE: Pack-opening and player-reveal screens (e.g., eFootball reveals with a 'Skip' button) show "
@@ -7913,7 +7956,7 @@ class AIBrain:
                         f"{gaming_card_note}"
                         "REQUIRED 2-STEP OUTPUT FORMAT (STRICT ORDER):\n"
                         "1. ALWAYS START your output with the hidden visual memory tag (INSPECT ONLY THIS CURRENTLY ATTACHED IMAGE'S PIXELS — NEVER copy theme/colors/labels from earlier [Visual Memory] entries in HISTORY; for UI screenshots, determine light vs dark theme strictly from the actual background color, noting that a 'Dark' toggle button means it is currently LIGHT mode, and a 'Light' toggle button means it is currently DARK mode): "
-                        "[VISUAL_ANALYSIS: Lead IMMEDIATELY with the core content (plus accurate light/dark theme if it is a UI screenshot) — for WhatsApp/DM/SMS chat screenshots, transcribe EVERY visible message bubble word-for-word in chronological order with speaker side (e.g. 'Quoted: \"...\" | Other person (left/grey): \"What the hell is that\" | Sender (right/green): \"...\"') — NEVER summarize away blunt, funny, angry, sarcastic, or dramatic lines; for emails/notifications/docs/receipts, transcribe the exact subject/banner, sender/recipient names, full main message/body text, errors, numbers, and prices verbatim FIRST (DO NOT waste words listing phone status bar time, battery %, signal/Wi-Fi/4G icons, network speed, app toolbar arrows, or bottom navigation buttons unless directly relevant); for real-world photos/scenes, describe the main people, actions, objects, setting, and any visible text clearly.]\n"
+                        "[VISUAL_ANALYSIS: Lead IMMEDIATELY with the core content (plus accurate light/dark theme if it is a UI screenshot) — for WhatsApp/DM/SMS chat screenshots, transcribe EVERY visible message bubble word-for-word in chronological order with speaker side (e.g. 'Quoted: \"...\" | Other person (left/grey): \"What the hell is that\" | Sender (right/green): \"...\"') — NEVER summarize away blunt, funny, angry, sarcastic, or dramatic lines; for emails/notifications/docs/receipts, transcribe the exact subject/banner, sender/recipient names, full main message/body text, errors, numbers, and prices verbatim FIRST (DO NOT waste words listing phone status bar time, battery %, signal/Wi-Fi/4G icons, network speed, app toolbar arrows, or bottom navigation buttons unless directly relevant); for real-world photos/scenes, describe the main people, actions, objects, setting, and any visible text clearly. For any 3D render, logo, design, UI screenshot, drawing, edit, code, or homework, ALWAYS append '| Flaws/Issues: <concrete visible mistakes/defects such as clipping, floating parts, anatomy/grip/pose issues, flat lighting/textures, spacing/alignment/contrast/border flaws, typos, or wrong math — or \'none clearly visible from this angle\' if truly clean>'.]\n"
                         f"{step2_rule}]"
                     )
 
@@ -8800,6 +8843,7 @@ class AIBrain:
             "or web research) on behalf of Project Udo. "
             "Use your Python/Bash sandbox to verify math/physics/accounting/coding results and Google Search/URL fetch "
             "when up-to-date facts are needed. If an image is attached, inspect every corner thoroughly without summarizing. "
+            "When asked for flaws, mistakes, feedback, or critique, inspect the actual pixels critically instead of flattering — call out concrete defects honestly (never invent fake flaws). "
             "OUTPUT RULES: Return ONLY the clean final WhatsApp reply following the prompt's exact persona/length/tags "
             "(preserve `[CREATE_PDF: <Title> | <Full Content>]`, `[ALERT_REPLY: <Alert ID> | <Message>]`, `[CROSS_CHAT_SEND: <Target> | <Message>]`, and `[VISUAL_ANALYSIS: ...]` if instructed). "
             "NEVER mention your sandbox, Python scripts, bash commands, or internal tool calls in the final WhatsApp message."
