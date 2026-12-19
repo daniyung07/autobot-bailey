@@ -1105,9 +1105,7 @@ class HistoryManager:
                     or "[Video Analysis" in ln
                     or "[Video Sent by You" in ln
                     or "[Video Memory]:" in ln
-                    or "[View Once Transcript" in ln
-                    or "[View Once Image Analysis" in ln
-                    or "[View Once Video Analysis" in ln
+                    or "[View Once " in ln
                     or "[Sent PDF Content:" in ln
                     or "[Visual Memory" in ln
                 )

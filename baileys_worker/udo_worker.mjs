@@ -3832,13 +3832,30 @@ async function startSocket() {
             }
           }
 
-          // Identify owner media type thoroughly (photos, voice notes, documents, locations, videos, stickers)
+          // Identify owner media type thoroughly (photos, voice notes, documents, locations, videos, stickers, view-once)
           let ownerMediaType = "";
           let ownerMediaSeconds = 0;
           let ownerMediaFilename = "";
           let downloadKind = "";
+          let ownerVoParsed = null;
           if (isViewOnceWrapper(msg.message)) {
             ownerMediaType = "viewonce";
+            ownerVoParsed = unwrapViewOnceContainer(msg.message);
+            const voInnerType = ownerVoParsed?.mediaType || "";
+            const voInnerMsg = ownerVoParsed?.innerMsg || {};
+            const voCap = String(voInnerMsg.imageMessage?.caption || voInnerMsg.videoMessage?.caption || "").trim();
+            if (voCap && !ownerText) ownerText = voCap;
+            if (voInnerType === "audio") {
+              ownerMediaSeconds = Number(voInnerMsg.audioMessage?.seconds || 0);
+              if (ownerMediaSeconds <= MAX_AUDIO_SECONDS) downloadKind = "audio";
+            } else if (voInnerType === "video") {
+              const voVidObj = voInnerMsg.videoMessage || voInnerMsg.ptvMessage || {};
+              ownerMediaSeconds = Number(voVidObj.seconds || 0);
+              const voBytes = Number(voVidObj.fileLength?.low ?? voVidObj.fileLength ?? 0);
+              if (ownerMediaSeconds <= MAX_VIDEO_SECONDS && voBytes <= MAX_VIDEO_BYTES) downloadKind = "video";
+            } else if (voInnerType === "image") {
+              downloadKind = "image";
+            }
           } else if (content.imageMessage) {
             ownerMediaType = "image";
             downloadKind = "image";
@@ -3888,7 +3905,10 @@ async function startSocket() {
             const locLabel = [outLoc?.name, outLoc?.address].filter(Boolean).join(" - ");
             displayOut = locLabel ? `[Location Shared: ${locLabel}]` : "[Location Shared]";
           } else if (ownerMediaType === "viewonce") {
-            displayOut = "[View Once Sent by You]";
+            const voKind = ownerVoParsed?.mediaType || "media";
+            displayOut = ownerText
+              ? `[View Once Sent by You: ${voKind}] ${ownerText}`
+              : `[View Once Sent by You: ${voKind}]`;
           }
           displayOut = displayOut || "[Media]";
 
@@ -3909,14 +3929,29 @@ async function startSocket() {
             timestamp_epoch: msgTs,
           });
 
-          // Asynchronously download owner's outgoing photo / sticker / video / voice note / document so Python analyzes & records it!
+          // Asynchronously download owner's outgoing photo / sticker / video / voice note / document / view-once so Python analyzes & records it!
           if (downloadKind) {
             (async () => {
               try {
-                const dl = await downloadMessageMediaToDisk(sock, msg, downloadKind);
+                let dl = { ok: false, file_path: "", bytes: 0, is_animated: false };
+                if (ownerMediaType === "viewonce") {
+                  if (rawMsgId) markViewOnceHandled(rawMsgId);
+                  const voRes = await handleViewOnce(sock, msg);
+                  if (voRes?.filePath) {
+                    dl = {
+                      ok: true,
+                      file_path: voRes.filePath,
+                      bytes: voRes.buffer?.length || 0,
+                      is_animated: false,
+                    };
+                  }
+                } else {
+                  dl = await downloadMessageMediaToDisk(sock, msg, downloadKind);
+                }
                 if (dl.ok && dl.file_path) {
                   log(
-                    "Downloaded owner outgoing %s (%s KB) in %s: %s",
+                    "Downloaded owner outgoing %s%s (%s KB) in %s: %s",
+                    ownerMediaType === "viewonce" ? "view-once " : "",
                     downloadKind,
                     ((dl.bytes || 0) / 1024).toFixed(1),
                     outContactName,

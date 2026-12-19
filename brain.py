@@ -1476,10 +1476,11 @@ class AIBrain:
                 )
                 if is_owner:
                     cap_tag = f"(Caption: {caption}) " if caption else ""
+                    owner_tag = str(log_tag or "Video Sent by You").strip()
                     self.history.save_chat(
                         chat_name,
                         "Me",
-                        f"[Video Sent by You {cap_tag}({int(round(dur_s))}s Analysis)]: {full_breakdown[:1400]}",
+                        f"[{owner_tag} {cap_tag}({int(round(dur_s))}s Analysis)]: {full_breakdown[:1400]}",
                     )
                 else:
                     tag_prefix = str(log_tag or "Video Analysis").strip()
@@ -1689,11 +1690,12 @@ class AIBrain:
         try:
             if not chat_name:
                 return ""
+            is_owner_vo = str(media_type or "").strip().lower() == "viewonce"
 
-            # 1. Owner's Outgoing Voice Note -> Gemini Transcribe 1 (separate ASR pool, ~1s)
+            # 1. Owner's Outgoing Voice Note (regular or view-once) -> Gemini Transcribe 1 (separate ASR pool, ~1s)
             if audio_path and os.path.exists(audio_path) and os.path.getsize(audio_path) > 0:
                 aud_kb = os.path.getsize(audio_path) / 1024.0
-                dur_part = f"{int(media_seconds)}s VN · " if int(media_seconds or 0) > 0 else "VN · "
+                dur_part = f"{int(media_seconds)}s {'View Once ' if is_owner_vo else ''}VN · " if int(media_seconds or 0) > 0 else f"{'View Once ' if is_owner_vo else ''}VN · "
                 self.set_usage_context(
                     chat_name=chat_name,
                     sender="You (Manual)",
@@ -1711,28 +1713,30 @@ class AIBrain:
                 t_clean = str((audit or {}).get("transcript") or "").strip()
                 if t_clean and t_clean.lower() != "[unintelligible]":
                     self.set_last_audio(chat_name, audio_path=audio_path, transcript=t_clean, audit=audit)
+                    vn_tag = "View Once Voice Note Sent by You (Transcript)" if is_owner_vo else "Voice Note Sent by You (Transcript)"
                     self.history.save_chat(
                         chat_name,
                         "Me",
-                        f"[Voice Note Sent by You (Transcript)]: {t_clean}",
+                        f"[{vn_tag}]: {t_clean}",
                         quote=quote_text or None,
                         timestamp=ts_str or None,
                     )
-                    print(f"   🎙️ [Owner VN Recorded] '{chat_name}': \"{t_clean[:120]}\"")
-                    summary_parts.append(f"Recorded your VN: \"{t_clean[:70]}\"")
+                    print(f"   🎙️ [Owner {'VO ' if is_owner_vo else ''}VN Recorded] '{chat_name}': \"{t_clean[:120]}\"")
+                    summary_parts.append(f"Recorded your {'view-once ' if is_owner_vo else ''}VN: \"{t_clean[:70]}\"")
                 else:
                     self.set_last_audio(chat_name, audio_path=audio_path)
                     print(f"   ⚠️ [Owner VN] Audio in '{chat_name}' had no clear speech/transcript.")
 
-            # 2. Owner's Outgoing Photo or Sticker -> Pillow Cache + Vision Breakdown
+            # 2. Owner's Outgoing Photo (regular or view-once) or Sticker -> Pillow Cache + Vision Breakdown
             if image_path and os.path.exists(image_path) and os.path.getsize(image_path) > 0:
                 is_owner_sticker = (str(media_type or "").lower() == "sticker") or image_path.lower().endswith(".webp")
                 img_kb = os.path.getsize(image_path) / 1024.0
+                kind_lbl = "Sticker" if is_owner_sticker else ("View Once Photo" if is_owner_vo else "Photo")
                 self.set_usage_context(
                     chat_name=chat_name,
                     sender="You (Manual)",
                     is_group=is_group,
-                    media_info=f"{'Sticker' if is_owner_sticker else 'Photo'} · {img_kb:.1f} KB",
+                    media_info=f"{kind_lbl} · {img_kb:.1f} KB",
                     is_owner_media=True,
                 )
                 pil_img = self.prepare_visual_image(image_path)
@@ -1774,19 +1778,20 @@ class AIBrain:
                     else:
                         desc = self.describe_owner_image(pil_img, caption=caption, chat_name=chat_name)
                         if desc:
-                            self.set_image_analysis(chat_name, desc)
+                            self.set_image_analysis(chat_name, f"View Once sent by You: {desc}" if is_owner_vo else desc)
                             cap_tag = f"(Caption: {caption}) " if caption else ""
+                            photo_tag = "View Once Photo Sent by You" if is_owner_vo else "Photo Sent by You"
                             self.history.save_chat(
                                 chat_name,
                                 "Me",
-                                f"[Photo Sent by You {cap_tag}(Visual Analysis)]: {desc}",
+                                f"[{photo_tag} {cap_tag}(Visual Analysis)]: {desc}",
                                 quote=quote_text or None,
                                 timestamp=ts_str or None,
                             )
-                            print(f"   🖼️ [Owner Photo Recorded] '{chat_name}': {desc[:120]}...")
-                            summary_parts.append(f"Analyzed your photo: {desc[:70]}")
+                            print(f"   🖼️ [Owner {'VO ' if is_owner_vo else ''}Photo Recorded] '{chat_name}': {desc[:120]}...")
+                            summary_parts.append(f"Analyzed your {'view-once ' if is_owner_vo else ''}photo: {desc[:70]}")
 
-            # 2B. Owner's Outgoing Video (<= 60s / <= 16MB) -> FFmpeg Storyboard (Gemma 4) + Audio (Transcribe 1)
+            # 2B. Owner's Outgoing Video (regular or view-once, <= 60s / <= 16MB) -> FFmpeg Storyboard (Gemma 4) + Audio (Transcribe 1)
             if video_path and os.path.exists(video_path) and os.path.getsize(video_path) > 0:
                 vres = self.analyze_whatsapp_video(
                     video_path=video_path,
@@ -1797,9 +1802,11 @@ class AIBrain:
                     is_owner=True,
                     media_seconds=int(media_seconds or 0),
                     is_gif=bool(media_is_animated),
+                    allow_flagship=not is_owner_vo,
+                    log_tag="View Once Video Sent by You" if is_owner_vo else "",
                 )
                 if vres.get("ok") and vres.get("analysis"):
-                    summary_parts.append(f"Analyzed your video: {vres['analysis'][:70]}")
+                    summary_parts.append(f"Analyzed your {'view-once ' if is_owner_vo else ''}video: {vres['analysis'][:70]}")
 
             # 3. Owner's Outgoing Document -> Extract Text & Save to History
             if document_path and os.path.exists(document_path) and os.path.getsize(document_path) > 0:
