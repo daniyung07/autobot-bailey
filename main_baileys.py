@@ -991,6 +991,7 @@ class UdoBaileysProcessor:
                                 sender=caller_name,
                                 incoming_text="[Missed Voice/Video Call]",
                                 reply_kind="missed_call",
+                                reply_reason="Missed call follow-up",
                             )
                         except Exception:
                             pass
@@ -2813,6 +2814,41 @@ class UdoBaileysProcessor:
                     try:
                         sent_id_now = (str(getattr(self.bot, "last_sent_msg_id", "") or "") if logged_kind == "text" else "")
                         target_jid_now = resolved_chat_jid or chat_jid
+                        quote_snip_now = str(m.get("quote") or "").strip().replace("\n", " ")[:240]
+                        if logged_kind == "pdf":
+                            reason_now = "Generated & sent PDF"
+                        elif logged_kind == "reaction":
+                            reason_now = "Emoji reaction"
+                        elif is_group:
+                            if m.get("is_reply_to_me"):
+                                reason_now = "Quoted Udo's message"
+                            elif m.get("mentioned_bot") or self._has_nickname_mention(m.get("text", "")):
+                                reason_now = "Tagged / @mentioned"
+                            elif m.get("audio_path"):
+                                reason_now = "Group voice note"
+                            elif m.get("image_data") is not None:
+                                reason_now = "Group image reply"
+                            elif m.get("video_path"):
+                                reason_now = "Group video reply"
+                            elif "[Sticker]" in str(m.get("text") or ""):
+                                reason_now = "Group sticker reply"
+                            else:
+                                reason_now = "Organic group banter"
+                        else:
+                            if m.get("audio_path"):
+                                reason_now = "Voice note reply"
+                            elif m.get("video_path"):
+                                reason_now = "Video reply"
+                            elif m.get("image_data") is not None:
+                                reason_now = "Image / screenshot reply"
+                            elif "[Sticker]" in str(m.get("text") or ""):
+                                reason_now = "Sticker reply"
+                            elif m.get("document_path"):
+                                reason_now = "Document reply"
+                            elif quote_snip_now:
+                                reason_now = "Quoted message reply"
+                            else:
+                                reason_now = "DM auto-reply"
                         rid = db.add_bot_reply(
                             chat_name=contact,
                             reply_text=logged_reply_text,
@@ -2823,6 +2859,8 @@ class UdoBaileysProcessor:
                             incoming_text=in_preview[:600],
                             reply_kind=logged_kind,
                             sent_msg_id=sent_id_now,
+                            reply_reason=reason_now,
+                            quote_text=quote_snip_now,
                         )
                         repaired_action = ""
                         if logged_kind == "text" and sent_id_now:
@@ -2922,7 +2960,7 @@ class UdoBaileysProcessor:
         ok_d, d_err = self.bot.delete_message(chat_jid, sent_msg_id)
         if ok_d:
             if reply_id:
-                db.mark_bot_reply_deleted(reply_id, auto=True)
+                db.mark_bot_reply_deleted(reply_id, auto=True, reason=f"Auto-Unsent ({reason})")
             record_activity("sys", f"Auto-Undo -> {chat_name}", f"{reason} | Removed: {str(sent_text)[:90]}")
             AdminNotifier.queue_notification(
                 f"🛡️ *Auto-Deleted Rogue Reply* in *{chat_name}*\n"
@@ -3043,8 +3081,8 @@ class UdoBaileysProcessor:
             print(f"   ⚠️ [Rogue Watchdog] Auto-delete failed for #{cand_id} in '{contact}': {d_err}")
             return False
 
-        db.mark_bot_reply_deleted(cand_id, auto=True)
         reason_lbl = str(verdict.get("reason") or callout_reason)
+        db.mark_bot_reply_deleted(cand_id, auto=True, reason=f"Auto-Unsent ({reason_lbl})")
         record_activity(
             "sys",
             f"Auto-Undo -> {contact}",
@@ -4023,11 +4061,16 @@ def _start_callback_and_monitor_server(
                     lim = int((query_params.get("limit") or ["150"])[0] or 150)
                 except Exception:
                     lim = 150
+                try:
+                    after_id_q = int((query_params.get("after_id") or ["0"])[0] or 0)
+                except Exception:
+                    after_id_q = 0
                 replies_list, counts = db.list_bot_replies(
                     limit=lim,
                     scope=scope_q,
                     search=search_q,
                     today_only=today_q,
+                    after_id=after_id_q,
                 )
                 return self._send_json(200, {
                     "ok": True,
@@ -4486,6 +4529,9 @@ def _start_callback_and_monitor_server(
                         "reply_text": str(row.get("reply_text") or "")[:140],
                         "wat_time": str(row.get("wat_time") or ""),
                         "reply_kind": str(row.get("reply_kind") or "text"),
+                        "reply_reason": str(row.get("reply_reason") or ""),
+                        "quote_text": str(row.get("quote_text") or "")[:140],
+                        "status": str(row.get("status") or ""),
                     })
                 return self._send_json(200, {
                     "ok": True,

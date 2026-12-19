@@ -62,16 +62,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cp android-app/app/build/outputs/apk/release/app-release.apk ProjectUdo.apk
-          cp android-app/app/build/outputs/apk/release/app-release.apk ProjectUdo-v1.7.1.apk
+          cp android-app/app/build/outputs/apk/release/app-release.apk ProjectUdo-v1.8.0.apk
           cp android-app/app/build/outputs/apk/release/app-release.apk ProjectBailey-Udo.apk
           if gh release view v1.0.0 >/dev/null 2>&1; then
-            gh release upload v1.0.0 ProjectUdo.apk ProjectUdo-v1.7.1.apk ProjectBailey-Udo.apk --clobber
+            gh release upload v1.0.0 ProjectUdo.apk ProjectUdo-v1.8.0.apk ProjectBailey-Udo.apk --clobber
             gh release edit v1.0.0 \
-              --title "Project Udo Android App v1.7.1 (Harmonized Obsidian Dark Mode)" \
-              --notes "Native Android companion app v1.7.1: Fully harmonized single-temperature Obsidian Dark Mode across all 5 Nano Banana themes — matching glass fills, subtle hairline rims, cohesive text/muted hierarchy, themed secondary/tertiary accents, and pack-matched 24/7 toggle switch."
+              --title "Project Udo Android App v1.8.0 (WhatsApp-Style Quick Reply Alerts)" \
+              --notes "Native Android companion app v1.8.0: Rich WhatsApp-style notifications for every Udo bot reply showing who/which chat, the quoted/incoming message, why Udo replied, and what Udo sent — with inline Quick Reply (RemoteInput), 1-tap Unsend from the notification shade, grouped stacking, and a Bot Reply Alerts toggle with live Test preview."
           else
-            gh release create v1.0.0 ProjectUdo.apk ProjectUdo-v1.7.1.apk ProjectBailey-Udo.apk \
+            gh release create v1.0.0 ProjectUdo.apk ProjectUdo-v1.8.0.apk ProjectBailey-Udo.apk \
               --target main \
-              --title "Project Udo Android App v1.7.1 (Harmonized Obsidian Dark Mode)" \
-              --notes "Native Android companion app v1.7.1: Fully harmonized single-temperature Obsidian Dark Mode across all 5 Nano Banana themes — matching glass fills, subtle hairline rims, cohesive text/muted hierarchy, themed secondary/tertiary accents, and pack-matched 24/7 toggle switch."
+              --title "Project Udo Android App v1.8.0 (WhatsApp-Style Quick Reply Alerts)" \
+              --notes "Native Android companion app v1.8.0: Rich WhatsApp-style notifications for every Udo bot reply showing who/which chat, the quoted/incoming message, why Udo replied, and what Udo sent — with inline Quick Reply (RemoteInput), 1-tap Unsend from the notification shade, grouped stacking, and a Bot Reply Alerts toggle with live Test preview."
           fi

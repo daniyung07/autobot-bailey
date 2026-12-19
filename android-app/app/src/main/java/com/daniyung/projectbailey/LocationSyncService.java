@@ -30,6 +30,7 @@ public class LocationSyncService extends Service implements LocationListener {
     public static final String ACTION_START = "com.daniyung.projectbailey.ACTION_START";
     public static final String ACTION_STOP = "com.daniyung.projectbailey.ACTION_STOP";
     public static final String ACTION_SYNC_NOW = "com.daniyung.projectbailey.ACTION_SYNC_NOW";
+    public static final String ACTION_CHECK_REPLIES = "com.daniyung.projectbailey.ACTION_CHECK_REPLIES";
     public static final String BROADCAST_LOCATION_UPDATED = "com.daniyung.projectbailey.LOCATION_UPDATED";
     public static final String BROADCAST_AUTH_EXPIRED = "com.daniyung.projectbailey.AUTH_EXPIRED";
 
@@ -38,6 +39,7 @@ public class LocationSyncService extends Service implements LocationListener {
     private static final long MIN_TIME_MS = 120_000L;       // 2 minutes
     private static final float MIN_DISTANCE_M = 120.0f;     // 120 meters
     private static final long HEARTBEAT_MS = 15 * 60_000L;  // 15 minute lock-screen catch-up
+    private static final long REPLY_POLL_MS = 12_000L;      // 12s lightweight WhatsApp-style reply check
 
     private LocationManager locationManager;
     private ExecutorService ioExecutor;
@@ -54,6 +56,18 @@ public class LocationSyncService extends Service implements LocationListener {
         }
     };
 
+    private final Runnable replyPollTask = new Runnable() {
+        @Override
+        public void run() {
+            if (Prefs.isLoggedIn(LocationSyncService.this) && Prefs.isTrackingEnabled(LocationSyncService.this)) {
+                if (Prefs.isReplyAlertsEnabled(LocationSyncService.this)) {
+                    ioExecutor.execute(() -> ReplyNotificationHelper.pollAndNotify(LocationSyncService.this));
+                }
+                mainHandler.postDelayed(this, REPLY_POLL_MS);
+            }
+        }
+    };
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -61,6 +75,7 @@ public class LocationSyncService extends Service implements LocationListener {
         ioExecutor = Executors.newSingleThreadExecutor();
         mainHandler = new Handler(Looper.getMainLooper());
         ensureChannel();
+        ReplyNotificationHelper.ensureChannel(this);
     }
 
     @Override
@@ -86,11 +101,16 @@ public class LocationSyncService extends Service implements LocationListener {
         }
         registerLocationListeners();
 
-        boolean forceNow = ACTION_SYNC_NOW.equals(action);
-        requestFreshLocation(forceNow);
+        if (!ACTION_CHECK_REPLIES.equals(action)) {
+            boolean forceNow = ACTION_SYNC_NOW.equals(action);
+            requestFreshLocation(forceNow);
+        }
 
         mainHandler.removeCallbacks(heartbeatTask);
         mainHandler.postDelayed(heartbeatTask, HEARTBEAT_MS);
+
+        mainHandler.removeCallbacks(replyPollTask);
+        mainHandler.post(replyPollTask);
 
         return START_STICKY;
     }
@@ -327,7 +347,10 @@ public class LocationSyncService extends Service implements LocationListener {
     @Override
     public void onDestroy() {
         super.onDestroy();
-        if (mainHandler != null) mainHandler.removeCallbacks(heartbeatTask);
+        if (mainHandler != null) {
+            mainHandler.removeCallbacks(heartbeatTask);
+            mainHandler.removeCallbacks(replyPollTask);
+        }
         if (locationManager != null && listenersRegistered) {
             try { locationManager.removeUpdates(this); } catch (Exception ignored) {}
         }

@@ -363,9 +363,16 @@ class UdoDB:
                             followup_text TEXT DEFAULT '',
                             followed_up_at REAL DEFAULT 0,
                             sent_msg_id TEXT DEFAULT '',
-                            status TEXT DEFAULT ''
+                            status TEXT DEFAULT '',
+                            reply_reason TEXT DEFAULT '',
+                            quote_text TEXT DEFAULT ''
                         )''')
-            for col_name, col_def in (("sent_msg_id", "TEXT DEFAULT ''"), ("status", "TEXT DEFAULT ''")):
+            for col_name, col_def in (
+                ("sent_msg_id", "TEXT DEFAULT ''"),
+                ("status", "TEXT DEFAULT ''"),
+                ("reply_reason", "TEXT DEFAULT ''"),
+                ("quote_text", "TEXT DEFAULT ''"),
+            ):
                 try:
                     c.execute(f"ALTER TABLE bot_replies ADD COLUMN {col_name} {col_def}")
                 except Exception:
@@ -3858,6 +3865,8 @@ class UdoDB:
             "wat_day_key": wat_day_key,
             "sent_msg_id": str(row[13] or "") if len(row) > 13 else "",
             "status": str(row[14] or "") if len(row) > 14 else "",
+            "reply_reason": str(row[15] or "") if len(row) > 15 else "",
+            "quote_text": str(row[16] or "") if len(row) > 16 else "",
         }
 
     def add_bot_reply(
@@ -3872,6 +3881,8 @@ class UdoDB:
         reply_kind: str = "text",
         created_at: float = None,
         sent_msg_id: str = "",
+        reply_reason: str = "",
+        quote_text: str = "",
     ) -> int:
         clean_chat = str(chat_name or "").strip()
         clean_reply = str(reply_text or "").strip()
@@ -3886,6 +3897,8 @@ class UdoDB:
         clean_out = clean_reply[:1600]
         clean_kind = str(reply_kind or "text").strip().lower()[:32] or "text"
         clean_sent_id = str(sent_msg_id or "").strip()[:160]
+        clean_reason = str(reply_reason or "").strip()[:120]
+        clean_quote = str(quote_text or "").strip()[:300]
 
         def op():
             conn = self._connect()
@@ -3897,12 +3910,13 @@ class UdoDB:
                         created_at, chat_name, chat_jid, is_group, sender,
                         incoming_msg_id, incoming_text, reply_text, reply_kind,
                         followed_up, followup_text, followed_up_at,
-                        sent_msg_id, status
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', 0, ?, '')
+                        sent_msg_id, status, reply_reason, quote_text
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', 0, ?, '', ?, ?)
                     """,
                     (
                         now_ts, clean_chat[:140], clean_jid[:140], grp_flag, clean_sender,
                         clean_msg_id, clean_in, clean_out, clean_kind, clean_sent_id,
+                        clean_reason, clean_quote,
                     ),
                 )
                 rid = int(c.lastrowid or 0)
@@ -3940,7 +3954,7 @@ class UdoDB:
                     SELECT id, created_at, chat_name, chat_jid, is_group, sender,
                            incoming_msg_id, incoming_text, reply_text, reply_kind,
                            followed_up, followup_text, followed_up_at,
-                           sent_msg_id, status
+                           sent_msg_id, status, reply_reason, quote_text
                     FROM bot_replies
                     WHERE id = ?
                     """,
@@ -3993,11 +4007,19 @@ class UdoDB:
         except Exception:
             return {"total": 0, "latest_id": 0, "today": 0, "today_dm": 0, "today_group": 0}
 
-    def list_bot_replies(self, limit: int = 120, scope: str = "all", search: str = "", today_only: bool = False):
-        """Returns (replies_list, counts_dict) for the Dashboard Bot Replies Feed (newest first)."""
+    def list_bot_replies(
+        self,
+        limit: int = 120,
+        scope: str = "all",
+        search: str = "",
+        today_only: bool = False,
+        after_id: int = 0,
+    ):
+        """Returns (replies_list, counts_dict) for the Dashboard Bot Replies Feed (newest first unless after_id > 0)."""
         lim = max(1, min(300, int(limit or 120)))
         sc = str(scope or "all").strip().lower()
         q = str(search or "").strip().lower()
+        min_id = max(0, int(after_id or 0))
         wat_tz = timezone(timedelta(hours=1))
         today_key = datetime.now(wat_tz).strftime("%Y-%m-%d")
 
@@ -4005,12 +4027,38 @@ class UdoDB:
             conn = self._connect()
             try:
                 c = conn.cursor()
+                if min_id > 0:
+                    c.execute(
+                        """
+                        SELECT id, created_at, chat_name, chat_jid, is_group, sender,
+                               incoming_msg_id, incoming_text, reply_text, reply_kind,
+                               followed_up, followup_text, followed_up_at,
+                               sent_msg_id, status, reply_reason, quote_text
+                        FROM bot_replies
+                        WHERE id > ?
+                        ORDER BY id ASC
+                        LIMIT ?
+                        """,
+                        (min_id, lim),
+                    )
+                    inc_rows = [it for it in (self._bot_reply_row_to_dict(r) for r in c.fetchall()) if it]
+                    latest_seen = max([it["id"] for it in inc_rows] or [min_id])
+                    return inc_rows, {
+                        "total": len(inc_rows),
+                        "today": len(inc_rows),
+                        "dm": sum(1 for it in inc_rows if not it["is_group"]),
+                        "group": sum(1 for it in inc_rows if it["is_group"]),
+                        "followed_up": sum(1 for it in inc_rows if it["followed_up"]),
+                        "unique_chats_today": len({it["chat_name"].lower() for it in inc_rows}),
+                        "latest_id": latest_seen,
+                    }
+
                 c.execute(
                     """
                     SELECT id, created_at, chat_name, chat_jid, is_group, sender,
                            incoming_msg_id, incoming_text, reply_text, reply_kind,
                            followed_up, followup_text, followed_up_at,
-                           sent_msg_id, status
+                           sent_msg_id, status, reply_reason, quote_text
                     FROM bot_replies
                     ORDER BY created_at DESC, id DESC
                     LIMIT 400
@@ -4056,7 +4104,8 @@ class UdoDB:
                         hay = (
                             f"{item.get('chat_name') or ''} {item.get('sender') or ''} "
                             f"{item.get('incoming_text') or ''} {item.get('reply_text') or ''} "
-                            f"{item.get('followup_text') or ''}"
+                            f"{item.get('followup_text') or ''} {item.get('reply_reason') or ''} "
+                            f"{item.get('quote_text') or ''}"
                         ).lower()
                         if q not in hay:
                             continue
@@ -4070,7 +4119,7 @@ class UdoDB:
         try:
             return self._execute_with_retry(op)
         except Exception:
-            return [], {"total": 0, "today": 0, "dm": 0, "group": 0, "followed_up": 0, "unique_chats_today": 0, "latest_id": 0}
+            return [], {"total": 0, "today": 0, "dm": 0, "group": 0, "followed_up": 0, "unique_chats_today": 0, "latest_id": min_id}
 
     def mark_bot_reply_followed_up(self, reply_id, followup_text: str = "") -> bool:
         try:
@@ -4114,7 +4163,7 @@ class UdoDB:
                     SELECT id, created_at, chat_name, chat_jid, is_group, sender,
                            incoming_msg_id, incoming_text, reply_text, reply_kind,
                            followed_up, followup_text, followed_up_at,
-                           sent_msg_id, status
+                           sent_msg_id, status, reply_reason, quote_text
                     FROM bot_replies
                     WHERE sent_msg_id != '' AND chat_jid != '' AND COALESCE(status, '') NOT IN ('deleted', 'auto_deleted')
                     ORDER BY created_at DESC, id DESC
@@ -4154,7 +4203,7 @@ class UdoDB:
                         SELECT id, created_at, chat_name, chat_jid, is_group, sender,
                                incoming_msg_id, incoming_text, reply_text, reply_kind,
                                followed_up, followup_text, followed_up_at,
-                               sent_msg_id, status
+                               sent_msg_id, status, reply_reason, quote_text
                         FROM bot_replies
                         WHERE chat_jid = ?
                           AND sent_msg_id != ''
@@ -4173,7 +4222,7 @@ class UdoDB:
                         SELECT id, created_at, chat_name, chat_jid, is_group, sender,
                                incoming_msg_id, incoming_text, reply_text, reply_kind,
                                followed_up, followup_text, followed_up_at,
-                               sent_msg_id, status
+                               sent_msg_id, status, reply_reason, quote_text
                         FROM bot_replies
                         WHERE LOWER(chat_name) = LOWER(?)
                           AND sent_msg_id != ''
@@ -4223,18 +4272,25 @@ class UdoDB:
         except Exception:
             return False
 
-    def mark_bot_reply_deleted(self, reply_id, auto: bool = False) -> bool:
+    def mark_bot_reply_deleted(self, reply_id, auto: bool = False, reason: str = "") -> bool:
         try:
             rid = int(reply_id)
         except Exception:
             return False
         new_status = "auto_deleted" if auto else "deleted"
+        clean_reason = str(reason or "").strip()[:120]
 
         def op():
             conn = self._connect()
             try:
                 c = conn.cursor()
-                c.execute("UPDATE bot_replies SET status = ? WHERE id = ?", (new_status, rid))
+                if auto and clean_reason:
+                    c.execute(
+                        "UPDATE bot_replies SET status = ?, reply_reason = ? WHERE id = ?",
+                        (new_status, clean_reason, rid),
+                    )
+                else:
+                    c.execute("UPDATE bot_replies SET status = ? WHERE id = ?", (new_status, rid))
                 ok = c.rowcount > 0
                 conn.commit()
                 return ok

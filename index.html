@@ -8128,6 +8128,10 @@
         const kindTag = kindPillMap[item.reply_kind]
           ? `<span class="badge" style="font-size:0.68rem;">${kindPillMap[item.reply_kind]}</span>`
           : '';
+        const whyText = String(item.reply_reason || '').trim();
+        const whyTag = whyText
+          ? `<span class="badge" style="font-size:0.66rem;opacity:0.86;">${esc(whyText)}</span>`
+          : '';
         const whoTitle = (item.is_group && item.sender && item.sender !== item.chat_name)
           ? `${item.sender} in ${item.chat_name}`
           : (item.chat_name || item.sender || 'Unknown');
@@ -8149,9 +8153,11 @@
              <button type="button" id="br-un-btn-${id}" class="btn btn-danger btn-sm" onclick="unsendBotReplyOnWa(${id})" title="Delete for everyone on WhatsApp">Unsend</button>`
           : '';
 
+        const quoteSnip = String(item.quote_text || '').trim();
         const inText = String(item.incoming_text || '').trim();
-        const inHtml = inText
-          ? `<div class="br-msg-box br-msg-in"><strong>${esc(item.sender || item.chat_name || 'Them')}:</strong> ${esc(inText)}</div>`
+        const quotePrefix = quoteSnip ? `<div style="font-size:0.74rem;opacity:0.78;margin-bottom:0.18rem;">↩ Quoted: ${esc(quoteSnip)}</div>` : '';
+        const inHtml = (inText || quoteSnip)
+          ? `<div class="br-msg-box br-msg-in">${quotePrefix}${inText ? `<strong>${esc(item.sender || item.chat_name || 'Them')}:</strong> ${esc(inText)}` : ''}</div>`
           : '';
         const outHtml = `<div class="br-msg-box br-msg-out"><strong>🤖 Udo sent:</strong> ${esc(item.reply_text || '')}</div>`;
         const fuHtml = (item.followed_up && item.followup_text)
@@ -8172,6 +8178,7 @@
               <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;min-width:0;">
                 <span class="badge ${scopeCls}" style="font-size:0.68rem;">${scopeLbl}</span>
                 ${kindTag}
+                ${whyTag}
                 <strong style="word-break:break-word;">${esc(whoTitle)}</strong>
                 <span class="sub" style="font-size:0.74rem;">${esc(when)}</span>
                 ${statusBadge}

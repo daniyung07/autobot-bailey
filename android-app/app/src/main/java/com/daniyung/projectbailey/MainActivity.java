@@ -31,6 +31,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
@@ -192,7 +193,22 @@ public class MainActivity extends Activity implements SensorEventListener {
     private FrameLayout switchIconBox;
     private ImageView switchIconView;
     private Switch trackingSwitch;
+    private LinearLayout replyAlertsRowView;
+    private FrameLayout replyAlertsIconBox;
+    private ImageView replyAlertsIconView;
+    private Switch replyAlertsSwitch;
+    private TextView replyAlertsTestPill;
     private TextView statusNoteView;
+    private final Handler fgHandler = new Handler(Looper.getMainLooper());
+    private final Runnable fgReplyPollTask = new Runnable() {
+        @Override
+        public void run() {
+            if (Prefs.isLoggedIn(MainActivity.this) && Prefs.isReplyAlertsEnabled(MainActivity.this)) {
+                executor.execute(() -> ReplyNotificationHelper.pollAndNotify(MainActivity.this));
+                fgHandler.postDelayed(this, 15_000L);
+            }
+        }
+    };
 
     // AI Engine & Live Activity Pulse Card
     private TextView monitorJumpPill;
@@ -525,6 +541,24 @@ public class MainActivity extends Activity implements SensorEventListener {
         if (Prefs.isTrackingEnabled(this) && hasFineOrCoarseLocation()) {
             startLocationService(LocationSyncService.ACTION_START);
         }
+        ReplyNotificationHelper.ensureChannel(this);
+        handleNotificationDeepLink(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleNotificationDeepLink(intent);
+    }
+
+    private void handleNotificationDeepLink(Intent intent) {
+        if (intent == null) return;
+        String tab = intent.getStringExtra(ReplyNotificationHelper.EXTRA_OPEN_TAB);
+        if (tab != null && !tab.trim().isEmpty()) {
+            intent.removeExtra(ReplyNotificationHelper.EXTRA_OPEN_TAB);
+            openDashboardSection(tab.trim());
+        }
     }
 
     @Override
@@ -572,11 +606,19 @@ public class MainActivity extends Activity implements SensorEventListener {
         refreshPermissionsChecklist();
         fetchServerLocation();
         fetchMobileOverview();
+        if (replyAlertsSwitch != null) {
+            replyAlertsSwitch.setChecked(Prefs.isReplyAlertsEnabled(this));
+        }
+        fgHandler.removeCallbacks(fgReplyPollTask);
+        if (Prefs.isReplyAlertsEnabled(this)) {
+            fgHandler.post(fgReplyPollTask);
+        }
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        fgHandler.removeCallbacks(fgReplyPollTask);
         if (spatialBackdrop != null) {
             spatialBackdrop.stopAmbientDrift();
         }
@@ -592,6 +634,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     @Override
     protected void onDestroy() {
+        fgHandler.removeCallbacks(fgReplyPollTask);
         if (spatialBackdrop != null) {
             spatialBackdrop.stopAmbientDrift();
         }
@@ -1058,6 +1101,53 @@ public class MainActivity extends Activity implements SensorEventListener {
         trackingSwitch.setChecked(Prefs.isTrackingEnabled(this));
         trackingSwitch.setOnCheckedChangeListener((btn, checked) -> onTrackingToggled(checked));
         switchRowView.addView(trackingSwitch);
+
+        // WhatsApp-style Bot Reply Alerts row (with instant Test preview pill)
+        replyAlertsRowView = new LinearLayout(this);
+        replyAlertsRowView.setOrientation(LinearLayout.HORIZONTAL);
+        replyAlertsRowView.setGravity(Gravity.CENTER_VERTICAL);
+        replyAlertsRowView.setPadding(dp(11), dp(10), dp(11), dp(10));
+        LinearLayout.LayoutParams raLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        raLp.topMargin = dp(8);
+        statusCard.addView(replyAlertsRowView, raLp);
+
+        replyAlertsIconBox = new FrameLayout(this);
+        replyAlertsIconView = new ImageView(this);
+        replyAlertsIconBox.addView(replyAlertsIconView, new FrameLayout.LayoutParams(dp(15), dp(15), Gravity.CENTER));
+        LinearLayout.LayoutParams raibLp = new LinearLayout.LayoutParams(dp(30), dp(30));
+        raibLp.rightMargin = dp(10);
+        replyAlertsRowView.addView(replyAlertsIconBox, raibLp);
+
+        LinearLayout raTextCol = new LinearLayout(this);
+        raTextCol.setOrientation(LinearLayout.VERTICAL);
+        raTextCol.addView(makePrimaryText("Bot Reply Alerts", 13, true));
+        raTextCol.addView(makeMutedText("WhatsApp-style popup: who, quote, why & Quick Reply", 11, false));
+        replyAlertsRowView.addView(raTextCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        replyAlertsTestPill = new TextView(this);
+        replyAlertsTestPill.setText("Test");
+        replyAlertsTestPill.setTextSize(11);
+        replyAlertsTestPill.setTypeface(Typeface.DEFAULT_BOLD);
+        replyAlertsTestPill.setPadding(dp(9), dp(4), dp(9), dp(4));
+        replyAlertsTestPill.setOnClickListener(v -> {
+            if (!hasNotificationsPermission()) {
+                requestNotificationsPermission();
+                Toast.makeText(this, "Allow notifications first, then tap Test again.", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            ReplyNotificationHelper.showTestNotification(this);
+            Toast.makeText(this, "Sent preview alert — pull down shade to try Quick Reply!", Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout.LayoutParams ratpLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ratpLp.rightMargin = dp(6);
+        replyAlertsRowView.addView(replyAlertsTestPill, ratpLp);
+
+        replyAlertsSwitch = new Switch(this);
+        replyAlertsSwitch.setChecked(Prefs.isReplyAlertsEnabled(this));
+        replyAlertsSwitch.setOnCheckedChangeListener((btn, checked) -> onReplyAlertsToggled(checked));
+        replyAlertsRowView.addView(replyAlertsSwitch);
 
         // Sculpted Unified Action Bar
         LinearLayout gpsActions = new LinearLayout(this);
@@ -1982,6 +2072,18 @@ public class MainActivity extends Activity implements SensorEventListener {
             trackingSwitch.setThumbTintList(new ColorStateList(swStates, new int[]{p.green, p.muted}));
             trackingSwitch.setTrackTintList(new ColorStateList(swStates, new int[]{p.greenBorder, p.border}));
         }
+        if (replyAlertsRowView != null) {
+            replyAlertsRowView.setBackground(ThemePalette.rounded(this, p.surfaceAlt, p.border, 13));
+            replyAlertsIconBox.setBackground(ThemePalette.rounded(this, p.tealSoft, p.tealBorder, 9));
+            replyAlertsIconView.setImageDrawable(UdoIcons.of(this, UdoIcons.Icon.ALERTS, 15, p.tealText));
+            replyAlertsTestPill.setTextColor(p.tealText);
+            replyAlertsTestPill.setBackground(ThemePalette.rippleRounded(this, p.tealSoft, p.tealBorder, 999, p.ripple));
+            if (replyAlertsSwitch != null) {
+                int[][] swStates = new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}};
+                replyAlertsSwitch.setThumbTintList(new ColorStateList(swStates, new int[]{p.tealText, p.muted}));
+                replyAlertsSwitch.setTrackTintList(new ColorStateList(swStates, new int[]{p.tealBorder, p.border}));
+            }
+        }
 
         monitorJumpPill.setTextColor(p.violetText);
         monitorJumpPill.setBackground(ThemePalette.rippleRounded(this, p.violetSoft, p.violetBorder, 999, p.ripple));
@@ -2449,6 +2551,9 @@ public class MainActivity extends Activity implements SensorEventListener {
             if (chatName.isEmpty()) chatName = "WhatsApp Chat";
             boolean isGroup = item.optBoolean("is_group", false);
             String replyText = item.optString("reply_text", "").replace("\n", " ").trim();
+            String replyReason = item.optString("reply_reason", "").trim();
+            String quoteText = item.optString("quote_text", "").replace("\n", " ").trim();
+            String replyStatus = item.optString("status", "").trim();
             String watTime = item.optString("wat_time", "").replace(" WAT", "").trim();
 
             LinearLayout row = new LinearLayout(this);
@@ -2505,8 +2610,13 @@ public class MainActivity extends Activity implements SensorEventListener {
                 headLine.addView(timeTv, tmLp);
             }
 
+            String prefix = "auto_deleted".equals(replyStatus) ? "🛡️ Auto-Unsent: " : (!quoteText.isEmpty() ? "↩ " : "");
+            String subSummary = replyText.isEmpty() ? "Replied" : (prefix + replyText);
+            if (!replyReason.isEmpty()) {
+                subSummary = subSummary + " · " + replyReason;
+            }
             TextView bodyTv = new TextView(this);
-            bodyTv.setText(replyText.isEmpty() ? "Replied" : replyText);
+            bodyTv.setText(subSummary);
             bodyTv.setTextColor(p.muted);
             bodyTv.setTextSize(11);
             bodyTv.setSingleLine(true);
@@ -2978,6 +3088,31 @@ public class MainActivity extends Activity implements SensorEventListener {
         showStatusNote("24/7 screen-lock location sync is now ON!");
         if (!hasBackgroundLocation()) {
             Toast.makeText(this, "Open Settings → Reliability Checklist to allow Background Location.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void onReplyAlertsToggled(boolean enabled) {
+        if (!enabled) {
+            Prefs.setReplyAlertsEnabled(this, false);
+            fgHandler.removeCallbacks(fgReplyPollTask);
+            showStatusNote("Bot reply popup alerts paused.");
+            return;
+        }
+        if (!hasNotificationsPermission()) {
+            replyAlertsSwitch.setChecked(false);
+            requestNotificationsPermission();
+            Toast.makeText(this, "Allow notifications to receive Quick Reply alerts.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Prefs.setReplyAlertsEnabled(this, true);
+        ReplyNotificationHelper.ensureChannel(this);
+        fgHandler.removeCallbacks(fgReplyPollTask);
+        fgHandler.post(fgReplyPollTask);
+        if (Prefs.isTrackingEnabled(this) && hasFineOrCoarseLocation()) {
+            startLocationService(LocationSyncService.ACTION_CHECK_REPLIES);
+            showStatusNote("Bot Reply Alerts ON (live even while locked)!");
+        } else {
+            showStatusNote("Bot Reply Alerts ON while app is open — turn on 24/7 Sync for lock-screen delivery.");
         }
     }
 

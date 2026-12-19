@@ -192,4 +192,37 @@ public final class ApiClient {
     public static ApiResult setBotPaused(Context ctx, boolean pause) {
         return request(ctx, "POST", pause ? "/api/pause" : "/api/resume", new JSONObject(), true);
     }
+
+    public static ApiResult getBotRepliesLatest(Context ctx, int limit) {
+        int lim = Math.max(1, Math.min(20, limit));
+        return request(ctx, "GET", "/api/bot-replies?limit=" + lim, null, true);
+    }
+
+    public static ApiResult getBotRepliesAfter(Context ctx, int afterId, int limit) {
+        int lim = Math.max(1, Math.min(30, limit));
+        int minId = Math.max(0, afterId);
+        return request(ctx, "GET", "/api/bot-replies?after_id=" + minId + "&limit=" + lim, null, true);
+    }
+
+    public static ApiResult sendBotReplyFollowUp(Context ctx, int replyId, String text, boolean quote) {
+        try {
+            JSONObject body = new JSONObject();
+            body.put("id", replyId);
+            body.put("text", text == null ? "" : text.trim());
+            body.put("quote", quote);
+            return request(ctx, "POST", "/api/bot-replies/followup", body, true);
+        } catch (Exception e) {
+            return new ApiResult(0, false, null, e.getMessage());
+        }
+    }
+
+    public static ApiResult unsendBotReply(Context ctx, int replyId) {
+        try {
+            JSONObject body = new JSONObject();
+            body.put("id", replyId);
+            return request(ctx, "POST", "/api/bot-replies/unsend", body, true);
+        } catch (Exception e) {
+            return new ApiResult(0, false, null, e.getMessage());
+        }
+    }
 }

@@ -47,6 +47,8 @@ public final class Prefs {
                 .remove("last_sync_ms")
                 .remove("last_lat")
                 .remove("last_lon")
+                .remove("last_notified_reply_id")
+                .remove("reply_cursor_seeded")
                 .putBoolean("tracking_enabled", false)
                 .apply();
     }
@@ -205,5 +207,29 @@ public final class Prefs {
                 ? mode.toLowerCase(java.util.Locale.US)
                 : "subtle";
         sp(ctx).edit().putString("bg_motion", clean).apply();
+    }
+
+    public static boolean isReplyAlertsEnabled(Context ctx) {
+        return sp(ctx).getBoolean("reply_alerts_enabled", true);
+    }
+
+    public static void setReplyAlertsEnabled(Context ctx, boolean enabled) {
+        sp(ctx).edit().putBoolean("reply_alerts_enabled", enabled).apply();
+    }
+
+    public static int getLastNotifiedReplyId(Context ctx) {
+        return sp(ctx).getInt("last_notified_reply_id", 0);
+    }
+
+    public static void setLastNotifiedReplyId(Context ctx, int id) {
+        sp(ctx).edit().putInt("last_notified_reply_id", Math.max(0, id)).apply();
+    }
+
+    public static boolean isReplyCursorSeeded(Context ctx) {
+        return sp(ctx).getBoolean("reply_cursor_seeded", false);
+    }
+
+    public static void setReplyCursorSeeded(Context ctx, boolean seeded) {
+        sp(ctx).edit().putBoolean("reply_cursor_seeded", seeded).apply();
     }
 }
