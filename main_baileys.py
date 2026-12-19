@@ -628,8 +628,8 @@ class UdoBaileysProcessor:
             except Exception as vo_err:
                 print(f"   ⚠️ [View Once Analyze] Error in '{chat_name}': {vo_err}")
 
-            # Trigger daily summary refresh asynchronously if group context grew
-            if is_group and ok:
+            # Trigger daily summary refresh asynchronously only for engaged/active groups (0 AI burn on ignored groups)
+            if is_group and ok and self._is_group_ai_enabled(chat_jid, chat_name, is_archived=bool(is_archived))[0]:
                 self._maybe_compress_chat_history(chat_name, is_group=True)
 
             header = (
@@ -681,6 +681,56 @@ class UdoBaileysProcessor:
 
         threading.Thread(target=_worker, daemon=True).start()
         return True
+
+    def _is_group_ai_enabled(
+        self,
+        group_jid: str,
+        group_name: str,
+        is_restricted: bool = False,
+        is_archived: bool = False,
+    ):
+        """
+        Determines whether a group should trigger background AI analysis (daily summaries,
+        proactive View Once analysis, etc.). Raw text history is always still saved locally (0 tokens).
+        Returns (allowed: bool, reason: str).
+        """
+        if is_archived:
+            return False, "archived"
+        if is_restricted:
+            return False, "announcement_only"
+
+        gp = db.get_group_engagement(group_jid, group_name) or {}
+        mm = str(gp.get("manual_mode") or "auto").strip().lower()
+        owner_msgs = int(gp.get("owner_msgs") or 0)
+
+        if mm == "muted":
+            return False, "muted"
+        if mm == "mentions_only":
+            return False, "mentions_only"
+        if mm == "active":
+            return True, "manual_active"
+
+        try:
+            cr = db.get_contact_rule(name=group_name, jid=group_jid) if hasattr(db, "get_contact_rule") else None
+        except Exception:
+            cr = None
+        if cr:
+            cr_mode = str(cr.get("mode") or "").strip().lower()
+            if cr_mode in ("muted", "observe_only"):
+                return False, f"rule_{cr_mode}"
+            if cr_mode == "vip_instant":
+                return True, "vip_instant"
+
+        if _is_target_group(group_name):
+            return True, "target_group"
+        if owner_msgs <= 0:
+            return False, "zero_engagement"
+
+        score = float(gp.get("learned_score") or 0.0)
+        warm = bool(gp.get("warm_recent", False))
+        if score < 0.30 and not warm:
+            return False, "low_engagement"
+        return True, "engaged"
 
     def _maybe_compress_chat_history(self, chat_name: str, is_group: bool = False):
         if not chat_name or not getattr(self, "brain", None):
@@ -2170,9 +2220,20 @@ class UdoBaileysProcessor:
 
         self.brain.history.backfill_history(contact, history_entries)
 
+        group_ai_ok = True
+        group_ai_reason = "dm"
         if is_group:
-            # Summarize active, quiet, and archived groups asynchronously (Gemma 4 -> Flash-Lite, 24h DB cooldown, 0 flagship burn)
-            self._maybe_compress_chat_history(contact, is_group=True)
+            group_ai_ok, group_ai_reason = self._is_group_ai_enabled(
+                resolved_chat_jid or chat_jid,
+                contact,
+                is_restricted=bool(is_restricted),
+                is_archived=bool(is_archived),
+            )
+            if group_ai_ok:
+                # Summarize engaged/active groups asynchronously (Gemma 4 -> Flash-Lite, 24h DB cooldown, 0 flagship burn)
+                self._maybe_compress_chat_history(contact, is_group=True)
+            else:
+                print(f"   ⏭️ [Group Zero-AI] '{contact}': skipping background analysis ({group_ai_reason}, raw history saved).")
 
         if is_group and is_archived:
             vo_alerted = False
@@ -2233,31 +2294,32 @@ class UdoBaileysProcessor:
             print(f"   🗄️ Group '{contact}' is archived. Saved chat history (no normal analysis, no replies).")
             return
 
-        # Automatically analyze decrypted view-once media in DMs and active groups (0 flagship quota)
-        # so Udo always has context and Admin receives the opened media + breakdown in one alert.
-        for m in msgs_to_process:
-            m_txt = str(m.get("text") or "")
-            m_low = m_txt.lower()
-            m_type = str(m.get("media_type") or "").strip().lower()
-            if (m_type == "viewonce" or "[view once" in m_low) and "[view once forwarded" in m_low:
-                vo_file = str(m.get("view_once_file_path") or "").strip()
-                if vo_file:
-                    vo_cap = re.sub(r"^\[View Once Forwarded[^\]]*\]\s*", "", m_txt, flags=re.IGNORECASE).strip()
-                    if self._dispatch_view_once_analysis_async(
-                        chat_name=contact,
-                        chat_jid=resolved_chat_jid or chat_jid,
-                        sender=m.get("sender") or contact,
-                        msg_id=m.get("id") or "",
-                        vo_file=vo_file,
-                        vo_inner=str(m.get("view_once_inner_type") or "").strip().lower(),
-                        vo_ptt=bool(m.get("view_once_ptt", False)),
-                        caption=vo_cap,
-                        raw_text=str(m.get("raw_text") or m_txt),
-                        is_group=is_group,
-                        is_archived=False,
-                        media_seconds=int(m.get("media_seconds") or 0),
-                    ):
-                        m["vo_handled_async"] = True
+        # Automatically analyze decrypted view-once media in DMs and engaged/active groups (0 flagship quota;
+        # skipped automatically for unengaged/zero-AI/muted/announcement groups).
+        if (not is_group) or group_ai_ok:
+            for m in msgs_to_process:
+                m_txt = str(m.get("text") or "")
+                m_low = m_txt.lower()
+                m_type = str(m.get("media_type") or "").strip().lower()
+                if (m_type == "viewonce" or "[view once" in m_low) and "[view once forwarded" in m_low:
+                    vo_file = str(m.get("view_once_file_path") or "").strip()
+                    if vo_file:
+                        vo_cap = re.sub(r"^\[View Once Forwarded[^\]]*\]\s*", "", m_txt, flags=re.IGNORECASE).strip()
+                        if self._dispatch_view_once_analysis_async(
+                            chat_name=contact,
+                            chat_jid=resolved_chat_jid or chat_jid,
+                            sender=m.get("sender") or contact,
+                            msg_id=m.get("id") or "",
+                            vo_file=vo_file,
+                            vo_inner=str(m.get("view_once_inner_type") or "").strip().lower(),
+                            vo_ptt=bool(m.get("view_once_ptt", False)),
+                            caption=vo_cap,
+                            raw_text=str(m.get("raw_text") or m_txt),
+                            is_group=is_group,
+                            is_archived=False,
+                            media_seconds=int(m.get("media_seconds") or 0),
+                        ):
+                            m["vo_handled_async"] = True
 
         # If owner manually replied AFTER this message arrived, always stop (no double-reply!).
         # If only a prior cooldown timer is still ticking, allow direct group @mentions/replies through.
@@ -3747,9 +3809,12 @@ def _start_callback_and_monitor_server(
                     elif seeded:
                         eff = "active"
                         badge = "Default Active"
+                    elif int(g.get("owner_msgs") or 0) <= 0:
+                        eff = "mentions_only"
+                        badge = "Ignored · 0 AI (Unengaged)"
                     else:
                         eff = "mentions_only"
-                        badge = "Passive (Mentions Only)"
+                        badge = "Low Activity · 0 AI"
                     g["is_seeded"] = seeded
                     g["effective_mode"] = eff
                     g["status_badge"] = badge

@@ -6224,11 +6224,12 @@
       const q = (document.getElementById('group-search')?.value || '').trim().toLowerCase();
       const all = Array.isArray(cachedGroups) ? cachedGroups : [];
       const activeCount = all.filter(g => g.effective_mode === 'active').length;
+      const zeroAiCount = all.filter(g => g.effective_mode !== 'active' && g.effective_mode !== 'muted' && Number(g.owner_msgs || 0) <= 0).length;
       const passiveCount = all.filter(g => g.effective_mode === 'mentions_only').length;
       const mutedCount = all.filter(g => g.effective_mode === 'muted').length;
       if (sumEl) {
         sumEl.textContent = all.length
-          ? `${all.length} group(s): ${activeCount} active · ${passiveCount} passive (mentions only) · ${mutedCount} muted`
+          ? `${all.length} group(s): ${activeCount} active · ${passiveCount} passive (${zeroAiCount} ignored · 0 AI) · ${mutedCount} muted`
           : 'No groups synced yet. Once WhatsApp syncs or receives group messages, they will appear here.';
       }
 
@@ -6248,17 +6249,19 @@
         const eff = g.effective_mode || 'mentions_only';
         const mm = g.manual_mode || 'auto';
         const rowCls = eff === 'active' ? 'is-active' : (eff === 'muted' ? 'is-muted' : '');
-        const badgeCls = eff === 'active' ? 'ok' : (eff === 'muted' ? 'err' : 'blue');
         const ownerMsgs = Number(g.owner_msgs || 0);
+        const isZeroAi = eff !== 'active' && eff !== 'muted' && ownerMsgs <= 0;
+        const badgeCls = eff === 'active' ? 'ok' : (eff === 'muted' ? 'err' : (isZeroAi ? '' : 'blue'));
         const totalMsgs = Number(g.total_msgs || 0);
         const scorePct = Math.round(Number(g.learned_score || 0) * 100);
         const warmNote = g.warm_recent ? ' · active recently' : '';
+        const badgeTitle = isZeroAi ? ' title="0 messages from you — saves raw history only (0 AI calls). Send a message or pick Always Active to enable."' : '';
         return `
           <div class="group-row ${rowCls}">
             <div class="group-info">
               <div class="group-title-line">
                 <span>${esc(g.group_name || g.group_jid)}</span>
-                <span class="badge ${badgeCls}">${esc(g.status_badge || 'Auto')}</span>
+                <span class="badge ${badgeCls}"${badgeTitle}>${esc(g.status_badge || 'Auto')}</span>
               </div>
               <div class="group-stats">You: ${ownerMsgs} msg(s) &middot; Total: ${totalMsgs} &middot; Score: ${scorePct}%${esc(warmNote)}</div>
             </div>
