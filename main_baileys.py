@@ -721,8 +721,9 @@ class UdoBaileysProcessor:
             if cr_mode == "vip_instant":
                 return True, "vip_instant"
 
-        if _is_target_group(group_name):
-            return True, "target_group"
+        live_settings = Config.get_bot_settings(db=db)
+        if not bool(live_settings.get("auto_learn_groups", True)):
+            return False, "auto_learn_off"
         if owner_msgs <= 0:
             return False, "zero_engagement"
 
@@ -2650,7 +2651,7 @@ class UdoBaileysProcessor:
             return
 
         # --- PROCESS VIA dm_logic / group_logic ---
-        is_target_grp = _is_target_group(contact) if is_group else False
+        is_target_grp = False
         live_settings = Config.get_bot_settings(db=db)
         group_profile = db.get_group_engagement(resolved_chat_jid or chat_jid, contact) if is_group else None
         total_in_batch = len(msgs_to_process)
@@ -3790,7 +3791,6 @@ def _start_callback_and_monitor_server(
                 groups_out = []
                 for g in by_jid.values():
                     gname = str(g.get("group_name") or g.get("group_jid") or "")
-                    seeded = _is_target_group(gname)
                     mm = str(g.get("manual_mode") or "auto").lower()
                     score = float(g.get("learned_score") or 0.0)
                     warm = bool(g.get("warm_recent", False))
@@ -3806,16 +3806,13 @@ def _start_callback_and_monitor_server(
                     elif auto_learn_on and (score >= 0.30 or warm):
                         eff = "active"
                         badge = "Learned Active"
-                    elif seeded:
-                        eff = "active"
-                        badge = "Default Active"
                     elif int(g.get("owner_msgs") or 0) <= 0:
                         eff = "mentions_only"
                         badge = "Ignored · 0 AI (Unengaged)"
                     else:
                         eff = "mentions_only"
                         badge = "Low Activity · 0 AI"
-                    g["is_seeded"] = seeded
+                    g["is_seeded"] = False
                     g["effective_mode"] = eff
                     g["status_badge"] = badge
                     groups_out.append(g)

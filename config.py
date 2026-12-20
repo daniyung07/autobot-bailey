@@ -793,14 +793,9 @@ class Config:
     }
 
     # --- TARGETS ---
-    TARGET_GROUPS = [
-        "MCT 202: Group C",
-        "E Football gods (MCT)",
-        "CHATROOM",
-        "CHATROOM...",
-        "THE JUPITERS (🚀🚀🚀)",
-        "🤘🤘👊"
-    ]
+    # Hardcoded target groups removed: active groups are now strictly self-learned
+    # from owner participation (score >= 0.30 or warm_recent) or manually pinned in SQLite.
+    TARGET_GROUPS = []
 
     # --- KEYWORDS & TRIGGERS ---
 

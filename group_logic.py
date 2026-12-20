@@ -246,8 +246,17 @@ def _decide_group_media_curiosity(
     if is_mentioned:
         return True, "MUST", "direct_mention"
 
-    # Never barge into someone else's direct quote-reply thread with unmentioned media
+    # Never barge into someone else's direct quote-reply thread with unmentioned images.
+    # For voice notes in an ACTIVE learned group, allow silent background transcription
+    # (the audio handler below keeps Udo strictly silent — saves context without interrupting).
     if is_quoting_other:
+        if media_type == "audio" and (float(engagement_score or 0.0) >= 0.30 or warm_recent):
+            with _GROUP_PACER_LOCK:
+                entry = _get_group_pacer_entry(group_name)
+                last_dl = float(entry.get("last_media_dl_at", 0.0))
+            if (time.time() - last_dl) >= 10.0:
+                return True, "CURIOUS", "active_group_silent_vn"
+            return False, "SKIP", "active_group_vn_burst_cooldown"
         return False, "SKIP", "quoting_other_member"
 
     caption = re.sub(
@@ -1150,10 +1159,10 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
         vo_file = str(meta.get("view_once_file_path") or "").strip()
         vo_inner = str(meta.get("view_once_inner_type") or "").strip().lower()
         vo_ptt = bool(meta.get("view_once_ptt", False))
+        learned_active_vo = auto_learn_on and (learned_score >= 0.30 or warm_recent)
         is_active_vo_group = bool(
-            is_target_group
-            or manual_mode == "always"
-            or (manual_mode != "quiet" and (warm_recent or learned_score >= 0.45))
+            manual_mode == "active"
+            or (manual_mode == "auto" and learned_active_vo)
         )
         should_deliver_vo = bool(
             is_explicit_mention
@@ -1274,10 +1283,10 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
         is_engaged_group = False
         effective_score = 0.0
     else:
-        # Auto mode: engage if Udo learned you casually chat here (score >= 0.30) OR it's a seeded target group
+        # Auto mode: engage strictly if Udo learned you actively chat here (score >= 0.30 or warm_recent)
         learned_active = auto_learn_on and (learned_score >= 0.30 or warm_recent)
-        is_engaged_group = bool(learned_active or is_target_group)
-        effective_score = max(learned_score, 0.55 if is_target_group else 0.0)
+        is_engaged_group = bool(learned_active)
+        effective_score = learned_score if learned_active else 0.0
 
     if not is_mentioned and not is_engaged_group:
         return None
