@@ -2356,6 +2356,45 @@ class AIBrain:
         return re.sub(r"\s+", " ", txt).strip()
 
     @staticmethod
+    def _detect_own_question_streak(full_history: str) -> tuple[int, list[str]]:
+        """Counts question-like replies among our last 3 outgoing messages in formatted history to break interrogation loops."""
+        if not full_history:
+            return 0, []
+        body = full_history
+        marker = "RECENT CHAT HISTORY"
+        if marker in body:
+            body = body.split(marker, 1)[1]
+            if "\n" in body:
+                body = body.split("\n", 1)[1]
+        own_msgs = []
+        line_re = re.compile(r"^(?:\[[^\]]+\]\s*)*([^:\[\r\n]{1,32}):\s*(.+)$")
+        q_re = re.compile(
+            r"\?"
+            r"|^(?:where|which)\b"
+            r"|^(?:who|why|when|how)\s+(?:did|do|does|are|is|was|were|you|u|else|even|can|could|would|will|should)\b"
+            r"|\b(?:where\s+(?:you|u|did\s+(?:you|u))\s+(?:even\s+)?(?:see|find|get)|which\s+(?:group|chatroom|chat|one|place)|who\s+else\b)",
+            re.IGNORECASE,
+        )
+        for raw_ln in str(body).splitlines():
+            ln = raw_ln.strip()
+            if not ln:
+                continue
+            m = line_re.match(ln)
+            if not m:
+                continue
+            who = m.group(1).strip().lower()
+            if who not in ("me", "you", "bot", "udo"):
+                continue
+            txt = m.group(2).strip()
+            txt = re.sub(r"^\[Quoting:\s*[^\]]*\]\s*", "", txt, flags=re.IGNORECASE).strip()
+            if not txt or txt.startswith("["):
+                continue
+            own_msgs.append(txt)
+        recent = own_msgs[-3:]
+        q_hits = [t for t in recent if q_re.search(t)]
+        return len(q_hits), q_hits
+
+    @staticmethod
     def _is_visual_critique_request(message: str) -> bool:
         """Detects requests asking for flaws, mistakes, defects, bugs, critique, honest feedback, or fixes."""
         clean_low = AIBrain._strip_internal_tags(message).lower()
@@ -7850,7 +7889,15 @@ class AIBrain:
                 image_data = valid_imgs if valid_imgs else None
 
         is_fresh_image = bool(image_data)
-        if is_fresh_image:
+        _msg_low_stk = str(message or "").lower()
+        is_sticker_media = (
+            "[sticker]" in _msg_low_stk
+            and not any(
+                tag in _msg_low_stk
+                for tag in ("[image attached]", "[photo attached]", "[view once")
+            )
+        )
+        if is_fresh_image and not is_sticker_media:
             self.set_last_image(chat_name, image_data, sender=sender, is_owner=False)
 
         clean_user_msg = self._strip_internal_tags(message)
@@ -8044,6 +8091,25 @@ class AIBrain:
                         f"{critique_block} "
                         "FORMAT RULE: Reply directly in clean WhatsApp text unless the user EXPLICITLY asked for a PDF file — ONLY wrap in `[CREATE_PDF: <Title> | <Full Exhaustive Content>]` if they explicitly asked for a PDF.]"
                         f"{prior_vis_ref}"
+                    )
+                elif is_sticker_media:
+                    print("   🎭 Sticker + text burst detected in brain — treating image as reaction sticker/meme (not a real photo).")
+                    stk_step2 = (
+                        "2. IMMEDIATELY AFTER the closing ']' of [VISUAL_ANALYSIS: ...], on a new line, output ONLY `[IGNORE]` (silent background memory inspection)."
+                        if silent_media_only
+                        else (
+                            "2. IMMEDIATELY AFTER the closing ']' of [VISUAL_ANALYSIS: ...], on a new line, write ONLY your short natural WhatsApp reply as Udo "
+                            "answering the sender's ACTUAL TEXT message first while reading the sticker only for vibe/emotion/humor (or `[IGNORE]` if nothing worth adding). "
+                            "No 'Reply:' label, no literal description of the sticker."
+                        )
+                    )
+                    final_context_msg += (
+                        " [Sticker + Text Attached — THIS IMAGE IS A WHATSAPP REACTION STICKER/MEME (e.g. Aki/Pawpaw or reaction meme), NOT A REAL PERSONAL PHOTO! "
+                        "PRIORITIZE replying to the sender's ACTUAL TEXT message above/beside the sticker; use the sticker ONLY to pick up the vibe, joke, sarcasm, or emotion. "
+                        "STRICTLY FORBIDDEN: NEVER treat a sticker like a real throwback photo, NEVER ask 'where did you find this'/'where you even see this'/'which group'/'who sent you this sticker', and NEVER describe the sticker like a camera photo. "
+                        "REQUIRED 2-STEP OUTPUT FORMAT (STRICT ORDER):\n"
+                        "1. Start with: [VISUAL_ANALYSIS: Sticker/meme — <brief factual expression/vibe + any printed text>]\n"
+                        f"{stk_step2}]"
                     )
                 else:
                     print("   👀 Visual photo detected. Feeding directly into unified multimodal reply (exhaustive hidden visual memory).")
@@ -8935,6 +9001,20 @@ class AIBrain:
             "(NEVER use `[CROSS_CHAT_SEND]` for non-admins to ask for money/bank/account/OTP/sensitive info)."
         )
 
+        # Break consecutive interrogation loops (especially on Sticker+Text or lite fallback models)
+        anti_interrogation_instr = ""
+        if (not wants_full_detail) and (not is_coding_or_assignment) and (not is_trivial_greeting):
+            _q_count, _q_samples = self._detect_own_question_streak(full_history)
+            _has_probe_q = any(re.search(r"\b(?:where|which)\b", s, re.IGNORECASE) for s in _q_samples)
+            if _q_count >= 2 or (_q_count >= 1 and (is_sticker_media or _has_probe_q)):
+                _q_preview = "; ".join(f'"{s[:45]}"' for s in _q_samples[-2:])
+                anti_interrogation_instr = (
+                    "**ANTI-INTERROGATION LOCK (MANDATORY):** You already asked a question recently "
+                    f"({_q_preview}). DO NOT ask another question (`where`/`which`/`who`/`what`/`why`/`?`) and DO NOT repeat "
+                    "phrases like 'where you even find'/'which group'/'which chatroom'. "
+                    "Reply with a short declarative statement, playful roast, or chill reaction instead (no question mark) — or `[IGNORE]` if nothing new to add."
+                )
+
         # Compact final language lock repeated at the very bottom of *** INST *** so fast/fallback models (Gemma/Flash-Lite) never drift into Pidgin from old history
         tail_lang_lock = (
             f"**FINAL LANGUAGE RULE (MANDATORY):** Reply {lang_style_hint}."
@@ -8955,6 +9035,7 @@ class AIBrain:
                 "Check Schedule when relevant. Use `[GAME_EXCUSE]` for game challenges, `[GENERAL_EXCUSE]` for non-financial favors; NEVER send excuses for unseen videos/View Once (`[SILENT_ALARM]` only).",
                 unknown_number_instruction.strip(),
                 audio_instr.strip(),
+                anti_interrogation_instr,
                 tail_lang_lock,
             ]
             instr = "\n".join(p for p in instr_parts if p)
@@ -8975,6 +9056,7 @@ class AIBrain:
                     clarity_instr,
                     group_tone_line,
                     audio_instr.strip(),
+                    anti_interrogation_instr,
                     tail_lang_lock,
                 ]
                 instr = "\n".join(p for p in instr_parts if p)
