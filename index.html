@@ -3177,7 +3177,7 @@
               <option value="android">Android Companion (Experimental &middot; Try View-Once Capture)</option>
             </select>
             <button type="button" class="btn btn-sm" onclick="applyCompanionModeReset()">Apply &amp; Refresh QR</button>
-            <span class="sub" style="font-size:0.76rem;flex-basis:100%;margin:0;">WhatsApp blocks View Once media on Standard Web sessions (Udo still detects &amp; alerts Admin). Android Companion tries View Once extraction on personal accounts (<strong>QR Code scan only</strong> &mdash; WhatsApp rejects 8-digit pairing codes in Android mode with <code>400 bad-request</code>; switch back to Standard Web if linking hits 401/516).</span>
+            <span class="sub" style="font-size:0.76rem;flex-basis:100%;margin:0;">WhatsApp blocks View Once media on Standard Web sessions (Udo still detects &amp; alerts Admin). <strong>&ldquo;Android Companion&rdquo; only describes how this bot identifies itself to WhatsApp servers</strong> &mdash; <strong>iPhone (iOS) and Android phones scan the exact same QR code</strong>. (It is <strong>QR Code scan only</strong>; WhatsApp rejects 8-digit pairing codes in Android mode with <code>400 bad-request</code> and rejects WhatsApp Business accounts. Stock Baileys has no iOS companion mode for View Once.)</span>
           </div>
           <div class="pair-grid">
             <div class="pair-box qr-wrap">
@@ -3185,7 +3185,7 @@
               <div id="qr-mode-badge" class="badge" style="margin:0.45rem auto 0.55rem;display:inline-block;font-size:0.76rem;">Active QR: Standard Web</div>
               <img id="qr-img" src="" alt="WhatsApp QR Code" style="display:none;margin:0 auto;" />
               <p id="qr-empty" class="sub">Waiting for QR image from Baileys worker...</p>
-              <p class="sub">WhatsApp &rarr; Linked Devices &rarr; Link a Device</p>
+              <p class="sub">WhatsApp &rarr; Linked Devices &rarr; Link a Device (iPhone/iOS or Android)</p>
             </div>
 
             <div class="pair-box">
@@ -5417,7 +5417,7 @@
       }
       if (mode === 'android') {
         qrBadge.className = 'badge ok';
-        qrBadge.textContent = '📱 Active QR: Android Companion (View-Once Capture)';
+        qrBadge.textContent = '📱 Active QR: Android Companion (View-Once · Scan from iOS or Android)';
       } else {
         qrBadge.className = 'badge';
         qrBadge.textContent = '🌐 Active QR: Standard Web (View-Once Blocked)';
@@ -5433,7 +5433,7 @@
       }
       if (hint) {
         hint.innerHTML = isAndroid
-          ? 'Unavailable in <strong>Android Companion</strong> mode (WhatsApp rejects Android code requests with <code>400 bad-request</code>). Scan the <strong>QR Code</strong> on the left or switch back to <strong>Standard Web</strong>.'
+          ? 'Unavailable in <strong>Android Companion</strong> mode (WhatsApp rejects Android code requests with <code>400 bad-request</code>). Scan the <strong>QR Code</strong> on the left (works on iPhone/iOS &amp; Android) or switch back to <strong>Standard Web</strong>.'
           : 'No second screen needed. Enter your number with country code (e.g. <code>2348012345678</code>).';
       }
     }
@@ -7631,7 +7631,7 @@
               ${dlBtn}
               <button type="button" class="btn btn-sm btn-blue" onclick="forwardStatusToAdmin(${id})">Send to WA</button>
               ${seenBtn}
-              <button type="button" class="btn btn-sm" onclick="deleteSavedStatus(${id})">Delete</button>
+              <button type="button" class="btn btn-sm" onclick="deleteSavedStatus(${id}, this)">Delete</button>
             </div>
           </article>
         `;
@@ -7698,22 +7698,61 @@
       }
     }
 
-    async function deleteSavedStatus(id) {
+    async function deleteSavedStatus(id, btn) {
+      const numId = Number(id);
+      if (!numId) {
+        showToast('Invalid status id');
+        return;
+      }
+      if (btn && btn.disabled) return;
+      const prevLabel = btn ? btn.textContent : 'Delete';
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Deleting...';
+      }
       try {
         const r = await apiFetch('/api/statuses/delete', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id }),
+          body: JSON.stringify({ id: numId }),
         });
         const d = await parseJsonSafe(r);
         if (!r.ok || !d.ok) {
-          showToast(d.error || 'Delete failed');
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = prevLabel;
+          }
+          const errMsg = d.error || d.message || ('Delete failed (HTTP ' + r.status + ')');
+          showStatusesFeedback('', errMsg);
+          showToast(errMsg);
           return;
         }
-        await loadStatuses(true);
+        const idx = statusesCache.findIndex(x => Number(x.id) === numId);
+        const removed = idx >= 0 ? statusesCache[idx] : null;
+        if (idx >= 0) statusesCache.splice(idx, 1);
+        unlockedStatusMediaIds.delete(numId);
+        if (removed && statusCountsCache && typeof statusCountsCache === 'object') {
+          if (typeof statusCountsCache.total === 'number') {
+            statusCountsCache.total = Math.max(0, statusCountsCache.total - 1);
+          } else {
+            statusCountsCache.total = statusesCache.length;
+          }
+          if (removed.media_type && typeof statusCountsCache[removed.media_type] === 'number') {
+            statusCountsCache[removed.media_type] = Math.max(0, statusCountsCache[removed.media_type] - 1);
+          }
+        }
+        showStatusesFeedback('', '');
+        syncStatusSettingsUI(statusSettingsCache);
+        renderStatuses();
         showToast('Status deleted');
       } catch (e) {
-        showToast('Network error deleting status');
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = prevLabel;
+        }
+        const errMsg = 'Network error deleting status';
+        showStatusesFeedback('', errMsg);
+        showToast(errMsg);
       }
     }
 
