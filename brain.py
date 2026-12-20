@@ -2791,10 +2791,34 @@ class AIBrain:
         else:
             return txt
 
+        # 1. Run lossless deterministic cleanup FIRST (0ms, 0 API tokens, zero hallucination on 'na'/'o'/'sha'/'check am'/etc.)
+        det = txt
+        det = re.sub(r"\bna\s+true\s+talk\s+you\s+yarn(?:\s+so)?(?:\s+sha)?\b", "thats actually true", det, flags=re.IGNORECASE)
+        det = re.sub(r"\b(?:check|verify|leave|send|see|run|drop|fix|read|open)\s+am\b", lambda m: f"{m.group(0).split()[0]} it", det, flags=re.IGNORECASE)
+        det = re.sub(r"\bmake\s+i\s+", "let me ", det, flags=re.IGNORECASE)
+        det = re.sub(r"\bmake\s+we\s+", "lets ", det, flags=re.IGNORECASE)
+        det = re.sub(r"\byou\s+go\s+fit\b", "youll be able to", det, flags=re.IGNORECASE)
+        det = re.sub(r"\bno\s+wahala\b", "no problem", det, flags=re.IGNORECASE)
+        det = re.sub(r"\bmad\s+o+\b", "crazy", det, flags=re.IGNORECASE)
+        det = re.sub(r"\bwild\s+o+\b", "wild", det, flags=re.IGNORECASE)
+        det = re.sub(r"\bcrazy\s+o+\b", "crazy", det, flags=re.IGNORECASE)
+        det = re.sub(r"\bwhose\s+([a-z0-9'\s]{1,18}?)\s+be\s+that\b", r"whose \1 is that", det, flags=re.IGNORECASE)
+        det = re.sub(r"\bno\s+dey\b", "dont", det, flags=re.IGNORECASE)
+        det = re.sub(r"\bi\s+no\s+fit\b", "i cant", det, flags=re.IGNORECASE)
+        det = re.sub(r"\b(?:abeg|sha|sef)\b", "", det, flags=re.IGNORECASE)
+        det = re.sub(r"^\s*omo[,!\s]+", "", det, flags=re.IGNORECASE)
+        det = re.sub(r"\s+(?:o+|na|nah)([!?.]*)$", r"\1", det, flags=re.IGNORECASE)
+        det = re.sub(r"\s{2,}", " ", det).strip(" ,")
+        if det and det != txt and not reply_has_pidgin_leak(det, strict_no_pidgin=strict_lock):
+            print(f"   🛡️ [English Mirror Guard] Cleaned {guard_reason} '{txt[:65]}' -> '{det[:65]}'")
+            return det
+
+        # 2. Only call LLM rewrite when complex Pidgin still remains after deterministic cleanup
         rewrite_prompt = (
             "Rewrite this short WhatsApp reply into natural, relaxed 100% clean casual English (lowercase, Gen-Z student vibe).\n"
             "STRICT RULES:\n"
             "- Keep the EXACT same meaning, tone, and short length.\n"
+            "- DO NOT invent new words, opinions, judgments, or extra details not in Original (never turn a plain phrase into 'was wild', etc.).\n"
             "- ZERO Nigerian Pidgin words (no 'dey', 'na', 'nah', 'wey', 'be that', 'mad o', 'abeg', 'omo', 'sha', 'sef', 'yarn', 'check am', 'you go fit', 'no be', 'carry last', 'no fit', trailing 'o').\n"
             "- No 'lol' or 'lmao'. No ending period. Output ONLY the rewritten text, nothing else.\n\n"
             f"Original: {txt}"
@@ -2814,24 +2838,6 @@ class AIBrain:
         except Exception:
             pass
 
-        # Deterministic clean fallback for common Pidgin leaks if LLM rewrite is unavailable
-        det = txt
-        det = re.sub(r"\bna\s+true\s+talk\s+you\s+yarn(?:\s+so)?(?:\s+sha)?\b", "thats actually true", det, flags=re.IGNORECASE)
-        det = re.sub(r"\b(?:check|verify|leave|send|see|run|drop|fix|read|open)\s+am\b", lambda m: f"{m.group(0).split()[0]} it", det, flags=re.IGNORECASE)
-        det = re.sub(r"\bmake\s+i\s+", "let me ", det, flags=re.IGNORECASE)
-        det = re.sub(r"\bmake\s+we\s+", "lets ", det, flags=re.IGNORECASE)
-        det = re.sub(r"\byou\s+go\s+fit\b", "youll be able to", det, flags=re.IGNORECASE)
-        det = re.sub(r"\bno\s+wahala\b", "no problem", det, flags=re.IGNORECASE)
-        det = re.sub(r"\bmad\s+o+\b", "crazy", det, flags=re.IGNORECASE)
-        det = re.sub(r"\bwild\s+o+\b", "wild", det, flags=re.IGNORECASE)
-        det = re.sub(r"\bcrazy\s+o+\b", "crazy", det, flags=re.IGNORECASE)
-        det = re.sub(r"\bwhose\s+([a-z0-9'\s]{1,18}?)\s+be\s+that\b", r"whose \1 is that", det, flags=re.IGNORECASE)
-        det = re.sub(r"\bno\s+dey\b", "dont", det, flags=re.IGNORECASE)
-        det = re.sub(r"\bi\s+no\s+fit\b", "i cant", det, flags=re.IGNORECASE)
-        det = re.sub(r"\b(?:abeg|sha|sef)\b", "", det, flags=re.IGNORECASE)
-        det = re.sub(r"^\s*omo[,!\s]+", "", det, flags=re.IGNORECASE)
-        det = re.sub(r"\s+(?:o+|na|nah)([!?.]*)$", r"\1", det, flags=re.IGNORECASE)
-        det = re.sub(r"\s{2,}", " ", det).strip(" ,")
         if det and det != txt:
             print(f"   🛡️ [English Mirror Guard] Cleaned {guard_reason} '{txt[:65]}' -> '{det[:65]}'")
             return det

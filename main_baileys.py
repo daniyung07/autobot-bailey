@@ -2369,6 +2369,15 @@ class UdoBaileysProcessor:
             first_msg = msgs_to_process[0].copy()
             first_msg["burst_count"] = len(msgs_to_process)
             combined_texts = []
+            def _is_stk_msg(item):
+                mt = str(item.get("media_type") or "").lower()
+                ip = os.path.basename(str(item.get("image_path") or "")).lower()
+                tx = str(item.get("text") or "").strip().lower()
+                return mt == "sticker" or ip.startswith("stk_") or tx == "[sticker]"
+            has_real_photo_data = False
+            has_real_image_tag = any("[image attached]" in str(x.get("text") or "").lower() for x in msgs_to_process)
+            if first_msg.get("image_data") and not _is_stk_msg(first_msg):
+                has_real_photo_data = True
             for m in msgs_to_process:
                 t = m.get("text", "").strip()
                 if t:
@@ -2376,8 +2385,14 @@ class UdoBaileysProcessor:
                 if m.get("location"):
                     first_msg["location"] = m["location"]
                 if m.get("image_data"):
-                    first_msg["image_data"] = m["image_data"]
-                    first_msg["image_path"] = m["image_path"]
+                    m_is_stk = _is_stk_msg(m)
+                    if not m_is_stk:
+                        first_msg["image_data"] = m["image_data"]
+                        first_msg["image_path"] = m["image_path"]
+                        has_real_photo_data = True
+                    elif (not has_real_photo_data) and (not has_real_image_tag):
+                        first_msg["image_data"] = m["image_data"]
+                        first_msg["image_path"] = m["image_path"]
                 if m.get("document_path"):
                     first_msg["document_path"] = m["document_path"]
                 if m.get("audio_path"):
@@ -2403,6 +2418,9 @@ class UdoBaileysProcessor:
                 if m.get("id"):
                     first_msg["id"] = m["id"]
                     first_msg["element"] = m["id"]
+            if has_real_image_tag and not has_real_photo_data and first_msg.get("image_data") and _is_stk_msg(first_msg):
+                first_msg["image_data"] = None
+                first_msg["image_path"] = ""
             first_msg["text"] = "\n".join(combined_texts)
             msgs_to_process = [first_msg]
             print(f"   📦 Collapsed {first_msg['burst_count']} DM messages into 1 unified prompt.")
