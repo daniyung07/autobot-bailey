@@ -7717,7 +7717,7 @@ class AIBrain:
                 "Below are TODAY'S messages from this WhatsApp chat (including any voice note transcripts, "
                 "video analyses, view-once media analyses, and photo breakdowns).\n"
                 "Write ONE concise factual paragraph capturing:\n"
-                "- Key topics, decisions, plans, promises, money/amounts, dates, and pending questions\n"
+                "- Key topics, decisions, plans, promises, money/amounts, dates, and pending questions — ALWAYS name WHO actually bought, paid, sent, promised, received, or manages/owns each item (e.g. 'Oselukwue manages the Google Family plan', NEVER passive 'bought/paid for 14k' without the actor)\n"
                 "- Important facts learned about people\n"
                 "- Key details from `[Voice Note Transcript]`, `[Video Analysis]`, `[Video Memory]`, "
                 "`[View Once Transcript]`, `[View Once Image Analysis]`, `[View Once Video Analysis]`, and `[Visual Memory]`\n"
@@ -8548,9 +8548,35 @@ class AIBrain:
         connected_context = ""
         if (is_dm or is_must_reply or group_engaged) and not is_trivial_greeting:
             try:
+                cc_query = f"{quote_text or ''} {clean_user_msg}".strip()
+                # Carry over active topic on short or pronoun follow-ups (e.g. "Are you the one that bought it" without swipe-reply)
+                if len(clean_user_msg.split()) <= 14 or re.search(
+                    r"\b(?:it|that|this|he|she|they|them|him|her|one|same|there|am)\b",
+                    low_msg,
+                ):
+                    hist_tail_src = (
+                        full_history.split("RECENT CHAT HISTORY", 1)[-1].split("\n", 1)[-1]
+                        if (full_history and "RECENT CHAT HISTORY" in full_history)
+                        else (full_history or "")
+                    )
+                    topic_bits = []
+                    cur_norm = clean_user_msg.strip().lower()
+                    for hln in hist_tail_src.splitlines():
+                        hln_s = hln.strip()
+                        if not hln_s or hln_s.startswith("***") or hln_s.endswith("***") or hln_s == "No recent history.":
+                            continue
+                        stripped = re.sub(r"^\[[^\]]+\]\s*", "", hln_s)
+                        stripped = re.sub(r"^[^:\[]{1,42}(?:\s*\[[^\]]*\])?:\s*", "", stripped).strip()
+                        if not stripped or stripped.lower() == cur_norm:
+                            continue
+                        topic_bits.append(stripped[:90])
+                    if topic_bits:
+                        carryover = " ".join(topic_bits[-4:])[:280].strip()
+                        if carryover:
+                            cc_query = f"{cc_query} {carryover}".strip()
                 connected_context = self.history.get_connected_chat_context(
                     chat_name,
-                    query_text=f"{quote_text or ''} {clean_user_msg}",
+                    query_text=cc_query,
                     sender=sender,
                     is_group=is_group,
                 )
@@ -8837,7 +8863,10 @@ class AIBrain:
             "If the user points out a mistake or correction in your previous reply/list/PDF (e.g. 'you missed X', 'X not Y', 'they are in the main 11', 'where you failed'), "
             "check HISTORY & PDF memory, own what you got wrong directly in 1 short human line, and NEVER blindly agree with the wrong item or act clueless. "
             "CRITICAL ANTI-BLUFF: NEVER claim to remember an unshown 'previous build', 'old version', earlier screenshot, or past bug (like 'broken navigation tabs', 'overlapping tabs', 'glitching') unless literally present in HISTORY or visual memory above. "
-            "If asked to compare with something not provided (or asked 'which old one?' / 'how?' about a claim not backed by context), do NOT invent details or double down — own it straight in 1 casual line ('my bad i was guessing, only saw this one' / 'send the old one so i can compare')."
+            "If asked to compare with something not provided (or asked 'which old one?' / 'how?' about a claim not backed by context), do NOT invent details or double down — own it straight in 1 casual line ('my bad i was guessing, only saw this one' / 'send the old one so i can compare'). "
+            "ACTOR & OWNERSHIP CHECK: When asked who bought, paid for, sent, manages, owns, or did something (e.g. 'are you the one that bought it?'), NEVER reflexively claim 'yeah i bought it myself' just because you roleplay Daniel. "
+            "Check WHO actually bought/paid/sent it or is named as manager/sender in HISTORY & CROSS-CHAT (e.g. family manager, receipt sender, screenshot owner) — name that exact person if shown, or say you're not sure if unclear. "
+            "NEVER guess a day/date (like 'Thursday') unless timestamps or logs explicitly show it."
         )
 
         is_coding_or_assignment = self._is_coding_or_assignment(

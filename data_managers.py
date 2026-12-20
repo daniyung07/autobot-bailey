@@ -717,7 +717,13 @@ class HistoryManager:
             "opay": ("receipt", "transfer", "ngn", "₦", "amount", "successful", "account"),
             "aza": ("account", "opay", "palmpay", "moniepoint", "kuda", "bank", "transfer", "receipt"),
             "card": ("expired", "payment", "google", "plan", "pay", "transfer"),
-            "plan": ("google", "family", "pro", "storage", "ngn", "14,250", "28,500", "invitation"),
+            "plan": ("google", "gemini", "family", "manager", "pro", "storage", "ngn", "14,250", "28,500", "invitation"),
+            "gemini": ("google", "plan", "pro", "family", "manager", "storage", "14,250", "28,500", "invitation"),
+            "subscription": ("plan", "google", "gemini", "family", "manager", "paid", "receipt", "ngn", "renew"),
+            "buy": ("bought", "paid", "payment", "receipt", "transfer", "ngn", "₦", "amount", "plan", "price", "manager"),
+            "bought": ("buy", "paid", "payment", "receipt", "transfer", "ngn", "₦", "amount", "plan", "price", "manager"),
+            "purchase": ("bought", "buy", "paid", "payment", "receipt", "transfer", "ngn", "₦", "plan", "manager"),
+            "purchased": ("bought", "buy", "paid", "payment", "receipt", "transfer", "ngn", "₦", "plan", "manager"),
             "email": ("gmail", "family", "invitation", "google", "account"),
             "gmail": ("email", "family", "invitation", "google", "account"),
             "family": ("google", "invitation", "email", "plan", "oselukwue", "david", "joseph"),
@@ -759,7 +765,7 @@ class HistoryManager:
                         seen_sem.add(ex)
                         semantic_tokens.append(ex)
         is_money_query = any(
-            k in q_low_full for k in ("money", "cash", "pay", "paid", "transfer", "receipt", "opay", "alert", "aza", "14k", "14000", "14,000", "owe", "refund", "balance")
+            k in q_low_full for k in ("money", "cash", "pay", "paid", "buy", "bought", "purchase", "purchased", "subscribed", "transfer", "receipt", "opay", "alert", "aza", "14k", "14000", "14,000", "owe", "refund", "balance")
         ) or bool(re.search(r"\b(?:send|sent)\b", q_low_full) and any(k in q_low_full for k in ("money", "cash", "am", "nko", "pay", "alert", "receipt")))
 
         other_files = []
