@@ -1528,6 +1528,198 @@
       padding: 0 0.15rem;
     }
 
+    .status-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.55rem;
+      margin-top: 0.65rem;
+    }
+
+    .status-filter-group {
+      display: flex;
+      gap: 0.42rem;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .status-sort-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.32rem;
+      flex-wrap: wrap;
+    }
+
+    .status-sort-label {
+      font-size: 0.72rem;
+      color: var(--muted);
+      font-weight: 600;
+      margin-right: 0.1rem;
+    }
+
+    .status-users-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+      gap: 0.6rem;
+      margin-top: 0.85rem;
+    }
+
+    .status-user-row {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 0.72rem;
+      padding: 0.74rem 0.86rem;
+      border-radius: 14px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      text-align: left;
+      cursor: pointer;
+      font: inherit;
+      transition: transform 0.16s ease, border-color 0.2s ease, background-color 0.2s ease;
+    }
+
+    .status-user-row:hover {
+      border-color: var(--green-border);
+      background: var(--surface-solid);
+      transform: translateY(-1px);
+    }
+
+    .status-user-row:active {
+      transform: scale(0.985);
+    }
+
+    .status-user-avatar {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      background: var(--green-soft);
+      border: 1px solid var(--green-border);
+      color: var(--green);
+      font-weight: 800;
+      font-size: 0.86rem;
+      letter-spacing: 0.02em;
+    }
+
+    .status-user-main {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .status-user-name {
+      font-weight: 700;
+      font-size: 0.92rem;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .status-user-meta {
+      font-size: 0.74rem;
+      color: var(--muted);
+      margin-top: 0.12rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .status-user-right {
+      display: flex;
+      align-items: center;
+      gap: 0.42rem;
+      flex-shrink: 0;
+    }
+
+    .status-user-chev {
+      font-size: 1.15rem;
+      line-height: 1;
+      color: var(--muted);
+    }
+
+    .status-user-header {
+      display: flex;
+      align-items: center;
+      gap: 0.72rem;
+      flex-wrap: wrap;
+      margin-top: 0.85rem;
+      padding: 0.68rem 0.82rem;
+      border-radius: 14px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+    }
+
+    .status-user-header-info {
+      flex: 1;
+      min-width: 140px;
+    }
+
+    .status-deferred-media {
+      width: 100%;
+      min-height: 180px;
+      border: 0;
+      background: linear-gradient(145deg, rgba(8, 18, 24, 0.92), rgba(14, 42, 38, 0.88));
+      color: #f4fdf9;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 0.55rem;
+      padding: 1.25rem 1rem;
+      cursor: pointer;
+      font: inherit;
+      transition: filter 0.18s ease, transform 0.16s ease;
+    }
+
+    .status-deferred-media:hover {
+      filter: brightness(1.08);
+    }
+
+    .status-deferred-media:active {
+      transform: scale(0.99);
+    }
+
+    .status-play-circle {
+      width: 56px;
+      height: 56px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.35rem;
+      background: rgba(255, 255, 255, 0.16);
+      border: 1.5px solid rgba(255, 255, 255, 0.38);
+      backdrop-filter: blur(8px);
+      padding-left: 3px;
+    }
+
+    .status-deferred-audio {
+      width: 100%;
+      background: transparent;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.55rem;
+      padding: 0.65rem 0.8rem;
+      border-radius: 10px;
+      cursor: pointer;
+      font: inherit;
+      font-weight: 600;
+      font-size: 0.84rem;
+      border: 1px solid var(--border-strong);
+    }
+
+    .status-deferred-audio:hover {
+      background: var(--surface-solid);
+    }
+
     .status-grid {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
@@ -3648,16 +3840,23 @@
           <input type="text" id="st-search" placeholder="Search by contact name, number, or caption..." oninput="renderStatuses()" />
         </div>
 
-        <div style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-top:0.65rem;">
-          <button type="button" id="st-flt-all" class="btn btn-sm btn-primary" onclick="setStatusFilter('all')">All</button>
-          <button type="button" id="st-flt-image" class="btn btn-sm" onclick="setStatusFilter('image')">Photos</button>
-          <button type="button" id="st-flt-video" class="btn btn-sm" onclick="setStatusFilter('video')">Videos</button>
-          <button type="button" id="st-flt-audio" class="btn btn-sm" onclick="setStatusFilter('audio')">Audio</button>
-          <button type="button" id="st-flt-text" class="btn btn-sm" onclick="setStatusFilter('text')">Text</button>
+        <div class="status-toolbar">
+          <div class="status-filter-group">
+            <button type="button" id="st-flt-all" class="btn btn-sm btn-primary" onclick="setStatusFilter('all')">All</button>
+            <button type="button" id="st-flt-image" class="btn btn-sm" onclick="setStatusFilter('image')">Photos</button>
+            <button type="button" id="st-flt-video" class="btn btn-sm" onclick="setStatusFilter('video')">Videos</button>
+            <button type="button" id="st-flt-audio" class="btn btn-sm" onclick="setStatusFilter('audio')">Audio</button>
+            <button type="button" id="st-flt-text" class="btn btn-sm" onclick="setStatusFilter('text')">Text</button>
+          </div>
+          <div id="st-sort-wrap" class="status-sort-wrap" role="group" aria-label="Sort contacts">
+            <span class="status-sort-label">Sort:</span>
+            <button type="button" id="st-sort-name" class="btn btn-sm btn-primary" onclick="setStatusSort('name')">A&ndash;Z</button>
+            <button type="button" id="st-sort-latest" class="btn btn-sm" onclick="setStatusSort('latest')">Latest</button>
+          </div>
         </div>
 
-        <div id="statuses-grid" class="status-grid">
-          <div class="empty-box" style="grid-column:1 / -1;">No saved statuses yet.</div>
+        <div id="statuses-grid">
+          <div class="empty-box" style="margin-top:0.85rem;">No saved statuses yet.</div>
         </div>
       </section>
     </div>
@@ -4608,18 +4807,23 @@
     function getCurrentNavState() {
       const inboxLayout = document.getElementById('inbox-layout');
       const threadOpen = activeTab === 'inbox' && Boolean(inboxLayout && inboxLayout.classList.contains('thread-open') && activeInboxChat);
+      const stUserOpen = activeTab === 'statuses' && Boolean(selectedStatusUserKey);
       return {
         tab: activeTab || 'monitor',
         sub: activeTab === 'settings' ? (activeSettingsSection || 'device') : '',
         inboxChat: threadOpen ? String(activeInboxChat || '') : '',
         inboxJid: threadOpen ? String(activeInboxJid || '') : '',
         inboxIsGroup: threadOpen ? Boolean(activeInboxIsGroup) : false,
+        statusUser: stUserOpen ? String(selectedStatusUserKey || '') : '',
       };
     }
 
     function navStatesEqual(a, b) {
       if (!a || !b) return false;
-      return a.tab === b.tab && (a.sub || '') === (b.sub || '') && (a.inboxChat || '') === (b.inboxChat || '');
+      return a.tab === b.tab
+        && (a.sub || '') === (b.sub || '')
+        && (a.inboxChat || '') === (b.inboxChat || '')
+        && (a.statusUser || '') === (b.statusUser || '');
     }
 
     function pushNavHistoryStep(prevState, nextState) {
@@ -6951,6 +7155,83 @@
       status_watch_contacts: [],
     };
     let statusFilterType = 'all';
+    let statusSortMode = 'name'; // 'name' (A–Z) | 'latest'
+    let selectedStatusUserKey = '';
+    const unlockedStatusMediaIds = new Set();
+
+    function getStatusUserKey(item) {
+      return String(item?.sender_name || item?.sender_phone || item?.sender_jid || 'Unknown').trim().toLowerCase();
+    }
+
+    function getStatusUserDisplay(item) {
+      return String(item?.sender_name || item?.sender_phone || item?.sender_jid || 'Unknown').trim();
+    }
+
+    function statusAlphaSortKey(name) {
+      const s = String(name || '').trim();
+      const stripped = s.replace(/^[^a-zA-Z0-9]+/, '').trim();
+      return (stripped || s).toLowerCase();
+    }
+
+    function getStatusInitials(name) {
+      const cleaned = String(name || '').replace(/·.*$/, '').replace(/[^a-zA-Z0-9\s]/g, ' ').trim();
+      const parts = cleaned.split(/\s+/).filter(Boolean);
+      if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+      if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+      return '?';
+    }
+
+    function formatStatusBytes(bytes) {
+      const b = Number(bytes || 0);
+      if (!b || b <= 0) return '';
+      if (b < 1024 * 1024) return `${Math.max(1, Math.round(b / 1024))} KB`;
+      return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+    }
+
+    function formatStatusDuration(sec) {
+      const s = Math.max(0, Math.round(Number(sec || 0)));
+      if (!s) return '';
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return `${m}:${String(r).padStart(2, '0')}`;
+    }
+
+    function groupStatusesByUser(items) {
+      const map = new Map();
+      for (const item of (items || [])) {
+        const key = getStatusUserKey(item);
+        const name = getStatusUserDisplay(item);
+        const phone = String(item?.sender_phone || '').trim();
+        const ts = Number(item?.status_ts || item?.created_at || 0);
+        if (!map.has(key)) {
+          map.set(key, {
+            key,
+            displayName: name,
+            phone,
+            items: [],
+            counts: { total: 0, image: 0, video: 0, audio: 0, text: 0 },
+            latestTs: 0,
+            latestWhen: '',
+            hasStealth: false,
+            allSeen: true,
+          });
+        }
+        const g = map.get(key);
+        if (!g.phone && phone) g.phone = phone;
+        g.items.push(item);
+        g.counts.total += 1;
+        if (item.media_type in g.counts) g.counts[item.media_type] += 1;
+        if (!item.viewed_by_bot) {
+          g.hasStealth = true;
+          g.allSeen = false;
+        }
+        if (ts >= g.latestTs) {
+          g.latestTs = ts;
+          g.latestWhen = [item.wat_date, item.wat_time].filter(Boolean).join(' · ');
+        }
+      }
+      return Array.from(map.values());
+    }
 
     function showStatusesFeedback(okMsg, errMsg) {
       const okEl = document.getElementById('statuses-ok');
@@ -7018,7 +7299,7 @@
     async function loadStatuses(silent = false) {
       if (location.protocol === 'file:') return;
       try {
-        const r = await apiFetch('/api/statuses?limit=120', { cache: 'no-store' });
+        const r = await apiFetch('/api/statuses?limit=150', { cache: 'no-store' });
         const d = await parseJsonSafe(r);
         if (!r.ok || !d.ok) {
           if (!silent) showStatusesFeedback('', d.error || 'Could not load statuses.');
@@ -7077,39 +7358,188 @@
       renderStatuses();
     }
 
+    function setStatusSort(mode) {
+      statusSortMode = mode === 'latest' ? 'latest' : 'name';
+      const nBtn = document.getElementById('st-sort-name');
+      const lBtn = document.getElementById('st-sort-latest');
+      if (nBtn) nBtn.classList.toggle('btn-primary', statusSortMode === 'name');
+      if (lBtn) lBtn.classList.toggle('btn-primary', statusSortMode === 'latest');
+      renderStatuses();
+    }
+
+    function openStatusUser(userKey, opts) {
+      const options = opts || {};
+      const nextKey = String(userKey || '').trim().toLowerCase();
+      if (!nextKey) return;
+      if (!options.fromBack && typeof getCurrentNavState === 'function' && typeof pushNavHistoryStep === 'function') {
+        const prevState = getCurrentNavState();
+        pushNavHistoryStep(prevState, { tab: 'statuses', sub: '', inboxChat: '', statusUser: nextKey });
+      }
+      selectedStatusUserKey = nextKey;
+      renderStatuses();
+      if (!options.fromBack) {
+        const grid = document.getElementById('statuses-grid');
+        if (grid && typeof grid.scrollIntoView === 'function') {
+          try { grid.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) {}
+        }
+      }
+    }
+
+    function closeStatusUser(opts) {
+      const options = opts || {};
+      if (!selectedStatusUserKey) return;
+      if (!options.fromBack && typeof getCurrentNavState === 'function' && typeof pushNavHistoryStep === 'function') {
+        const prevState = getCurrentNavState();
+        pushNavHistoryStep(prevState, { tab: 'statuses', sub: '', inboxChat: '', statusUser: '' });
+      }
+      selectedStatusUserKey = '';
+      renderStatuses();
+    }
+
+    function activateStatusMedia(id) {
+      const numId = Number(id);
+      if (!numId) return;
+      unlockedStatusMediaIds.add(numId);
+      const item = statusesCache.find(x => Number(x.id) === numId);
+      const slot = document.getElementById('status-media-slot-' + numId);
+      if (!item || !slot) {
+        renderStatuses();
+        return;
+      }
+      const mediaUrl = statusMediaUrl(numId, false);
+      if (item.media_type === 'video') {
+        slot.innerHTML = `<video controls autoplay playsinline src="${mediaUrl}"></video>`;
+      } else if (item.media_type === 'audio') {
+        slot.innerHTML = `<audio controls autoplay style="width:100%;" src="${mediaUrl}"></audio>`;
+      }
+    }
+
     function renderStatuses() {
       const grid = document.getElementById('statuses-grid');
       const summary = document.getElementById('statuses-summary');
+      const sortWrap = document.getElementById('st-sort-wrap');
       if (!grid) return;
 
-      const c = statusCountsCache || { total: 0, image: 0, video: 0, audio: 0, text: 0 };
+      const allGroups = groupStatusesByUser(statusesCache);
+      const selectedGroup = selectedStatusUserKey
+        ? allGroups.find(g => g.key === selectedStatusUserKey)
+        : null;
+      if (selectedStatusUserKey && !selectedGroup) {
+        selectedStatusUserKey = '';
+      }
+
+      const activeCounts = selectedGroup
+        ? selectedGroup.counts
+        : (statusCountsCache || { total: 0, image: 0, video: 0, audio: 0, text: 0 });
       const lblMap = {
-        all: `All (${c.total || 0})`,
-        image: `Photos (${c.image || 0})`,
-        video: `Videos (${c.video || 0})`,
-        audio: `Audio (${c.audio || 0})`,
-        text: `Text (${c.text || 0})`,
+        all: `All (${activeCounts.total || 0})`,
+        image: `Photos (${activeCounts.image || 0})`,
+        video: `Videos (${activeCounts.video || 0})`,
+        audio: `Audio (${activeCounts.audio || 0})`,
+        text: `Text (${activeCounts.text || 0})`,
       };
       for (const [k, txt] of Object.entries(lblMap)) {
         const btn = document.getElementById('st-flt-' + k);
         if (btn) btn.textContent = txt;
       }
 
+      const nBtn = document.getElementById('st-sort-name');
+      const lBtn = document.getElementById('st-sort-latest');
+      if (nBtn) nBtn.classList.toggle('btn-primary', statusSortMode === 'name');
+      if (lBtn) lBtn.classList.toggle('btn-primary', statusSortMode === 'latest');
+      if (sortWrap) sortWrap.style.display = selectedGroup ? 'none' : 'inline-flex';
+
+      const totalCount = Number(statusCountsCache?.total || statusesCache.length || 0);
       if (summary) {
         if (!statusSettingsCache.status_saver_enabled) {
-          summary.textContent = c.total > 0
-            ? `Status Saver is currently OFF (${c.total} previously saved status${c.total === 1 ? '' : 'es'} still available).`
+          summary.textContent = totalCount > 0
+            ? `Status Saver is currently OFF (${totalCount} previously saved status${totalCount === 1 ? '' : 'es'} across ${allGroups.length} user${allGroups.length === 1 ? '' : 's'} still available).`
             : 'Status Saver is OFF. Toggle it ON above to start capturing statuses silently.';
+        } else if (selectedGroup) {
+          summary.textContent = `Viewing ${selectedGroup.displayName} (${selectedGroup.counts.total} status${selectedGroup.counts.total === 1 ? '' : 'es'}) · Videos & audio load only when you tap Play`;
         } else {
           const watchInfo = statusSettingsCache.status_watch_contacts.length
             ? ` · Filter: ${statusSettingsCache.status_watch_contacts.join(', ')}`
             : ' · Capturing all contacts';
-          summary.textContent = `${c.total} saved status${c.total === 1 ? '' : 'es'} (auto-cleaned after 48h)${watchInfo}`;
+          summary.textContent = `${totalCount} saved status${totalCount === 1 ? '' : 'es'} across ${allGroups.length} user${allGroups.length === 1 ? '' : 's'} · Tap a name to view (no auto-load)${watchInfo}`;
         }
       }
 
       const q = (document.getElementById('st-search')?.value || '').trim().toLowerCase();
-      const filtered = statusesCache.filter(item => {
+
+      // --- 1. DEFAULT USER DIRECTORY VIEW (0 images, 0 videos, 0 audio loaded!) ---
+      if (!selectedGroup) {
+        const matchedUsers = allGroups
+          .map(g => {
+            const nameHit = !q || g.displayName.toLowerCase().includes(q) || g.phone.toLowerCase().includes(q);
+            const matchingItems = g.items.filter(item => {
+              if (statusFilterType !== 'all' && item.media_type !== statusFilterType) return false;
+              if (q && !nameHit) {
+                return String(item.caption || '').toLowerCase().includes(q);
+              }
+              return true;
+            });
+            return {
+              ...g,
+              matchingCount: matchingItems.length,
+              captionOnlyMatch: Boolean(q && !nameHit && matchingItems.length > 0),
+            };
+          })
+          .filter(g => g.matchingCount > 0);
+
+        matchedUsers.sort((a, b) => {
+          if (statusSortMode === 'latest') {
+            if (b.latestTs !== a.latestTs) return b.latestTs - a.latestTs;
+          }
+          const ak = statusAlphaSortKey(a.displayName);
+          const bk = statusAlphaSortKey(b.displayName);
+          const cmp = ak.localeCompare(bk, undefined, { sensitivity: 'base', numeric: true });
+          if (cmp !== 0) return cmp;
+          return a.displayName.localeCompare(b.displayName, undefined, { sensitivity: 'base', numeric: true });
+        });
+
+        if (!matchedUsers.length) {
+          grid.innerHTML = `<div class="empty-box" style="margin-top:0.85rem;">${
+            statusSettingsCache.status_saver_enabled
+              ? 'No matching users yet. New WhatsApp statuses from contacts will appear here grouped by name.'
+              : 'Status Saver is OFF. Flip the toggle above ON whenever you want to capture statuses.'
+          }</div>`;
+          return;
+        }
+
+        grid.innerHTML = `<div class="status-users-grid">${matchedUsers.map(u => {
+          const parts = [];
+          if (u.counts.image) parts.push(`${u.counts.image} photo${u.counts.image === 1 ? '' : 's'}`);
+          if (u.counts.video) parts.push(`${u.counts.video} video${u.counts.video === 1 ? '' : 's'}`);
+          if (u.counts.audio) parts.push(`${u.counts.audio} audio`);
+          if (u.counts.text) parts.push(`${u.counts.text} text`);
+          if (u.captionOnlyMatch) parts.push('caption match');
+          const typeLine = parts.join(' · ') || `${u.counts.total} status`;
+          const metaLine = [typeLine, u.latestWhen].filter(Boolean).join(' · ');
+          const badgeTxt = statusFilterType !== 'all' ? `${u.matchingCount}` : `${u.counts.total}`;
+          const seenCls = u.hasStealth ? 'ok' : 'warn';
+          return `
+            <button type="button" class="status-user-row" data-status-user-key="${esc(u.key)}">
+              <div class="status-user-avatar">${esc(getStatusInitials(u.displayName))}</div>
+              <div class="status-user-main">
+                <div class="status-user-name">${esc(u.displayName)}</div>
+                <div class="status-user-meta">${esc(metaLine)}</div>
+              </div>
+              <div class="status-user-right">
+                <span class="badge ${seenCls}" style="font-size:0.72rem;">${esc(badgeTxt)}</span>
+                <span class="status-user-chev" aria-hidden="true">&rsaquo;</span>
+              </div>
+            </button>
+          `;
+        }).join('')}</div>`;
+        grid.querySelectorAll('.status-user-row').forEach(btn => {
+          btn.addEventListener('click', () => openStatusUser(btn.dataset.statusUserKey));
+        });
+        return;
+      }
+
+      // --- 2. SELECTED USER VIEW (Shows all statuses for that user; video/audio wait for Play!) ---
+      const filtered = selectedGroup.items.filter(item => {
         if (statusFilterType !== 'all' && item.media_type !== statusFilterType) return false;
         if (q) {
           const hay = `${item.sender_name || ''} ${item.sender_phone || ''} ${item.caption || ''}`.toLowerCase();
@@ -7118,16 +7548,29 @@
         return true;
       });
 
+      const subInfo = [
+        (selectedGroup.phone && selectedGroup.phone !== selectedGroup.displayName) ? selectedGroup.phone : '',
+        `${selectedGroup.counts.total} status${selectedGroup.counts.total === 1 ? '' : 'es'}`,
+        selectedGroup.latestWhen ? `Latest: ${selectedGroup.latestWhen}` : '',
+      ].filter(Boolean).join(' · ');
+
+      const headerHtml = `
+        <div class="status-user-header">
+          <button type="button" class="btn btn-sm" onclick="closeStatusUser()">&larr; Users</button>
+          <div class="status-user-avatar" style="width:36px;height:36px;font-size:0.8rem;">${esc(getStatusInitials(selectedGroup.displayName))}</div>
+          <div class="status-user-header-info">
+            <div class="status-user-name">${esc(selectedGroup.displayName)}</div>
+            <div class="status-user-meta">${esc(subInfo)}</div>
+          </div>
+        </div>
+      `;
+
       if (!filtered.length) {
-        grid.innerHTML = `<div class="empty-box" style="grid-column:1 / -1;">${
-          statusSettingsCache.status_saver_enabled
-            ? 'No matching saved statuses yet. New WhatsApp statuses from contacts will appear here automatically.'
-            : 'Status Saver is OFF. Flip the toggle above ON whenever you want to capture statuses.'
-        }</div>`;
+        grid.innerHTML = `${headerHtml}<div class="empty-box" style="margin-top:0.85rem;">No statuses from ${esc(selectedGroup.displayName)} match that filter.</div>`;
         return;
       }
 
-      grid.innerHTML = filtered.map(item => {
+      const cardsHtml = filtered.map(item => {
         const id = Number(item.id);
         const sender = esc(item.sender_name || item.sender_phone || 'Unknown');
         const when = esc([item.wat_date, item.wat_time].filter(Boolean).join(' · '));
@@ -7136,16 +7579,25 @@
           : '<span class="badge ok" style="font-size:0.68rem;">🕶️ Stealth</span>';
         const mediaUrl = statusMediaUrl(id, false);
         const dlUrl = statusMediaUrl(id, true);
+        const isUnlocked = unlockedStatusMediaIds.has(id);
         let bodyHtml = '';
 
         if (item.media_type === 'image' && item.has_file) {
           bodyHtml = `<div class="status-media-box"><img src="${mediaUrl}" loading="lazy" alt="Status from ${sender}" onclick="openStatusLightbox(${id})" /></div>`;
         } else if (item.media_type === 'video' && item.has_file) {
-          const vPoster = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 320 200'%3E%3Crect width='320' height='200' fill='%230b1016'/%3E%3Ccircle cx='160' cy='100' r='30' fill='rgba(255,255,255,0.12)' stroke='rgba(255,255,255,0.32)' stroke-width='2'/%3E%3Cpolygon points='151,85 178,100 151,115' fill='rgba(255,255,255,0.9)'/%3E%3C/svg%3E";
-          bodyHtml = `<div class="status-media-box"><video controls playsinline preload="metadata" poster="${vPoster}" src="${mediaUrl}"></video></div>`;
+          if (isUnlocked) {
+            bodyHtml = `<div id="status-media-slot-${id}" class="status-media-box"><video controls autoplay playsinline src="${mediaUrl}"></video></div>`;
+          } else {
+            const vMeta = [formatStatusDuration(item.duration_sec), formatStatusBytes(item.file_size)].filter(Boolean).join(' · ');
+            bodyHtml = `<div id="status-media-slot-${id}" class="status-media-box"><button type="button" class="status-deferred-media" onclick="activateStatusMedia(${id})"><span class="status-play-circle" aria-hidden="true">&#9654;</span><span style="font-size:0.84rem;font-weight:700;">Tap to play video</span>${vMeta ? `<span style="font-size:0.73rem;opacity:0.78;">${esc(vMeta)}</span>` : ''}</button></div>`;
+          }
         } else if (item.media_type === 'audio' && item.has_file) {
-          const dur = item.duration_sec ? ` · ${item.duration_sec}s` : '';
-          bodyHtml = `<div class="status-audio-box"><div style="font-size:0.8rem;font-weight:600;">🎙️ Voice Status${dur}</div><audio controls preload="metadata" style="width:100%;" src="${mediaUrl}"></audio></div>`;
+          const aMeta = [item.duration_sec ? `${item.duration_sec}s` : '', formatStatusBytes(item.file_size)].filter(Boolean).join(' · ');
+          if (isUnlocked) {
+            bodyHtml = `<div class="status-audio-box"><div style="font-size:0.8rem;font-weight:600;">🎙️ Voice Status${aMeta ? ' · ' + esc(aMeta) : ''}</div><div id="status-media-slot-${id}"><audio controls autoplay style="width:100%;" src="${mediaUrl}"></audio></div></div>`;
+          } else {
+            bodyHtml = `<div class="status-audio-box"><div style="font-size:0.8rem;font-weight:600;">🎙️ Voice Status${aMeta ? ' · ' + esc(aMeta) : ''}</div><div id="status-media-slot-${id}"><button type="button" class="status-deferred-audio" onclick="activateStatusMedia(${id})">&#9654; Tap to play audio</button></div></div>`;
+          }
         } else if (item.media_type === 'text') {
           const bg = /^#[0-9a-fA-F]{6}$/.test(item.bg_color || '') ? item.bg_color : '#1e3a5f';
           bodyHtml = `<div class="status-text-box" style="background:${bg};">${esc(item.caption || '(Text Status)')}</div>`;
@@ -7184,6 +7636,8 @@
           </article>
         `;
       }).join('');
+
+      grid.innerHTML = `${headerHtml}<div class="status-grid">${cardsHtml}</div>`;
     }
 
     function openStatusLightbox(id) {
@@ -8741,6 +9195,12 @@
         } else if (st.tab === 'inbox') {
           closeInboxThreadMobile({ fromBack: true });
           switchTab('inbox', null, { fromBack: true, animDir: animDir || '' });
+        } else if (st.tab === 'statuses' && st.statusUser) {
+          switchTab('statuses', null, { fromBack: true, animDir: animDir || '' });
+          openStatusUser(st.statusUser, { fromBack: true });
+        } else if (st.tab === 'statuses') {
+          closeStatusUser({ fromBack: true });
+          switchTab('statuses', null, { fromBack: true, animDir: animDir || '' });
         } else {
           switchTab(st.tab, null, { fromBack: true, animDir: animDir || '' });
         }
@@ -8753,6 +9213,15 @@
       const lb = document.getElementById('status-lightbox');
       if (lb && lb.classList.contains('open')) {
         closeStatusLightbox();
+        return 'handled';
+      }
+      if (activeTab === 'statuses' && selectedStatusUserKey) {
+        if (udoNavHistory.length > 0 && udoNavHistory[udoNavHistory.length - 1].tab === 'statuses') {
+          const prev = udoNavHistory.pop();
+          udoApplyNavState(prev, 'right');
+          return 'handled';
+        }
+        closeStatusUser({ fromBack: true });
         return 'handled';
       }
       const inboxLayout = document.getElementById('inbox-layout');
