@@ -8193,14 +8193,33 @@ class AIBrain:
                         "Be honest and casual (e.g. 'the link didnt open on my side, whats inside?') — NEVER claim you watched it or forgot."
                     )
 
-        # --- RECENT WHATSAPP VIDEO MEMORY (FOLLOW-UPS ON ANALYZED CLIPS) ---
+        # --- RECENT WHATSAPP VIDEO MEMORY (FOLLOW-UPS ON ANALYZED CLIPS & VIEW ONCE REPLIES) ---
+        is_quoting_vo = "[view once" in q_low_check
+        is_quoting_vid = "[video" in q_low_check
+        is_quoting_vo_or_vid = is_quoting_vo or is_quoting_vid
+        latest_vo_kind = ""
+        if is_quoting_vo and full_history:
+            for _hln in reversed(full_history.splitlines()):
+                _hl = _hln.lower()
+                if "[view once video sent by you" in _hl or "[view once video analysis" in _hl:
+                    latest_vo_kind = "video"
+                    break
+                if "[view once photo sent by you" in _hl or "[view once image analysis" in _hl:
+                    latest_vo_kind = "image"
+                    break
+                if "[view once voice note sent by you" in _hl or "[view once transcript" in _hl:
+                    latest_vo_kind = "audio"
+                    break
+
         cached_wa_vid = self.get_last_video_cached(chat_name)
         if (
             cached_wa_vid
             and not youtube_url
             and "[WHATSAPP VIDEO WATCHED" not in final_context_msg
+            and latest_vo_kind not in ("image", "audio")
             and (
                 wants_full_detail
+                or is_quoting_vo_or_vid
                 or any(
                     k in low_msg
                     for k in (
@@ -8218,8 +8237,14 @@ class AIBrain:
                 f"\n\n[RECENT WHATSAPP VIDEO MEMORY ({v_dur}s clip from {cached_wa_vid.get('sender') or sender})]:\n"
                 f"Visuals & Scenes: {v_ana}\n"
                 + (f'Spoken Audio Transcript: "{v_tr}"\n' if v_tr else "")
-                + "(You ALREADY watched this video. Answer accurately from these verified visual & audio details — "
-                  "if they ask for full details, describe EVERY scene and detail without summarizing. NEVER claim you cannot watch videos!)"
+                + "(This video/View Once is ALREADY analyzed and stored in memory. Answer from these verified visual & audio details — "
+                  "if they ask something not knowable from the clip itself, e.g. a stranger's name, say so honestly instead of guessing. "
+                  "If they ask for full details, describe EVERY scene and detail without summarizing. NEVER claim you cannot watch videos or view View Once!)"
+            )
+        elif is_quoting_vo and latest_vo_kind == "video":
+            final_context_msg += (
+                "\n[VIEW ONCE MEMORY NOTE]: This View Once video was ALREADY analyzed and saved in HISTORY above. "
+                "Read it directly from memory — NEVER claim you cannot view View Once or watch videos, and be honest if asked something not visible in the clip."
             )
 
         # --- FALLBACK VISUAL MEMORY LOOKUP IF RAW IMAGE IS NO LONGER IN RAM ---
@@ -8227,10 +8252,11 @@ class AIBrain:
             recent_vis_list = self.get_recent_image_analyses(chat_name, max_age_sec=1200)
             cached_vis = recent_vis_list[-1]["text"] if recent_vis_list else self.get_image_analysis(chat_name)
             is_very_recent_dm_img = bool((not is_group) and img_saved_at > 0.0 and (time.time() - img_saved_at) < 600.0)
-            if cached_vis and "[RECENT WHATSAPP VIDEO MEMORY" not in final_context_msg and "[WHATSAPP VIDEO WATCHED" not in final_context_msg and (
+            if cached_vis and "[RECENT WHATSAPP VIDEO MEMORY" not in final_context_msg and "[WHATSAPP VIDEO WATCHED" not in final_context_msg and latest_vo_kind != "audio" and (
                 wants_full_detail
                 or wants_image_rescan
                 or is_very_recent_dm_img
+                or (is_quoting_vo and latest_vo_kind in ("", "image"))
                 or any(k in low_msg for k in ("image", "photo", "picture", "pic", "describe", "look at", "what's in", "wetin dey there", "show", "screen", "laptop", "banner", "front", "details", "scene", "summarize", "everything", "compare", "previous", "old one"))
             ):
                 now_vis = time.time()
@@ -8422,11 +8448,14 @@ class AIBrain:
             else:
                 # Pass 1 failed unexpectedly — seamlessly fall back to single-pass inline audio
                 final_context_msg += " [SYSTEM_NOTE: Voice Note/Audio attached directly. Listen carefully to the entire audio and reply naturally to their main point.]"
-        elif cached_audio and re.search(
-            r"\b(?:vn|voice\s*note|audio|transcrib\w*|transcript\w*|exact\s+words|word\s+for\s+word|"
-            r"the\s+one\s+i\s+sent|what\s+did\s+(?:i|he|she|they)\s+say|how\s+did\s+(?:i|he|she|they)\s+sound|"
-            r"what\s+(?:was|is)\s+(?:in|on)\s+(?:the|that)\s+(?:vn|voice\s*note|audio))\b",
-            low_msg,
+        elif cached_audio and (
+            (is_quoting_vo and latest_vo_kind in ("", "audio"))
+            or re.search(
+                r"\b(?:vn|voice\s*note|audio|transcrib\w*|transcript\w*|exact\s+words|word\s+for\s+word|"
+                r"the\s+one\s+i\s+sent|what\s+did\s+(?:i|he|she|they)\s+say|how\s+did\s+(?:i|he|she|they)\s+sound|"
+                r"what\s+(?:was|is)\s+(?:in|on)\s+(?:the|that)\s+(?:vn|voice\s*note|audio))\b",
+                low_msg,
+            )
         ):
             if isinstance(cached_audio.get("audit"), dict):
                 audio_audit = cached_audio["audit"]
@@ -8435,6 +8464,11 @@ class AIBrain:
                 c_deliv = (audio_audit or {}).get("delivery_summary") or ""
                 if c_deliv:
                     final_context_msg += f"[RECENT VOICE NOTE DELIVERY]: {c_deliv}\n"
+        elif is_quoting_vo and latest_vo_kind in ("image", "audio") and "[VIEW ONCE MEMORY NOTE]" not in final_context_msg and "[Visual Memory" not in final_context_msg:
+            final_context_msg += (
+                f"\n[VIEW ONCE MEMORY NOTE]: This View Once {latest_vo_kind} was ALREADY analyzed and saved in HISTORY above. "
+                "Read it directly from memory — NEVER claim you cannot open View Once media."
+            )
 
         # Use spoken VN transcript (tag-free raw words) for mirroring ONLY on fresh VN turns
         # (stripping bracketed English cues like [whispering] or [pause 2.1s] so they never skew Pidgin detection)

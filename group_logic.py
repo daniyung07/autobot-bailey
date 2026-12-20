@@ -495,16 +495,103 @@ def analyze_group_intent_local(group_name, message, sender, quote_text=None):
     return "BANTER"
 
 
+_ANALYZED_VO_MARKERS = (
+    "[view once video sent by you",
+    "[view once video analysis",
+    "[view once photo sent by you",
+    "[view once image analysis",
+    "[view once voice note sent by you",
+    "[view once transcript",
+)
+
+_ANALYZED_VIDEO_MARKERS = (
+    "[view once video sent by you",
+    "[view once video analysis",
+    "[video sent by you",
+    "[video analysis",
+    "[video memory",
+)
+
+
+def _get_recent_history_tail(brain, group_name: str, limit: int = 30) -> str:
+    try:
+        hist = getattr(brain, "history", None)
+        if hist and hasattr(hist, "get_full_context"):
+            return str(hist.get_full_context(group_name, limit=limit) or "")
+    except Exception:
+        pass
+    return ""
+
+
+def _strip_log_body_for_media_check(line: str) -> str:
+    """Strips timestamp, sender name, and `[Replying to: ...]` quote snippet so quotes don't look like new View Once events."""
+    s = re.sub(r"^\[[^\]]+\]\s*", "", str(line or "").strip())
+    if re.match(r"^[^:\[]{1,48}\s*\[Replying to:", s, flags=re.IGNORECASE):
+        s = re.sub(r"^[^:\[]{1,48}\s*\[Replying to:.*\]:\s*", "", s, count=1, flags=re.IGNORECASE)
+    else:
+        s = re.sub(r"^[^:\[]{1,48}:\s*", "", s, count=1)
+    return s.strip().lower()
+
+
+def _has_analyzed_view_once_memory(brain, group_name: str) -> tuple:
+    """
+    Returns (found: bool, kind: str) for the MOST RECENT View Once event in `group_name`,
+    checking persistent chat history (survives restarts) without re-opening or re-analyzing media.
+    Skips `[Replying to: ...]` quote previews so replies to an analyzed View Once don't mask it.
+    """
+    if not brain or not group_name:
+        return False, ""
+    hist = _get_recent_history_tail(brain, group_name, limit=30)
+    if hist:
+        for raw_ln in reversed(hist.splitlines()):
+            body = _strip_log_body_for_media_check(raw_ln)
+            if not body:
+                continue
+            if "[view once video sent by you" in body or "[view once video analysis" in body:
+                return True, "video"
+            if "[view once photo sent by you" in body or "[view once image analysis" in body:
+                return True, "image"
+            if "[view once voice note sent by you" in body or "[view once transcript" in body:
+                return True, "audio"
+            # Stop if a newer *unanalyzed* View Once event arrived after any older analyzed one
+            if body.startswith("[view once detected]") or body.startswith("[view once forwarded") or body.startswith("[view once sent by you"):
+                return False, ""
+    return False, ""
+
+
+def _has_analyzed_video_memory(brain, group_name: str) -> bool:
+    """True if a recent video in `group_name` is already cached in RAM or saved as an analysis in chat history."""
+    if not brain or not group_name:
+        return False
+    try:
+        if hasattr(brain, "get_last_video_cached"):
+            vid = brain.get_last_video_cached(group_name)
+            if vid and vid.get("analysis"):
+                return True
+    except Exception:
+        pass
+    hist_low = _get_recent_history_tail(brain, group_name, limit=30).lower()
+    return any(m in hist_low for m in _ANALYZED_VIDEO_MARKERS)
+
+
 def _is_recent_unseen_media_reaction(recent_history: str, message: str) -> bool:
     """
     Detects short reactions right after an unseen [Video Attached] or [View Once Detected] in recent
-    group history so Udo never organically chimes into video reactions he didn't watch (0 API calls).
+    group history so Udo never organically chimes into media it hasn't analyzed (0 API calls).
+    Skips saved/analyzed View Once and video memory entries.
     """
     hist_lines = [ln.strip().lower() for ln in str(recent_history or "").splitlines() if ln.strip()]
     if not hist_lines:
         return False
     tail = hist_lines[-2:]
-    if not any(("[video attached]" in ln or "[view once" in ln) for ln in tail):
+    saw_unseen = False
+    for ln in tail:
+        body = _strip_log_body_for_media_check(ln)
+        if any(m in body for m in _ANALYZED_VO_MARKERS) or any(m in body for m in _ANALYZED_VIDEO_MARKERS):
+            continue
+        if "[video attached]" in body or "[view once detected]" in body:
+            saw_unseen = True
+    if not saw_unseen:
         return False
 
     low = str(message or "").lower().strip()
@@ -1050,7 +1137,15 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
     is_quoting_video = (quoted_media_type == "video") or ("[video attached]" in q_low)
     group_video_context = ""
 
-    if is_view_once_msg or is_quoting_view_once:
+    has_vo_mem, vo_mem_kind = (
+        _has_analyzed_view_once_memory(brain, group_name)
+        if (is_quoting_view_once and not is_view_once_msg)
+        else (False, "")
+    )
+    if is_quoting_view_once and has_vo_mem:
+        print(f"   🧠 [View Once Memory] '{group_name}': using stored {vo_mem_kind or 'media'} analysis from memory (0 re-analysis).")
+
+    if is_view_once_msg or (is_quoting_view_once and not has_vo_mem):
         is_forwarded_vo = "[view once forwarded" in msg_lower
         vo_file = str(meta.get("view_once_file_path") or "").strip()
         vo_inner = str(meta.get("view_once_inner_type") or "").strip().lower()
@@ -1103,7 +1198,7 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
         print(f"   ⏭️ [Unseen Media Skip] '{group_name}': skipping unseen viewonce message/reaction (0 API calls)")
         return "[QUOTE_CLOSER_SKIP]" if is_passive_quote_reply else None
 
-    if is_video_msg or is_quoting_video:
+    if is_video_msg or (is_quoting_video and not _has_analyzed_video_memory(brain, group_name)):
         if is_explicit_mention or is_passive_quote_reply:
             target_vid_id = str(quote_id or meta.get("msg_id") or "") if is_video_msg else str(meta.get("quoted_msg_id") or "")
             vid_secs = int(meta.get("media_seconds") or 0) if is_video_msg else 0
