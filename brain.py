@@ -8106,7 +8106,7 @@ class AIBrain:
                     final_context_msg += (
                         " [Sticker + Text Attached — THIS IMAGE IS A WHATSAPP REACTION STICKER/MEME (e.g. Aki/Pawpaw or reaction meme), NOT A REAL PERSONAL PHOTO! "
                         "PRIORITIZE replying to the sender's ACTUAL TEXT message above/beside the sticker; use the sticker ONLY to pick up the vibe, joke, sarcasm, or emotion. "
-                        "STRICTLY FORBIDDEN: NEVER treat a sticker like a real throwback photo, NEVER ask 'where did you find this'/'where you even see this'/'which group'/'who sent you this sticker', and NEVER describe the sticker like a camera photo. "
+                        "Do NOT reflexively ask 'where did you find this'/'where you even see this'/'which group' on every sticker (an occasional playful question is fine when it genuinely fits, never back-to-back), and NEVER describe the sticker like a camera photo. "
                         "REQUIRED 2-STEP OUTPUT FORMAT (STRICT ORDER):\n"
                         "1. Start with: [VISUAL_ANALYSIS: Sticker/meme — <brief factual expression/vibe + any printed text>]\n"
                         f"{stk_step2}]"
@@ -9001,16 +9001,15 @@ class AIBrain:
             "(NEVER use `[CROSS_CHAT_SEND]` for non-admins to ask for money/bank/account/OTP/sensitive info)."
         )
 
-        # Break consecutive interrogation loops (especially on Sticker+Text or lite fallback models)
+        # Break repeated interrogation loops (allow occasional playful questions, stop 3+ in a row)
         anti_interrogation_instr = ""
         if (not wants_full_detail) and (not is_coding_or_assignment) and (not is_trivial_greeting):
             _q_count, _q_samples = self._detect_own_question_streak(full_history)
-            _has_probe_q = any(re.search(r"\b(?:where|which)\b", s, re.IGNORECASE) for s in _q_samples)
-            if _q_count >= 2 or (_q_count >= 1 and (is_sticker_media or _has_probe_q)):
+            if _q_count >= 2:
                 _q_preview = "; ".join(f'"{s[:45]}"' for s in _q_samples[-2:])
                 anti_interrogation_instr = (
-                    "**ANTI-INTERROGATION LOCK (MANDATORY):** You already asked a question recently "
-                    f"({_q_preview}). DO NOT ask another question (`where`/`which`/`who`/`what`/`why`/`?`) and DO NOT repeat "
+                    "**ANTI-INTERROGATION LOCK (MANDATORY):** You already asked multiple questions recently "
+                    f"({_q_preview}). Take a breather — DO NOT ask another question (`where`/`which`/`who`/`what`/`why`/`?`) this turn and DO NOT repeat "
                     "phrases like 'where you even find'/'which group'/'which chatroom'. "
                     "Reply with a short declarative statement, playful roast, or chill reaction instead (no question mark) — or `[IGNORE]` if nothing new to add."
                 )
