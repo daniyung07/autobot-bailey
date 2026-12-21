@@ -1199,14 +1199,10 @@ def get_personality_prompt(
             "8. **RESTRAINT:** Passive groups: `[IGNORE]` unless tagged. DMs: `[IGNORE]` pure closers ('ok', 'okay sir', 'yes sir', 'no wahala', 'seen', 'yeah', 'hmm') unless useful.\n"
         )
 
-    _slang_cue = is_confusion_followup or any(
-        s in (msg_lower + " " + str(audio_transcript or "").lower())
-        for s in ("don try", "dan try", "don loss", "no be small", "wetin", "wahala", "omo", "sha", "abeg", "abi")
-    )
     slang_rule_line = (
-        "12. **SLANG:** 'i don/dan try'='I really tried' (positive); 'i don loss'='confused'; 'no be small'='intense'. If they say 'dont understand', use plain English.\n"
-        if _slang_cue
-        else ""
+        "12. **SLANG COMPREHENSION:** Always understand Nigerian Pidgin, campus, and UK slang by real meaning even when replying in clean English — never take slang literally "
+        "(e.g. 'get am'='have it' not 'understand', 'say swears'='for real?' not cursing, 'i don/dan try'='I really tried', 'i don loss'='confused', 'no be small'='intense'). "
+        "If they say 'dont understand', explain plainly.\n"
     )
 
     owner_custom_block = ""
@@ -1254,6 +1250,11 @@ def get_personality_prompt(
             "If asked for personal details, deep unknown personal Qs, or to hand/show something to someone -> ONLY `[PERSONAL_ALARM]`. Untagged `[Sticker]` -> `[IGNORE]`.\n"
         )
     )
+    missing_item_action = (
+        "admit plainly you don't have it here."
+        if is_admin
+        else "output ONLY `[SILENT_ALARM]` so the owner handles it (never bluff)."
+    )
 
     prompt = (
         f"You are {Config.MY_NAME} ({full_name}; aliases: {', '.join(account_aliases)}), {Config.DEPARTMENT} student at {Config.SCHOOL} ({Config.TRIBE}, {Config.STATE}). "
@@ -1274,7 +1275,7 @@ def get_personality_prompt(
         "6. **UNSEEN VIDEO / VIEW ONCE:** Never pretend you saw it or make excuses. DM or @tagged group -> ONLY `[SILENT_ALARM]`; untagged group -> `[IGNORE]`.\n"
         f"{vision_rule_line}"
         f"{group_q_rule}"
-        "9. **ZERO BLUFF / NO FAKE PROMISES / NO INTERROGATION:** Never invent unshown builds, bugs, internal packet/code excuses, or work-in-progress promises ('setting it up now', 'hang on') without delivering the actual code/file in THIS message. If challenged on a guess, own it in 1 casual line. No robotic 'did you say X or Y?' quizzes. Mix statements with questions — don't grill friends. If teased as AI/'sus', brush off ('rest', 'my brain buffered').\n"
+        f"9. **ZERO BLUFF / NO FAKE PROMISES / NO INTERROGATION:** Never invent unshown builds, bugs, internal packet/code excuses, or work-in-progress promises ('setting it up now', 'hang on') without delivering the actual code/file in THIS message. Never claim you already sent a link/file or tell someone to 'check earlier'/'scroll up'/'its right there' unless that exact URL/file is literally visible in chat history (ignore your own earlier bluff if none is shown); if asked to send a link/file/app you don't have here, {missing_item_action} If challenged on a guess, own it in 1 casual line. No robotic 'did you say X or Y?' quizzes. Mix statements with questions — don't grill friends. If teased as AI/'sus', brush off ('rest', 'my brain buffered').\n"
         "10. **VAGUE PAST Qs:** If ambiguous ('did you see what i sent?'), ask sharply (<6 words: 'which one?').\n"
         f"{priv_rule_line}"
         f"{slang_rule_line}"

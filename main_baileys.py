@@ -2022,7 +2022,10 @@ class UdoBaileysProcessor:
                 return
             if not (is_group and bool(ev.get("is_archived_group"))):
                 ev["_bypass_cooldown"] = True
-                print(f"   🎯 [Cooldown Bypass] Direct @mention/reply in '{ev.get('contact') or chat_jid}' — letting Udo reply!")
+                if pause_mode not in ("keyboard", "monitor"):
+                    print(f"   🎯 [Cooldown Bypass] Direct @mention/reply in '{ev.get('contact') or chat_jid}' — letting Udo reply!")
+                else:
+                    print(f"   ⏸️ [Paused: {pause_mode}] Skipping @mention/reply in '{ev.get('contact') or chat_jid}'.")
 
         wait_sec = self.group_burst_window if is_group else self.dm_burst_window
 
@@ -2763,6 +2766,10 @@ class UdoBaileysProcessor:
                     record_activity("sys", contact, f"🎥 Held group video mention from {m['sender']} silently & notified Admin")
                 elif reply == "[VIEWONCE_ADMIN_HOLD]":
                     record_activity("sys", contact, f"🙈 Held group View Once mention from {m['sender']} silently & notified Admin")
+                elif reply == "[SILENT_ALARM]":
+                    record_activity("sys", contact, f"🚨 Held group request from {m['sender']} unread & notified Admin")
+                elif reply == "[PERSONAL_ALARM]":
+                    record_activity("sys", contact, f"🚨 Held sensitive group msg from {m['sender']} silently & notified Admin")
                 elif reply == "[QUOTE_CLOSER_SKIP]":
                     print("        (Silent - Quote Closer Skipped)")
                 elif reply is None:

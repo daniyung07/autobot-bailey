@@ -851,7 +851,7 @@ def _should_reply_to_quote_of_me(brain, group_name, sender, message, quote_text=
                     f"Decide if a chill human would reply again or let the thread end naturally."
                 ),
                 criteria={
-                    "NEEDS_REPLY": "They are directly asking Udo for something, requesting info, or teasing/challenging Udo in a way that clearly expects a comeback.",
+                    "NEEDS_REPLY": "They are directly asking Udo for something, requesting info, issuing an imperative request expecting delivery/action (like asking to send a file, app, or link), or teasing/challenging Udo in a way that clearly expects a comeback.",
                     "CLOSER": "Agreement, passing reaction, closing remark, wrap-up plan, or side comment where replying again would feel robotic or force the last word.",
                 },
                 task_label="Quote-Reply Decision",
@@ -881,7 +881,7 @@ def _should_reply_to_quote_of_me(brain, group_name, sender, message, quote_text=
         + (f" (\"{q_preview}\")" if q_preview else "")
         + f" with: \"{txt[:260]}\"\n\n"
         "Should a chill, normal human reply again, or let the thread end cleanly?\n"
-        "- NEEDS_REPLY: They are directly asking Udo for something, requesting info, or teasing/challenging Udo in a way that clearly expects a response.\n"
+        "- NEEDS_REPLY: They are directly asking Udo for something, requesting info, issuing an imperative request expecting action (like asking to send a file, app, or link), or teasing/challenging Udo in a way that clearly expects a response.\n"
         "- CLOSER (DEFAULT WHEN UNSURE): They are just agreeing ('yeah', 'true', 'fr'), giving a passing reaction ('broo i shock', 'lmaoo'), "
         "stating a closing plan ('i go wait for moviebox'), adding a closing fact/wrap-up ('but normally 10k na the highest price'), "
         "or ending the back-and-forth where forcing another last-word reply would feel annoying or robotic.\n\n"
@@ -1760,10 +1760,34 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                             return "[OWNER_MANUAL_REPLY]"
                         time.sleep(min(0.8, max(0.1, deadline - time.time())))
             if "[PERSONAL_ALARM]" in reply or "[SILENT_ALARM]" in reply:
-                print(f"   🚨 Alarm tag found in group. Suppressing WhatsApp reply.")
-                if "[SILENT_ALARM]" in reply:
+                is_personal_alarm = "[PERSONAL_ALARM]" in reply and "[SILENT_ALARM]" not in reply
+                print(f"   🚨 {'Personal' if is_personal_alarm else 'Silent'} Alarm tag found in group '{group_name}'. Suppressing WhatsApp reply & notifying Admin.")
+                if not is_personal_alarm:
                     bot.mark_as_unread()
-                return reply
+                try:
+                    from admin_notifier import AdminNotifier
+                    hdr = (
+                        f"🚨 *Personal Info / Sensitive Group Msg in '{group_name}'!*"
+                        if is_personal_alarm
+                        else f"🚨 *Group Request Held Unread in '{group_name}'!*"
+                    )
+                    AdminNotifier.queue_notification(
+                        f"{hdr}\n"
+                        f"Sender: *{sender}*\n"
+                        f"Msg: \"{str(message or '')[:140]}\"\n\n"
+                        f"👆 *Udo held silently (no bluff sent).* Reply here to quote-reply in '{group_name}'.",
+                        meta={
+                            "source_chat": group_name,
+                            "source_jid": str(getattr(bot, "current_jid", "") or ""),
+                            "is_group": True,
+                            "sender": sender,
+                            "source_msg_id": str(quote_id or meta.get("msg_id") or ""),
+                            "source_text": str(raw_quote_text or message or "")[:240],
+                        },
+                    )
+                except Exception as notify_err:
+                    print(f"   ⚠️ [Group Alarm Notify] Failed to queue admin alert: {notify_err}")
+                return "[PERSONAL_ALARM]" if is_personal_alarm else "[SILENT_ALARM]"
 
             # --- HARD UNVERIFIED EMAIL FABRICATION BLOCKER (Never send invented/guessed emails!) ---
             _found_emails = re.findall(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", reply)
