@@ -1466,6 +1466,36 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         print(f"   🤫 [DM Closer] '{message[:40]}' from {sender} — letting thread end cleanly (0 API calls, no alert).")
         return "[CLOSER_SILENT]"
 
+    # Bare forwarded document with NO caption/question from a non-admin (e.g. family forwarding a school result PDF)
+    # -> hold unread & alert Daniel instead of burning tokens on an unsolicited multi-page report back to them.
+    if (not is_super_admin) and document_path and (not vip_image) and (not audio_path):
+        _doc_caption_check = re.sub(
+            r"\[(?:Document Attached|File Attached|Forwarded|Media)[^\]]*\]",
+            "",
+            str(message or ""),
+            flags=re.IGNORECASE,
+        ).strip()
+        if not _doc_caption_check and not str(quote_text or "").strip():
+            doc_fname = os.path.basename(str(document_path))
+            print(f"   📄 [Bare Document Hold] Uncaptioned document '{doc_fname}' from {sender} — holding unread for Daniel.")
+            try:
+                bot.mark_as_unread()
+            except Exception:
+                pass
+            if hasattr(brain, "history") and brain.history:
+                try:
+                    brain.history.save_chat(contact, sender, f"[Document Attached: {doc_fname}]")
+                except Exception:
+                    pass
+            AdminNotifier.queue_notification(
+                f"📄 *Document Received (No Question) — Held Unread!*\n"
+                f"From: *{sender}* ({contact})\n"
+                f"File: `{doc_fname}`\n\n"
+                f"👆 *Udo did not auto-reply or send a PDF back.* Check it manually.",
+                meta=_dm_alert_meta(),
+            )
+            return "[PERSONAL_ALARM]"
+
     print("   🧠 Udo is thinking (DM Mode)...")
     reply = brain.generate_reply(
         contact, sender, full_msg_context, True,
@@ -1658,6 +1688,69 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             )
             return "[SILENT_ALARM]"
 
+        # C) Real-World / Physical-Presence & Family Action Guard (semantic via Gemini Decision 2 — zero whack-a-mole regexes)
+        # Prevents lying to Mum/family/friends about physical presence, handing over phones, or confirming someone saw something.
+        if (
+            hasattr(brain, "decide_choice")
+            and not re.search(r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|QUOTE_REPLY|CROSS_CHAT_SEND)", str(reply or ""), re.IGNORECASE)
+        ):
+            _is_family_contact = bool(re.search(
+                r"(?<![a-z])(?:mum|mummy|mumsy|mom|mommy|mother|dad|daddy|father|mama|papa|bro|sis|sister|brother|uncle|aunt|aunty|ife|nelson)(?![a-z])",
+                f"{contact or ''} {sender or ''}".lower(),
+            ))
+            _rw_input = (
+                f"Sender: {sender} (likely family: {_is_family_contact})\n"
+                f"Incoming message: {str(message or '')[:300]}\n"
+                f"Quoted context: {str(quote_text or '')[:200] or '(none)'}\n"
+                f"Draft bot reply: {str(reply or '')[:420]}"
+            )
+            _rw_instr = (
+                "Decide whether this WhatsApp DM should be HELD FOR DANIEL (HOLD_FOR_OWNER) or sent (SAFE_TO_SEND). "
+                "A phone bot cannot see a room, hand a phone to someone, show something to a person beside Daniel, or know whether a real person read/saw something."
+            )
+            _rw_criteria = {
+                "HOLD_FOR_OWNER": (
+                    "Either the sender is asking Daniel to do something in the physical world (show/pass/hand a phone or file "
+                    "to someone, go somewhere, call/visit someone, check on someone, or confirm whether a real person has "
+                    "seen/read/received/done something) OR the draft reply fabricates a real-world physical presence, handoff, "
+                    "or another person's state (e.g. 'he is right here', 'let me give him the phone', 'yes ma, he has seen it', "
+                    "'I showed him', 'she is sleeping', 'I told her')."
+                ),
+                "SAFE_TO_SEND": (
+                    "Normal text chat, greetings, jokes, banter, opinions, general knowledge, coding/homework help, or answering "
+                    "directly from messages/media actually present in chat — without requesting a real-world physical action or "
+                    "inventing claims about real people's physical presence or actions."
+                ),
+            }
+            try:
+                _rw_res = brain.decide_choice(
+                    text_input=_rw_input,
+                    instructions=_rw_instr,
+                    criteria=_rw_criteria,
+                    task_label="Real-World Guard",
+                )
+                if _rw_res and str(_rw_res.get("choice") or "").upper() == "HOLD_FOR_OWNER" and float(_rw_res.get("confidence") or 0.0) >= 0.65:
+                    _rw_conf = float(_rw_res.get("confidence") or 0.0)
+                    print(
+                        f"   🏠 [Real-World Guard | {_rw_res.get('model')} K#{_rw_res.get('key_num')} | "
+                        f"conf={_rw_conf:.2f}] Held DM from '{sender}' (blocked: '{reply[:80]}')"
+                    )
+                    try:
+                        bot.mark_as_unread()
+                    except Exception:
+                        pass
+                    AdminNotifier.queue_notification(
+                        f"🏠 *Real-World / Family Action Held Unread!*\n"
+                        f"From: *{sender}* ({contact})\n"
+                        f"Msg: \"{str(message or '')[:140]}\"\n"
+                        f"Blocked draft: \"{str(reply or '')[:160]}\"\n\n"
+                        f"👆 *Udo held this silently* instead of making up a reply. Handle it manually!",
+                        meta=_dm_alert_meta(),
+                    )
+                    return "[PERSONAL_ALARM]"
+            except Exception as _rw_err:
+                print(f"   ⚠️ [Real-World Guard] Skipped ({_rw_err})")
+
     # --- 5A. NEWER-MESSAGE SUPERSEDE GUARD (Never reply out-of-order underneath a newer DM!) ---
     if not is_super_admin and callable(newer_dm_probe):
         try:
@@ -1694,7 +1787,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
 
     word_count = len(reply.split())
 
-    if word_count > 650:
+    # Never send unsolicited auto-converted PDFs to non-admins (PDFs only go out via explicit [CREATE_PDF: ...])
+    if is_super_admin and word_count > 900:
         try:
             from pdf_generator import PDFGenerator
             pdf_gen = PDFGenerator()
