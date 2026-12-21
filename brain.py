@@ -9231,6 +9231,44 @@ class AIBrain:
                 ]
                 instr = "\n".join(p for p in instr_parts if p)
 
+        # --- HYBRID FACE MEMORY CHECK (Option 2a SFace 0-token primary + Option 1 Vision fallback) ---
+        face_match_note = ""
+        if (not is_sticker_media) and (not is_trivial_greeting) and (image_data is not None or (is_admin and is_dm and wants_image_rescan and cached_raw_img is not None)):
+            try:
+                import face_memory
+                _db_f = getattr(self.history, "db", None)
+                if _db_f is not None and hasattr(_db_f, "list_known_faces"):
+                    _q_img = image_data if image_data is not None else cached_raw_img
+                    if isinstance(_q_img, list):
+                        _q_img = next((x for x in _q_img if x is not None), None)
+                    if _q_img is not None:
+                        _ask_id = bool(
+                            is_admin
+                            and is_dm
+                            and face_memory.is_identity_question(
+                                message,
+                                decide_choice_fn=getattr(self, "decide_choice", None),
+                            )
+                        )
+                        _fm_res = face_memory.identify_faces(
+                            _db_f,
+                            _q_img,
+                            include_vision_fallback=_ask_id,
+                            max_refs=4,
+                        )
+                        face_match_note = str(_fm_res.get("prompt_note") or "").strip()
+                        _refs = _fm_res.get("ref_images") or []
+                        if _refs and _ask_id:
+                            image_data = [_q_img] + [im for _, im in _refs]
+                            print(
+                                f"   👤 [FaceMemory] {_fm_res.get('mode')}: attached {len(_refs)} Vision ref thumbnail(s) "
+                                f"({', '.join(nm for nm, _ in _refs)})"
+                            )
+                        elif _fm_res.get("mode") == "embedding_match":
+                            print(f"   👤 [FaceMemory] Local SFace matched: {_fm_res.get('matches')}")
+            except Exception as _fm_err:
+                print(f"   ⚠️ [FaceMemory] Lookup error: {_fm_err}")
+
         prompt_sections = [
             effective_system_base,
             code_map_context,
@@ -9239,6 +9277,7 @@ class AIBrain:
             user_facts,
             recent_activity,
             f"*** HISTORY ***\n{full_history}{quote_context}",
+            face_match_note,
             f"*** CURRENT MSG from {sender} (REPLY TO THIS) ***: {final_context_msg}",
             dynamic_greeting_instruction.strip(),
             mem_instr,

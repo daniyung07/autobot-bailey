@@ -1496,6 +1496,80 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             )
             return "[PERSONAL_ALARM]"
 
+    # --- 3.5 ADMIN-ONLY FACE MEMORY (Nexus-prime DM ONLY — never learns from groups or non-admins) ---
+    if is_super_admin and not audio_path and not document_path:
+        try:
+            import face_memory
+            _db_face = getattr(getattr(brain, "history", None), "db", None)
+            if _db_face is None:
+                from database import UdoDB
+                _db_face = UdoDB()
+            _fresh_face_img = vip_image if vip_image is not None else None
+            _cached_face_img = (
+                brain.get_last_image_cached(contact)
+                if (_fresh_face_img is None and hasattr(brain, "get_last_image_cached"))
+                else None
+            )
+            _q_has_img = bool(
+                quote_text and any(tok in str(quote_text).lower() for tok in ("[image", "[photo", "photo sent"))
+            )
+            _face_action, _face_arg = face_memory.classify_admin_face_command(
+                message=message,
+                has_fresh_image=(_fresh_face_img is not None),
+                has_quoted_or_recent_image=bool(_cached_face_img is not None and (_q_has_img or len(str(message or "").split()) <= 5)),
+                decide_choice_fn=getattr(brain, "decide_choice", None),
+            )
+            if _face_action == "list":
+                _faces = _db_face.list_known_faces()
+                if not _faces:
+                    _fmsg = "👤 No saved faces yet. Send a photo with their name as the caption (e.g. *youngdave*) or reply to a photo with *This is Udo*."
+                else:
+                    _by_name = {}
+                    for _fr in _faces:
+                        _k = _fr["name"]
+                        _info = _by_name.setdefault(_k, {"total": 0, "emb": 0})
+                        _info["total"] += 1
+                        if _fr.get("embedding"):
+                            _info["emb"] += 1
+                    _lines = ["👤 *Saved Known Faces:*"]
+                    for _nm, _st in _by_name.items():
+                        _mode = f"{_st['emb']}/{_st['total']} local SFace" if _st["emb"] else "Vision ref only"
+                        _lines.append(f"- *{_nm}*: {_st['total']} photo(s) ({_mode})")
+                    _fmsg = "\n".join(_lines)
+                paste_message(bot, _fmsg, reply_to_id=quote_id if should_quote else None)
+                return "[ADMIN_FACE_LIST]"
+            elif _face_action == "delete" and _face_arg:
+                _removed = _db_face.delete_known_face(name=_face_arg)
+                _fmsg = (
+                    f"🗑️ Removed {_removed} saved face photo(s) for *{_face_arg}*."
+                    if _removed > 0
+                    else f"⚠️ No saved face found matching *{_face_arg}*."
+                )
+                paste_message(bot, _fmsg, reply_to_id=quote_id if should_quote else None)
+                return "[ADMIN_FACE_DELETE]"
+            elif _face_action == "enroll" and _face_arg:
+                _enroll_img = _fresh_face_img if _fresh_face_img is not None else _cached_face_img
+                if isinstance(_enroll_img, list):
+                    _enroll_img = next((x for x in _enroll_img if x is not None), None)
+                if _enroll_img is not None:
+                    _res_f = face_memory.enroll_face(_db_face, _face_arg, _enroll_img, source="admin")
+                    if _res_f.get("ok"):
+                        if _res_f.get("embedding_saved"):
+                            _mode_txt = "local SFace embedding + Vision reference thumbnail"
+                        elif _res_f.get("model_status") == "sface_ready":
+                            _mode_txt = "Vision reference thumbnail only (no clear frontal face detected for SFace)"
+                        else:
+                            _mode_txt = f"Vision reference thumbnail ({_res_f.get('model_status')})"
+                        print(f"   👤 [FaceMemory] Admin enrolled '{_res_f['name']}' (emb={_res_f.get('embedding_saved')}, faces={_res_f.get('faces_detected')})")
+                        paste_message(
+                            bot,
+                            f"✅ Saved *{_res_f['name']}* ({_mode_txt}).",
+                            reply_to_id=quote_id if should_quote else None,
+                        )
+                        return "[ADMIN_FACE_ENROLLED]"
+        except Exception as _face_err:
+            print(f"   ⚠️ [FaceMemory] Admin handler error: {_face_err}")
+
     print("   🧠 Udo is thinking (DM Mode)...")
     reply = brain.generate_reply(
         contact, sender, full_msg_context, True,

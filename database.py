@@ -404,6 +404,19 @@ class UdoDB:
             c.execute('''CREATE INDEX IF NOT EXISTS idx_commitments_chat_created
                          ON commitments(chat_name, created_at DESC)''')
 
+            # 22. Admin-Enrolled Known Faces (Option 1 thumbnail + Option 2a SFace 128-dim embedding)
+            c.execute('''CREATE TABLE IF NOT EXISTS known_faces (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            name TEXT NOT NULL,
+                            norm_name TEXT NOT NULL,
+                            image_path TEXT DEFAULT '',
+                            embedding_json TEXT DEFAULT '',
+                            source TEXT DEFAULT 'admin',
+                            created_at REAL NOT NULL
+                        )''')
+            c.execute('''CREATE INDEX IF NOT EXISTS idx_known_faces_norm_name
+                         ON known_faces(norm_name, created_at DESC)''')
+
             # One-time migration: retire temporary WhatsApp media token usage cards by default
             # (full token logs & `udo tokens` PDF stay active; owner can still re-enable in Settings)
             try:
@@ -4766,6 +4779,130 @@ class UdoDB:
 
         try:
             return int(self._execute_with_retry(op))
+        except Exception:
+            return 0
+
+    def add_known_face(self, name: str, image_path: str = "", embedding=None, source: str = "admin") -> dict:
+        import json as _json
+        clean_name = str(name or "").strip()[:40]
+        norm_name = clean_name.lower()
+        emb_json = _json.dumps(embedding) if embedding else ""
+        now_ts = time.time()
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                c.execute(
+                    """
+                    INSERT INTO known_faces (name, norm_name, image_path, embedding_json, source, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (clean_name, norm_name, str(image_path or ""), emb_json, str(source or "admin"), now_ts),
+                )
+                rid = int(c.lastrowid or 0)
+                conn.commit()
+                return rid
+            finally:
+                conn.close()
+
+        rid = self._execute_with_retry(op)
+        return {
+            "id": rid,
+            "name": clean_name,
+            "norm_name": norm_name,
+            "image_path": str(image_path or ""),
+            "embedding": list(embedding) if embedding else [],
+            "source": str(source or "admin"),
+            "created_at": now_ts,
+        }
+
+    def list_known_faces(self, name: str = None) -> list:
+        import json as _json
+        norm_filter = str(name or "").strip().lower()
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                if norm_filter:
+                    c.execute(
+                        "SELECT id, name, norm_name, image_path, embedding_json, source, created_at "
+                        "FROM known_faces WHERE norm_name = ? ORDER BY created_at DESC, id DESC",
+                        (norm_filter,),
+                    )
+                else:
+                    c.execute(
+                        "SELECT id, name, norm_name, image_path, embedding_json, source, created_at "
+                        "FROM known_faces ORDER BY created_at DESC, id DESC"
+                    )
+                rows = []
+                for r in c.fetchall():
+                    emb = []
+                    if r[4]:
+                        try:
+                            parsed = _json.loads(r[4])
+                            if isinstance(parsed, list):
+                                emb = parsed
+                        except Exception:
+                            emb = []
+                    rows.append({
+                        "id": int(r[0]),
+                        "name": r[1],
+                        "norm_name": r[2],
+                        "image_path": r[3] or "",
+                        "embedding": emb,
+                        "source": r[5] or "admin",
+                        "created_at": float(r[6] or 0.0),
+                    })
+                return rows
+            finally:
+                conn.close()
+
+        try:
+            return self._execute_with_retry(op)
+        except Exception:
+            return []
+
+    def delete_known_face(self, face_id=None, name: str = None) -> int:
+        norm_name = str(name or "").strip().lower()
+
+        def op():
+            conn = self._connect()
+            try:
+                c = conn.cursor()
+                paths = []
+                if face_id is not None:
+                    c.execute("SELECT image_path FROM known_faces WHERE id = ?", (int(face_id),))
+                    paths = [r[0] for r in c.fetchall() if r[0]]
+                    c.execute("DELETE FROM known_faces WHERE id = ?", (int(face_id),))
+                elif norm_name:
+                    c.execute(
+                        "SELECT image_path FROM known_faces WHERE norm_name = ? OR lower(name) LIKE ?",
+                        (norm_name, f"%{norm_name}%"),
+                    )
+                    paths = [r[0] for r in c.fetchall() if r[0]]
+                    c.execute(
+                        "DELETE FROM known_faces WHERE norm_name = ? OR lower(name) LIKE ?",
+                        (norm_name, f"%{norm_name}%"),
+                    )
+                else:
+                    return 0, []
+                removed = int(c.rowcount or 0)
+                conn.commit()
+                return removed, paths
+            finally:
+                conn.close()
+
+        try:
+            removed, paths = self._execute_with_retry(op)
+            for p in paths:
+                try:
+                    if p and os.path.isfile(p):
+                        os.remove(p)
+                except OSError:
+                    pass
+            return int(removed or 0)
         except Exception:
             return 0
 
