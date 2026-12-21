@@ -2514,11 +2514,12 @@ class AIBrain:
         wants_full_detail: bool = False,
         has_explicit_homework_solve: bool = False,
         has_extracted_doc: bool = False,
+        recent_history: str = "",
     ) -> bool:
         """
         Detects coding, software/HTML/script building, debugging, engineering calculations,
-        and academic assignments so Udo automatically switches to Deep Work mode
-        (HIGH thinking + 120s primary Gemini / 150s Antigravity timeout instead of 12s casual chat).
+        academic assignments, and follow-up requests for previously asked code/files so Udo
+        automatically switches to Deep Work mode (ignoring short casual reply caps).
         """
         if has_explicit_homework_solve:
             return True
@@ -2531,13 +2532,35 @@ class AIBrain:
         coding_patterns = (
             r"\b(?:html|css|javascript|typescript|python|java|c\+\+|csharp|c#|rust|golang|php|sql|matlab|arduino|verilog|"
             r"react|next\.?js|node\.?js|flask|django|fastapi|sqlite|regex|algorithm|pseudocode|flowchart|dockerfile)\b",
-            r"\b(?:write|build|create|make|generate|code|program|implement|develop|convert|turn)\s+(?:this|it|me|a|an|the)?\s*"
+            r"\b(?:write|build|create|make|generate|code|program|implement|develop|convert|turn|scaffold)\s+(?:this|it|me|a|an|the)?\s*"
             r"(?:into\s+)?(?:an?\s+)?(?:html|css|js|javascript|python|java|c\+\+|code|script|program|web\s*app|webapp|website|"
-            r"web\s*page|page|landing\s*page|calculator|dashboard|game|bot|api|function|class|module|file|app|tool)\b",
+            r"web\s*page|page|landing\s*page|calculator|dashboard|game|bot|api|function|class|module|file|files|app|tool)\b",
+            r"\b(?:cook\s+up|spin\s+up|whip\s+up|put\s+together)\s+(?:the\s+|a\s+|an\s+|me\s+)?(?:[\w.-]+\s+){0,2}"
+            r"(?:code|script|files?|project|app|bot|program|module|config|repo|website|page)\b",
             r"\b(?:debug|refactor|fix\s+(?:this|my|the)\s+(?:code|bug|error|script|html|css|js|python|function|program))\b",
+            r"\b(?:multiple\s+files?|separate\s+files?|multi[\s-]?file|\d+\s*files?\s+at\s+a\s+time|one\s+file\s+at\s+a\s+time)\b",
         )
         if any(re.search(pat, low) for pat in coding_patterns):
             return True
+
+        # Follow-up turns asking for promised/previously requested code or files (e.g. "where are the files", "give me 1file at a time")
+        followup_file_req = bool(re.search(
+            r"\b(?:where\s+(?:are|is|'s)\s+(?:the\s+)?(?:files?|diles?|code|scripts?|rest|remaining|others?|next\s+one))\b|"
+            r"\b(?:give|send|drop|show|paste)\s+(?:me\s+)?(?:\d+\s*files?|one\s+file|the\s+files?|the\s+diles?|the\s+code|next\s+file|first\s+file|part\s*\d+)\b|"
+            r"\b(?:start\s+with\s+(?:the\s+)?(?:first|config|main|index)\s*files?|continue\s+(?:the\s+)?(?:code|files?)|next\s+file|rest\s+of\s+the\s+code)\b|"
+            r"\b(?:(?:\d+|one)\s*files?|single\s+file)\b",
+            low,
+        ))
+        if followup_file_req and recent_history:
+            tail_hist = "\n".join(str(recent_history).splitlines()[-8:]).lower()
+            has_recent_code_ctx = bool(re.search(
+                r"\b(?:code|script|python|javascript|html|css|config\s+file|separate\s+files?|multiple\s+files?|"
+                r"single\s+file|setting\s+it\s+up|typing\s+them\s+out|starting\s+with\s+the|cook\s+up|build\s+.*bot|"
+                r"source\s+files?|repo|module|program)\b",
+                tail_hist,
+            ))
+            if has_recent_code_ctx:
+                return True
 
         assignment_patterns = (
             r"\b(?:assignment|homework|coursework|lab\s*report|term\s*paper|project\s*report|past\s*question|exam\s*question|"
@@ -8980,6 +9003,7 @@ class AIBrain:
             wants_full_detail=wants_full_detail,
             has_explicit_homework_solve=has_explicit_homework_solve,
             has_extracted_doc=has_extracted_doc,
+            recent_history=full_history,
         )
 
         if wants_full_detail:
@@ -8990,7 +9014,7 @@ class AIBrain:
             )
         elif is_coding_or_assignment:
             clarity_instr = (
-                "**🧠 DEEP WORK MODE (CODING / ASSIGNMENT):** Ignore word limits. Verify every formula/step/syntax detail and output complete runnable code (zero placeholders) or step-by-step math/engineering working (use `[CREATE_PDF: <Title> | <Complete Solution>]` if PDF requested)."
+                "**🧠 DEEP WORK MODE (CODING / ASSIGNMENT):** Ignore word limits. Verify every formula/step/syntax detail and output complete runnable code (zero placeholders) or step-by-step math/engineering working (use `[CREATE_PDF: <Title> | <Complete Solution>]` if PDF requested). If the task cannot actually be built or completed right now (e.g. no official API exists or you cannot output the full code in this reply), state that plainly instead of promising 'setting it up now' or 'hang on'."
             )
         else:
             clarity_instr = ""
