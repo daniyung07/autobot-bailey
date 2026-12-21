@@ -5549,10 +5549,10 @@ class AIBrain:
                         tok in e_str for tok in ("503", "504", "unavailable", "overloaded", "deadline_exceeded", "readtimeout", "timed out", "timeout")
                     )
                     if is_g_overload:
-                        print(f"   ⚠️ [Gemma 4 Safety Net] {g_model} global 503/504 on Key #{k_idx + 1}: {str(e)[:110]} — skipping {g_model} for 60s.")
+                        print(f"   ⚠️ [Gemma 4 Safety Net] {g_model} global 503/504 on Key #{k_idx + 1}: {str(e)[:110]} — skipping {g_model} for 20s.")
                         overloaded_gemma_models.add(m_idx)
                         with self._gemma_lock:
-                            self._gemma_model_overload_until[m_idx] = time.time() + 60.0
+                            self._gemma_model_overload_until[m_idx] = time.time() + 20.0
                         break
                     if is_g_quota:
                         cd = 3600.0 if any(tok in e_str for tok in ("404", "not found", "403", "daily", "perday")) else 45.0
@@ -5745,10 +5745,10 @@ class AIBrain:
                         tok in e_str for tok in ("503", "504", "unavailable", "overloaded", "deadline_exceeded", "readtimeout", "timed out", "timeout")
                     )
                     if is_lb_overload:
-                        print(f"   ⚠️ [Tier-3 Lifeboat] {lb_model} global 503/504 on Key #{k_idx + 1}: {self._format_api_error(e, 240)}")
+                        print(f"   ⚠️ [Tier-3 Lifeboat] {lb_model} global 503/504 on Key #{k_idx + 1}: {self._format_api_error(e, 240)} — skipping for 20s.")
                         overloaded_models.add(m_idx)
                         with self._lifeboat_lock:
-                            self._lifeboat_model_overload_until[m_idx] = time.time() + 60.0
+                            self._lifeboat_model_overload_until[m_idx] = time.time() + 20.0
                         break
                     if is_lb_quota:
                         cd = 3600.0 if any(tok in e_str for tok in ("404", "not found", "403", "daily", "perday")) else 45.0
@@ -6779,8 +6779,8 @@ class AIBrain:
                     cd = max(retry_sec or 45, 30)
                 self._transcribe_pair_cooldown_until[(key_idx, model_idx)] = now + cd
             elif "503" in low or "unavailable" in low or "overloaded" in low:
-                self._transcribe_model_overload_until[model_idx] = now + 60.0
-                self._transcribe_pair_cooldown_until[(key_idx, model_idx)] = now + 60.0
+                self._transcribe_model_overload_until[model_idx] = now + 20.0
+                self._transcribe_pair_cooldown_until[(key_idx, model_idx)] = now + 20.0
             elif "403" in low or "permission_denied" in low or "404" in low or "not found" in low or "deprecated" in low:
                 self._transcribe_pair_cooldown_until[(key_idx, model_idx)] = now + 3600.0
 
@@ -9688,12 +9688,15 @@ class AIBrain:
             except Exception:
                 pass
 
-        # DM fallback — if AI returned nothing, let it stay silent rather than fake excuse
-        if is_dm and (not reply_text or "[IGNORE]" in reply_text):
-            print("   ⚠️ Gemini Failed/Ignored DM. Staying silent.")
+        # DM/Group fallback — keep genuine AI [IGNORE] distinct from empty/None outages
+        if not reply_text:
+            if is_dm:
+                print("   ⚠️ [AI Outage] All AI models failed or returned empty for DM. Staying silent.")
+            return None
+        if "[IGNORE]" in reply_text:
+            if is_dm:
+                print("   🤫 [AI Ignore] Model explicitly chose [IGNORE] for DM.")
             return "[IGNORE]"
-
-        if not reply_text or "[IGNORE]" in reply_text: return "[IGNORE]"
 
         if reply_text:
             # --- PERSONAL ALARM: Only remaining system tag ---

@@ -1548,17 +1548,27 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             print(f"   🤫 [DM Silent Close] AI chose [IGNORE] on short closing remark ('{message[:40]}') — staying quiet.")
             return "[CLOSER_SILENT]"
 
-        # Genuine AI failure or ignored substantive question/message -> mark unread & notify Admin
-        print("   ⚠️ AI returned [IGNORE] or empty on substantive DM. Notifying Admin & marking unread.")
+        # Genuine AI failure/outage OR ignored substantive question/message -> mark unread & notify Admin (non-admin DMs)
+        if not reply:
+            suffix = " Notifying Admin & marking unread." if not is_super_admin else ""
+            print(f"   ⚠️ [DM Outage] All AI models failed or are on cooldown (returned empty) — staying silent.{suffix}")
+        else:
+            suffix = " Notifying Admin & marking unread." if not is_super_admin else ""
+            print(f"   ⚠️ [DM Ignored] AI returned [IGNORE] on substantive DM.{suffix}")
         if not is_super_admin:
             try:
                 bot.mark_as_unread()
             except Exception:
                 pass
+            alert_reason = (
+                "All AI models were unavailable / on cooldown. Chat marked unread so you can reply manually."
+                if not reply
+                else "Bot stayed silent / ignored. Chat marked unread so you are aware."
+            )
             AdminNotifier.queue_notification(
                 f"⚠️ *Unreplied Message from {sender}* ({contact}):\n"
                 f"\"{message[:160]}\"\n\n"
-                f"👆 Bot stayed silent / ignored. Chat marked unread so you are aware.",
+                f"👆 {alert_reason}",
                 meta=_dm_alert_meta(),
             )
         return None
