@@ -583,7 +583,12 @@ def _has_analyzed_video_memory(brain, group_name: str) -> bool:
     return any(m in hist_low for m in _ANALYZED_VIDEO_MARKERS)
 
 
-def _is_recent_unseen_media_reaction(recent_history: str, message: str) -> bool:
+def _is_recent_unseen_media_reaction(
+    recent_history: str,
+    message: str,
+    has_vo_memory: bool = False,
+    has_video_memory: bool = False,
+) -> bool:
     """
     Detects short reactions right after an unseen [Video Attached] or [View Once Detected] in recent
     group history so Udo never organically chimes into media it hasn't analyzed (0 API calls).
@@ -593,14 +598,17 @@ def _is_recent_unseen_media_reaction(recent_history: str, message: str) -> bool:
     if not hist_lines:
         return False
     tail = hist_lines[-2:]
-    saw_unseen = False
+    saw_unseen_vo = False
+    saw_unseen_vid = False
     for ln in tail:
         body = _strip_log_body_for_media_check(ln)
         if any(m in body for m in _ANALYZED_VO_MARKERS) or any(m in body for m in _ANALYZED_VIDEO_MARKERS):
             continue
-        if "[video attached]" in body or "[view once detected]" in body:
-            saw_unseen = True
-    if not saw_unseen:
+        if "[view once detected]" in body and not has_vo_memory:
+            saw_unseen_vo = True
+        if "[video attached]" in body and not has_video_memory:
+            saw_unseen_vid = True
+    if not (saw_unseen_vo or saw_unseen_vid):
         return False
 
     low = str(message or "").lower().strip()
@@ -643,7 +651,20 @@ def get_ai_intent(brain, group_name, message, sender, quote_text=None):
     except Exception:
         recent_history = ""
 
-    if _is_recent_unseen_media_reaction(recent_history, txt):
+    _tail_low = "\n".join(str(recent_history).splitlines()[-2:]).lower()
+    _has_vo_mem = False
+    _has_vid_mem = False
+    if "[view once detected]" in _tail_low:
+        _has_vo_mem, _ = _has_analyzed_view_once_memory(brain, group_name)
+    if "[video attached]" in _tail_low:
+        _has_vid_mem = _has_analyzed_video_memory(brain, group_name)
+
+    if _is_recent_unseen_media_reaction(
+        recent_history,
+        txt,
+        has_vo_memory=_has_vo_mem,
+        has_video_memory=_has_vid_mem,
+    ):
         try:
             brain._last_intent_source = "⏭️ [Unseen Media Reaction Skip]"
         except Exception:
@@ -802,9 +823,6 @@ def _should_reply_to_quote_of_me(brain, group_name, sender, message, quote_text=
         return False, "short_closer_skip"
 
     has_question = "?" in txt
-    words = re.findall(r"[a-zA-Z0-9']+", txt.lower())
-    if len(words) <= 2 and not has_question:
-        return False, "short_closer_skip"
 
     # Cap consecutive back-and-forth turns at 2 within 4 minutes unless they ask a direct question (?)
     consec = _get_consecutive_bot_turns(group_name, window_sec=240.0, now=now)
