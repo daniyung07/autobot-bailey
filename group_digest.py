@@ -349,6 +349,8 @@ def send_group_digest_whatsapp(
     if not res.get("ok"):
         return 200, {**res, "sent": False}
     code, delivery = send_fn(
+        bot,
+        processor,
         target=target,
         message=res["text"],
         title="",

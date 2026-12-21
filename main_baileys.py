@@ -4628,7 +4628,7 @@ def _start_callback_and_monitor_server(
                     "tokens_today": int(tok_today.get("total_tokens", 0) or 0),
                     "calls_today": int(tok_today.get("calls", 0) or 0),
                     "status_saver_enabled": bool(live_settings.get("status_saver_enabled", False)),
-                    "status_stealth_mode": bool(live_settings.get("status_stealth_mode", False)),
+                    "status_stealth_mode": bool(live_settings.get("status_stealth_mode", True)),
                     "recent_replies": recent_replies,
                 })
 
@@ -5208,6 +5208,7 @@ def _start_callback_and_monitor_server(
                 res = bot.mark_status_seen(row.get("msg_id") or "", participant)
                 if (res or {}).get("ok"):
                     db.mark_whatsapp_status_viewed(int(row["id"]))
+                    record_activity("sys", "Status Marked Seen", f"{row.get('sender_name') or 'contact'} (#{row['id']})")
                     return self._send_json(200, {"ok": True, "message": "Marked as seen on WhatsApp."})
                 return self._send_json(502, {"ok": False, "error": str((res or {}).get("error") or "Worker could not mark seen.")})
             if path_only == "/api/statuses/delete":

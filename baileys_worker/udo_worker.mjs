@@ -1014,7 +1014,7 @@ async function handleStatusBroadcastMessage(sock, msg, upsertType, nowSec, statu
       ext = "mp4";
       caption = String(mObj.caption || "").trim();
       durationSec = Math.round(toSafeNumeric(mObj.seconds));
-      maxBytes = 16 * 1024 * 1024;
+      maxBytes = 25 * 1024 * 1024;
     } else if (content.audioMessage) {
       mediaType = "audio";
       mObj = content.audioMessage;
@@ -2410,6 +2410,7 @@ function startControlServer() {
               fromMe: false,
             },
           ]);
+          log("Status manually marked seen (%s, remote=%s, participant=%s)", msgId, remoteJid, participant);
           return sendJson(res, 200, { ok: true, msg_id: msgId, remote_jid: remoteJid });
         } catch (err) {
           return sendJson(res, 500, { ok: false, error: err?.message || String(err) });

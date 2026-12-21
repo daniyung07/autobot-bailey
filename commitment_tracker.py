@@ -394,7 +394,7 @@ def start_commitment_reminder_scheduler(bot, processor, db, send_fn):
                         f"👤 *By:* {src_lbl} · *Due:* {due_lbl}\n\n"
                         f"_Reply *udo done #{cid}* to check it off._"
                     )
-                    code, resp = send_fn(target="Nexus-prime", message=msg, title="", as_pdf=False)
+                    code, resp = send_fn(bot, processor, target="Nexus-prime", message=msg, title="", as_pdf=False)
                     if code == 200 and (resp or {}).get("ok"):
                         db.update_commitment_status(cid, "reminded")
             except Exception as err:

@@ -3419,7 +3419,7 @@
           <label class="toggle-row" for="set-status-stealth">
             <div>
               <div class="field-label">🕶️ Stealth status viewer (hide &ldquo;Viewed by&rdquo;)</div>
-              <div class="sub">When ON, Udo captures statuses silently without sending a read receipt (posters won&rsquo;t see you viewed them). Turn OFF to auto-view statuses publicly.</div>
+              <div class="sub">When ON, Udo captures statuses silently without sending a read receipt. View them inside Udo&rsquo;s <strong>Statuses</strong> tab &mdash; opening a status in WhatsApp on your phone still marks you Seen. Turn OFF to auto-view statuses publicly.</div>
             </div>
             <input type="checkbox" id="set-status-stealth" checked />
           </label>
@@ -3781,7 +3781,7 @@
         <div class="card-head">
           <div>
             <h2>Status Saver &amp; Stealth Viewer</h2>
-            <p class="sub">Toggle WhatsApp status capture on or off right here. In <strong>Stealth Mode</strong>, Udo downloads contacts&rsquo; photos, videos, audio, and text statuses silently without showing you in their &ldquo;Viewed by&rdquo; list.</p>
+            <p class="sub">Toggle WhatsApp status capture on or off right here. In <strong>Stealth Mode</strong>, Udo downloads contacts&rsquo; photos, videos, audio, and text statuses silently without showing you in their &ldquo;Viewed by&rdquo; list &mdash; <strong>view them here in Udo</strong> (opening them inside WhatsApp on your phone still marks you Seen).</p>
           </div>
           <span id="status-mode-badge" class="badge">OFF</span>
         </div>
@@ -3798,7 +3798,7 @@
           <label class="toggle-row" for="st-toggle-stealth">
             <div>
               <div class="field-label">🕶️ Stealth Mode (Hide &ldquo;Viewed by&rdquo; Receipt)</div>
-              <div class="sub"><strong>ON</strong> = 100% invisible stealth capture (no read receipt sent). <strong>OFF</strong> = auto-view statuses publicly so posters see you viewed them.</div>
+              <div class="sub"><strong>ON</strong> = Udo captures silently (no read receipt sent; only hides views done here in Udo, not inside WhatsApp on your phone). <strong>OFF</strong> = auto-view statuses publicly so posters see you viewed them.</div>
             </div>
             <input type="checkbox" id="st-toggle-stealth" checked onchange="saveStatusToggles()" />
           </label>
