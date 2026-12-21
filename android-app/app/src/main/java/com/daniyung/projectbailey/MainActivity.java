@@ -3035,11 +3035,13 @@ public class MainActivity extends Activity implements SensorEventListener {
         }
         double lat = loc.getLatitude();
         double lon = loc.getLongitude();
+        double accM = loc.hasAccuracy() ? loc.getAccuracy() : -1.0;
+        boolean isPinAction = (customPinName != null && !customPinName.isEmpty()) || saveAsLodge;
         ApiClient.ApiResult res;
         if (customPinName != null && !customPinName.isEmpty()) {
             res = ApiClient.savePinnedPlace(this, customPinName, lat, lon);
         } else {
-            res = ApiClient.postGpsLocation(this, lat, lon, saveAsLodge);
+            res = ApiClient.postGpsLocation(this, lat, lon, accM, saveAsLodge);
         }
         runOnUiThread(() -> {
             if (res.statusCode == 401) { goToLogin(); return; }
@@ -3056,7 +3058,7 @@ public class MainActivity extends Activity implements SensorEventListener {
             }
             showStatusNote(res.json.optString("message", "Updated! Replying: \"" + prev + "\""));
             if (Prefs.isTrackingEnabled(this)) {
-                startLocationService(LocationSyncService.ACTION_START);
+                startLocationService(isPinAction ? LocationSyncService.ACTION_CHECK_REPLIES : LocationSyncService.ACTION_START);
             }
         });
     }

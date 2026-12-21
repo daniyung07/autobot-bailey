@@ -203,12 +203,26 @@ public class LocationSyncService extends Service implements LocationListener {
     private Location getBestLastKnownLocation() {
         if (locationManager == null || !hasLocationPermission()) return null;
         Location best = null;
+        long now = System.currentTimeMillis();
         for (String provider : locationManager.getProviders(true)) {
             try {
                 Location l = locationManager.getLastKnownLocation(provider);
                 if (l == null) continue;
-                if (best == null || l.getTime() > best.getTime() || l.getAccuracy() < best.getAccuracy()) {
+                if (best == null) {
                     best = l;
+                    continue;
+                }
+                boolean lFresh = (now - l.getTime()) <= 5 * 60_000L;
+                boolean bestFresh = (now - best.getTime()) <= 5 * 60_000L;
+                if (lFresh && !bestFresh) {
+                    best = l;
+                } else if (lFresh == bestFresh) {
+                    long ageDiffMs = l.getTime() - best.getTime();
+                    if (ageDiffMs > 120_000L) {
+                        best = l;
+                    } else if (Math.abs(ageDiffMs) <= 120_000L && l.getAccuracy() < best.getAccuracy()) {
+                        best = l;
+                    }
                 }
             } catch (Exception ignored) {
             }
@@ -250,6 +264,7 @@ public class LocationSyncService extends Service implements LocationListener {
 
         double lat = loc.getLatitude();
         double lon = loc.getLongitude();
+        double accM = loc.hasAccuracy() ? loc.getAccuracy() : -1.0;
         long now = System.currentTimeMillis();
 
         if (!force) {
@@ -270,7 +285,7 @@ public class LocationSyncService extends Service implements LocationListener {
         lastUploadMs = now;
 
         ioExecutor.execute(() -> {
-            ApiClient.ApiResult res = ApiClient.postGpsLocation(LocationSyncService.this, lat, lon, false);
+            ApiClient.ApiResult res = ApiClient.postGpsLocation(LocationSyncService.this, lat, lon, accM, false);
             if (res.statusCode == 401) {
                 Prefs.clearAuthSession(LocationSyncService.this);
                 Intent exp = new Intent(BROADCAST_AUTH_EXPIRED);
@@ -282,7 +297,16 @@ public class LocationSyncService extends Service implements LocationListener {
             if (res.ok) {
                 String place = res.json.optString("location", "");
                 String preview = res.json.optString("reply_preview", "");
-                Prefs.saveLocationState(LocationSyncService.this, place, preview, System.currentTimeMillis(), lat, lon, true);
+                boolean ignoredCoarse = res.json.optBoolean("ignored_coarse", false);
+                Prefs.saveLocationState(
+                        LocationSyncService.this,
+                        place,
+                        preview,
+                        System.currentTimeMillis(),
+                        ignoredCoarse ? (Prefs.getLastLat(LocationSyncService.this) != null ? Prefs.getLastLat(LocationSyncService.this) : lat) : lat,
+                        ignoredCoarse ? (Prefs.getLastLon(LocationSyncService.this) != null ? Prefs.getLastLon(LocationSyncService.this) : lon) : lon,
+                        true
+                );
                 updateNotification(buildNotificationSubtext());
                 Intent upd = new Intent(BROADCAST_LOCATION_UPDATED);
                 upd.setPackage(getPackageName());

@@ -4685,6 +4685,8 @@ def _start_callback_and_monitor_server(
             deleted = db.delete_user_place(uid, pid_int)
             if not deleted:
                 return self._send_json(404, {"ok": False, "error": "Saved place not found."})
+            with location_cache_lock:
+                _LAST_GPS_POST_CACHE.pop(uid, None)
             uloc = db.get_user_location(uid)
             info = Config.get_live_location(db=db, user_id=uid)
             if uloc.get("lat") is not None and uloc.get("lon") is not None:
@@ -4702,6 +4704,7 @@ def _start_callback_and_monitor_server(
                         record_activity("sys", "Location", f"@{user['username']} re-resolved to '{info['location']}' after removing spot")
                 except Exception:
                     pass
+            print(f"   📍 [Location] @{user['username']} (uid={uid}) deleted place id={pid_int} -> now '{info.get('location')}'")
             return self._send_json(200, {"ok": True, **info, "places": db.list_user_places(uid)})
 
         def do_DELETE(self):
@@ -4855,6 +4858,15 @@ def _start_callback_and_monitor_server(
                 raw_label = str(payload.get("location") or payload.get("label") or "").strip()
                 raw_lat = payload.get("lat")
                 raw_lon = payload.get("lon")
+                raw_acc = payload.get("accuracy_m") if payload.get("accuracy_m") is not None else payload.get("accuracy")
+                acc_val = None
+                if raw_acc is not None and str(raw_acc) != "":
+                    try:
+                        parsed_acc = float(raw_acc)
+                        if parsed_acc >= 0 and parsed_acc < 1_000_000:
+                            acc_val = parsed_acc
+                    except Exception:
+                        acc_val = None
                 lat_val = None
                 lon_val = None
                 if raw_lat is not None and raw_lon is not None and str(raw_lat) != "" and str(raw_lon) != "":
@@ -4884,6 +4896,7 @@ def _start_callback_and_monitor_server(
                     info = Config.set_lodge_coords(lat_val, lon_val, db=db, user_id=uid)
                     with location_cache_lock:
                         _LAST_GPS_POST_CACHE.pop(uid, None)
+                    print(f"   📍 [Location] @{user['username']} (uid={uid}) saved lodge spot ({lat_val:.5f},{lon_val:.5f}, acc={acc_val})")
                     record_activity("sys", "Location", f"@{user['username']} saved lodge spot — replies \"im in my lodge\"")
                     return self._send_json(200, {
                         "ok": True,
@@ -4893,6 +4906,25 @@ def _start_callback_and_monitor_server(
                 prev_loc_info = Config.get_live_location(db=db, user_id=uid)
                 prev_loc_name = str(prev_loc_info.get("location") or "").strip()
                 now_ts = time.time()
+
+                # Hold existing location when a background GPS fix is wildly coarse (e.g. >800m cell-tower jump)
+                if (
+                    source == "gps"
+                    and not raw_label
+                    and acc_val is not None
+                    and acc_val > 800.0
+                    and prev_loc_info.get("configured")
+                ):
+                    print(
+                        f"   📍 [Location] @{user['username']} (uid={uid}) ignored coarse GPS fix "
+                        f"acc={acc_val:.0f}m > 800m (kept '{prev_loc_name}')"
+                    )
+                    return self._send_json(200, {
+                        "ok": True,
+                        **prev_loc_info,
+                        "ignored_coarse": True,
+                        "message": f"Kept \"{prev_loc_info['reply_preview']}\" (weak GPS accuracy ±{int(acc_val)}m)",
+                    })
 
                 # Server-side GPS spam shield: absorb rapid-fire / jittering GPS pings (e.g. phone cell vs GPS ping-pong)
                 if source == "gps" and not raw_label and lat_val is not None and lon_val is not None:
@@ -4915,8 +4947,16 @@ def _start_callback_and_monitor_server(
                                 "message": f"Location synced: \"{cached_info['reply_preview']}\"",
                             })
 
+                geo_diag = {}
                 if not raw_label and lat_val is not None and lon_val is not None:
-                    resolved_name = Config.reverse_geocode_coords(lat_val, lon_val, db=db, user_id=uid)
+                    resolved_name = Config.reverse_geocode_coords(
+                        lat_val,
+                        lon_val,
+                        db=db,
+                        user_id=uid,
+                        accuracy_m=acc_val,
+                        diag=geo_diag,
+                    )
                     if not resolved_name:
                         return self._send_json(422, {
                             "ok": False,
@@ -4949,6 +4989,16 @@ def _start_callback_and_monitor_server(
                         }
                     else:
                         _LAST_GPS_POST_CACHE.pop(uid, None)
+                near_pin = geo_diag.get("nearest_pin")
+                near_dist = geo_diag.get("nearest_dist_m")
+                miss_note = ""
+                if near_pin and near_dist is not None and near_dist <= 1500.0 and geo_diag.get("resolver") != "saved_pin":
+                    miss_note = f" | missed '{near_pin}' (dist={near_dist}m > rad={geo_diag.get('nearest_rad_m')}m)"
+                if should_log_activity or miss_note:
+                    print(
+                        f"   📍 [Location] @{user['username']} (uid={uid}) '{prev_loc_name}' -> '{new_loc_name}' "
+                        f"({src_pretty}, via={geo_diag.get('resolver') or source}, acc={acc_val}){miss_note}"
+                    )
                 if should_log_activity:
                     record_activity("sys", "Location", f"@{user['username']} -> '{info['location']}' ({src_pretty}) -> \"{info['reply_preview']}\"")
                 return self._send_json(200, {
@@ -4970,7 +5020,7 @@ def _start_callback_and_monitor_server(
                 try:
                     lat_val = float(payload.get("lat"))
                     lon_val = float(payload.get("lon"))
-                    radius_m = float(payload.get("radius_m") or 220.0)
+                    radius_m = float(payload.get("radius_m") or 260.0)
                     if not (-90.0 <= lat_val <= 90.0 and -180.0 <= lon_val <= 180.0):
                         raise ValueError("out of range")
                 except Exception:
@@ -4995,6 +5045,15 @@ def _start_callback_and_monitor_server(
                     info = Config.set_lodge_coords(lat_val, lon_val, db=db, user_id=uid)
                 else:
                     info = Config.set_live_location(label=name, lat=lat_val, lon=lon_val, source="gps", db=db, user_id=uid)
+                # Always invalidate the 60s GPS dedupe cache so an immediate follow-up ping never snaps back to the old cached place
+                with location_cache_lock:
+                    _LAST_GPS_POST_CACHE.pop(uid, None)
+                owner_u = db.get_owner_user()
+                is_owner = (owner_u is None) or (int(owner_u["id"]) == uid)
+                print(
+                    f"   📍 [Location] @{user['username']} (uid={uid}, owner={is_owner}) pinned '{name}' "
+                    f"at ({lat_val:.5f},{lon_val:.5f}, rad={radius_m:.0f}m) -> '{info.get('location')}'"
+                )
                 record_activity("sys", "Location", f"@{user['username']} pinned spot '{name}' -> \"{info['reply_preview']}\"")
                 return self._send_json(200, {
                     "ok": True,

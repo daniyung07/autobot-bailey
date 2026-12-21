@@ -139,11 +139,18 @@ public final class ApiClient {
     }
 
     public static ApiResult postGpsLocation(Context ctx, double lat, double lon, boolean saveAsLodge) {
+        return postGpsLocation(ctx, lat, lon, -1.0, saveAsLodge);
+    }
+
+    public static ApiResult postGpsLocation(Context ctx, double lat, double lon, double accuracyM, boolean saveAsLodge) {
         try {
             JSONObject body = new JSONObject();
             body.put("lat", lat);
             body.put("lon", lon);
             body.put("source", "gps");
+            if (accuracyM >= 0.0 && Double.isFinite(accuracyM)) {
+                body.put("accuracy_m", Math.round(accuracyM * 10.0) / 10.0);
+            }
             if (saveAsLodge) body.put("save_as_lodge", true);
             return request(ctx, "POST", "/api/location", body, true);
         } catch (Exception e) {
@@ -168,7 +175,7 @@ public final class ApiClient {
             body.put("name", name);
             body.put("lat", lat);
             body.put("lon", lon);
-            body.put("radius_m", 220);
+            body.put("radius_m", 260);
             return request(ctx, "POST", "/api/location/places", body, true);
         } catch (Exception e) {
             return new ApiResult(0, false, null, e.getMessage());

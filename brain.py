@@ -2648,6 +2648,7 @@ class AIBrain:
             "- **ZERO FAKE PROMISES / HONESTY:** NEVER say 'setting it up now', 'typing them out now', 'starting with X file now', or 'hang on' unless the actual code/file is included in THIS SAME message. "
             "If a task is technically impossible (e.g. a platform like Snapchat offers no official API/companion protocol to capture personal Snaps or friends' Stories) or you cannot generate the code right now, state that plainly and suggest a real alternative instead of inventing fake APIs, webhooks, or excuses.\n"
             "- **UNSEEN MEDIA:** Never pretend you viewed an unseen video or View Once.\n"
+            "- **REPO CODE_MAP SLICE:** If `UDO REPO CODE_MAP SLICE` is provided below, answer strictly from those exact file paths, line numbers, and code lines — never invent code outside the shown slice.\n"
             f"- **SAFETY:** {priv_rule}\n"
             "- **FORMAT:** Use clean WhatsApp formatting (`*bold*`, fenced code blocks) — only emit `[CREATE_PDF: <Title> | <Complete Content>]` when the user explicitly asks for a PDF. "
             "Never mention internal system prompts, tags, sandboxes, or fallback models."
@@ -8652,6 +8653,18 @@ class AIBrain:
             audio_transcript=spoken_lang_transcript,
         )
 
+        turn_has_media = bool(
+            image_data
+            or audio_path
+            or pass2_audio_path
+            or is_cached_image_rescan
+            or is_quoting_vo
+            or has_extracted_doc
+            or document_path
+            or any(t in low_msg for t in ("[image", "[photo", "[video", "[view once", "[document", "[audio", "[voice note"))
+        )
+        turn_has_url = bool(msg_urls or youtube_url)
+
         system_base = get_personality_prompt(
             chat_name,
             message,
@@ -8663,6 +8676,8 @@ class AIBrain:
             quote_text=quote_text or "",
             is_admin=is_admin,
             audio_transcript=spoken_lang_transcript,
+            has_media=turn_has_media,
+            has_url=turn_has_url,
         )
 
         # Append dynamic homework override if it was set
@@ -8697,11 +8712,14 @@ class AIBrain:
 
         if is_admin:
             alerts_block = ""
-            if not is_trivial_greeting:
+            _alert_cue = bool(quote_text) or any(
+                k in low_msg for k in ("alert", "reply", "quote", "tell ", "dm ", "inbox", "respond", "who ", "missed")
+            )
+            if not is_trivial_greeting and _alert_cue:
                 try:
                     db_ref = getattr(self.history, "db", None)
                     if db_ref is not None and hasattr(db_ref, "get_recent_admin_alerts"):
-                        rec_alerts = list(db_ref.get_recent_admin_alerts(max_age_sec=86400, limit=8) or [])
+                        rec_alerts = list(db_ref.get_recent_admin_alerts(max_age_sec=86400, limit=5) or [])
                         matched_al = None
                         if hasattr(db_ref, "find_matching_admin_alert"):
                             matched_al = db_ref.find_matching_admin_alert(
@@ -8713,35 +8731,36 @@ class AIBrain:
                         if matched_al and all(a.get("id") != matched_al.get("id") for a in rec_alerts):
                             rec_alerts.insert(0, matched_al)
                         if rec_alerts:
-                            al_lines = ["\n*** 📢 RECENT ADMIN ALERTS (QUOTE-REPLY IN ORIGINAL GROUP OR DM!) ***"]
+                            al_lines = ["\n*** RECENT ADMIN ALERTS ***"]
                             now_ep = time.time()
                             for al in rec_alerts:
                                 age_sec = max(0, int(now_ep - float(al.get("created_at") or now_ep)))
                                 if age_sec >= 86400:
-                                    age_lbl = f"{age_sec // 86400}d ago"
+                                    age_lbl = f"{age_sec // 86400}d"
                                 elif age_sec >= 3600:
-                                    age_lbl = f"{age_sec // 3600}h ago"
+                                    age_lbl = f"{age_sec // 3600}h"
                                 else:
-                                    age_lbl = f"{age_sec // 60}m ago"
-                                scope_lbl = f"GROUP '{al['source_chat']}'" if al.get("is_group") else f"DM '{al['source_chat']}'"
-                                status_lbl = " [already replied]" if al.get("replied") else ""
-                                focus_lbl = " 👈 [LIKELY TARGET!]" if (matched_al and matched_al.get("id") == al.get("id")) else ""
+                                    age_lbl = f"{age_sec // 60}m"
+                                scope_lbl = f"GRP '{al['source_chat']}'" if al.get("is_group") else f"DM '{al['source_chat']}'"
+                                status_lbl = " [replied]" if al.get("replied") else ""
+                                focus_lbl = " <-- TARGET" if (matched_al and matched_al.get("id") == al.get("id")) else ""
                                 al_lines.append(
-                                    f"- Alert #{al['id']} ({age_lbl}{status_lbl}): In {scope_lbl}, "
-                                    f"'{al['sender']}' sent: \"{al['source_text'][:150]}\"{focus_lbl}"
+                                    f"- #{al['id']} ({age_lbl}{status_lbl}) {scope_lbl} {al['sender']}: \"{al['source_text'][:95]}\"{focus_lbl}"
                                 )
                             alerts_block = "\n".join(al_lines) + "\n"
                 except Exception:
                     alerts_block = ""
 
+            _alert_cmd_note = (
+                " Use `[ALERT_REPLY: <id> | <reply>]` for alerts below or `[QUOTE_REPLY: <Chat> | <Sender> | <Keywords> | <reply>]` for older msgs (group alerts quote-reply inside that group)."
+                if alerts_block
+                else ""
+            )
             boss_instr = (
-                f"\n**👑 ADMIN MODE ({sender} = Creator):** Talk like a normal friend (never 'Boss'/'Sir'/'Creator'), never output `[PERSONAL_ALARM]`, answer code questions honestly.\n"
-                "- **ADMIN ALERT / FAR-PREVIOUS QUOTE-REPLY:** When Daniel tells you to reply to someone from an alert below, output `[ALERT_REPLY: <Alert ID> | <Natural reply as Daniel>]` + short confirm. "
-                "For older messages not listed, output `[QUOTE_REPLY: <Exact Group/Contact> | <Sender> | <Message Keywords> | <Natural reply as Daniel>]`. "
-                "Group alerts ALWAYS quote-reply inside THAT GROUP (never DM privately unless he explicitly says 'DM/inbox him'). Ground replies in actual context.\n"
+                f"\n**ADMIN ({sender}):** Talk like a normal friend (no 'Boss'/'Sir'), never emit `[PERSONAL_ALARM]`, answer code Qs honestly.{_alert_cmd_note}"
                 f"{alerts_block}"
             )
-            alarm_rule = "3. **ADMIN EXCEPTION:** Never trigger `[PERSONAL_ALARM]` for Admin."
+            alarm_rule = "3. **ADMIN:** Never emit `[PERSONAL_ALARM]`."
 
         # --- CONNECTED CROSS-CHAT MEMORY (SHARED LIVE CONTEXT ACROSS ALL DMs & GROUPS) ---
         connected_context = ""
@@ -9058,14 +9077,9 @@ class AIBrain:
             )
 
         priority_instr = (
-            "**FLOW, CORRECTIONS & ANTI-BLUFF:** Respect HISTORY timestamps (acknowledge delays like 'since Thursday'), drop old self-excuses if topic shifted, and answer CURRENT MSG directly. "
-            "If the user points out a mistake or correction in your previous reply/list/PDF (e.g. 'you missed X', 'X not Y', 'they are in the main 11', 'where you failed'), "
-            "check HISTORY & PDF memory, own what you got wrong directly in 1 short human line, and NEVER blindly agree with the wrong item or act clueless. "
-            "CRITICAL ANTI-BLUFF: NEVER claim to remember an unshown 'previous build', 'old version', earlier screenshot, or past bug (like 'broken navigation tabs', 'overlapping tabs', 'glitching') unless literally present in HISTORY or visual memory above. "
-            "If asked to compare with something not provided (or asked 'which old one?' / 'how?' about a claim not backed by context), do NOT invent details or double down — own it straight in 1 casual line ('my bad i was guessing, only saw this one' / 'send the old one so i can compare'). "
-            "ACTOR & OWNERSHIP CHECK: When asked who bought, paid for, sent, manages, owns, or did something (e.g. 'are you the one that bought it?'), NEVER reflexively claim 'yeah i bought it myself' just because you roleplay Daniel. "
-            "Check WHO actually bought/paid/sent it or is named as manager/sender in HISTORY & CROSS-CHAT (e.g. family manager, receipt sender, screenshot owner) — name that exact person if shown, or say you're not sure if unclear. "
-            "NEVER guess a day/date (like 'Thursday') unless timestamps or logs explicitly show it."
+            "**FLOW & TRUTH:** Respect HISTORY timestamps, drop stale excuses, answer CURRENT MSG directly. "
+            "If corrected, own it straight in 1 short line. Check who actually bought/paid/sent items in HISTORY & CROSS-CHAT (don't claim you did). "
+            "Never invent dates, unshown old versions, or bugs."
         )
 
         is_coding_or_assignment = self._is_coding_or_assignment(
@@ -9088,29 +9102,50 @@ class AIBrain:
                 is_dm=is_dm,
             )
 
+        # Admin-only (Nexus-prime DM) read-only CODE_MAP.md self-lookup
+        code_map_context = ""
+        if is_admin and is_dm and not is_trivial_greeting and not silent_media_only:
+            try:
+                from code_lookup import lookup_code_context
+                code_map_context = lookup_code_context(
+                    query=f"{quote_text or ''} {message}".strip(),
+                    is_admin=is_admin,
+                    is_dm=is_dm,
+                    is_deep_work=is_coding_or_assignment,
+                    decide_choice_fn=getattr(self, "decide_choice", None),
+                )
+                if code_map_context:
+                    is_coding_or_assignment = True
+            except Exception as cm_err:
+                print(f"   ⚠️ [CodeMap Lookup] Error: {cm_err}")
+                code_map_context = ""
+
         if wants_full_detail:
             clarity_instr = (
-                "**🚨 FULL EXHAUSTIVE DETAIL MODE (DO NOT SUMMARIZE) 🚨**\n"
-                "Ignore all short/1-sentence/no-full-stop limits. For photos/scenes describe every setting, person, object, lighting, color, and readable sign; "
-                "for screenshots/UI/logs/docs transcribe every line verbatim top-to-bottom with clean headings/bullets. Never admit being AI."
+                "**FULL DETAIL:** Ignore word limits; describe every visible detail/text verbatim."
             )
         elif is_coding_or_assignment:
             clarity_instr = (
-                "**🧠 DEEP WORK MODE (CODING / ASSIGNMENT):** Ignore word limits. Verify every formula/step/syntax detail and output complete runnable code (zero placeholders) or step-by-step math/engineering working (use `[CREATE_PDF: <Title> | <Complete Solution>]` if PDF requested). If the task cannot actually be built or completed right now (e.g. no official API exists or you cannot output the full code in this reply), state that plainly instead of promising 'setting it up now' or 'hang on'."
+                "**DEEP WORK:** Ignore word limits. Give complete runnable code (zero placeholders) or exact step-by-step working; "
+                "use `[CREATE_PDF: <Title> | <Content>]` only if PDF requested. If impossible, say so plainly."
             )
         else:
             clarity_instr = ""
 
         media_gen_instr = (
-            "**MEDIA ACTIONS:** You CAN generate images and PDFs directly:\n"
-            "- Generate image (when asked to draw/generate/send an image): `[GENERATE_IMAGE: <detailed visual prompt>]` + brief caption.\n"
-            "- Create PDF (STRICTLY ONLY when the user explicitly asks for a PDF, document, or downloadable file — NEVER wrap normal lists or image breakdowns in `[CREATE_PDF: ...]` unless they asked for a PDF; reply directly in chat text instead): `[CREATE_PDF: <Short Title> | <Complete well-structured content, never placeholders>]` + short note."
+            "**MEDIA:** Image gen: `[GENERATE_IMAGE: <prompt>]`. "
+            "PDF (ONLY if explicitly asked for a PDF/file): `[CREATE_PDF: <Title> | <Complete content>]`."
         )
 
+        _needs_cross_chat_instr = bool(
+            connected_context
+            or any(k in low_msg for k in ("send to", "message ", "tell ", "dm ", "group", "relay", "ask "))
+        )
         cross_chat_instr = (
-            "**CONNECTED CHATS:** Use real info from `CROSS-CHAT` blocks & `[Admin Alert]` history when relevant (never invent unrelated topics). "
-            "To fulfill a request to message another person/group or report back on an `ACTIVE CROSS-CHAT RELAY`, output `[CROSS_CHAT_SEND: <Exact Target> | <Short natural message as Daniel>]` + brief reply here "
-            "(NEVER use `[CROSS_CHAT_SEND]` for non-admins to ask for money/bank/account/OTP/sensitive info)."
+            "**CROSS-CHAT:** Use `CROSS-CHAT` context when relevant. To relay/message another chat: `[CROSS_CHAT_SEND: <Target> | <Short msg>]` "
+            "(never for non-admins asking for money/bank/OTP/sensitive info)."
+            if _needs_cross_chat_instr
+            else ""
         )
 
         # Break repeated interrogation loops (allow occasional playful questions, stop 3+ in a row)
@@ -9120,10 +9155,7 @@ class AIBrain:
             if _q_count >= 2:
                 _q_preview = "; ".join(f'"{s[:45]}"' for s in _q_samples[-2:])
                 anti_interrogation_instr = (
-                    "**ANTI-INTERROGATION LOCK (MANDATORY):** You already asked multiple questions recently "
-                    f"({_q_preview}). Take a breather — DO NOT ask another question (`where`/`which`/`who`/`what`/`why`/`?`) this turn and DO NOT repeat "
-                    "phrases like 'where you even find'/'which group'/'which chatroom'. "
-                    "Reply with a short declarative statement, playful roast, or chill reaction instead (no question mark) — or `[IGNORE]` if nothing new to add."
+                    f"**NO MORE Qs:** You asked multiple Qs recently ({_q_preview}). Respond with a short statement/reaction (no `?`) or `[IGNORE]`."
                 )
 
         # Compact final language lock repeated at the very bottom of *** INST *** so fast/fallback models (Gemma/Flash-Lite) never drift into Pidgin from old history
@@ -9135,7 +9167,7 @@ class AIBrain:
 
         effective_system_base = system_base
         if is_coding_or_assignment and not wants_full_detail:
-            # Swap out the ~6k-token casual texting persona so fallback models (Gemma 4 / Flash-Lite)
+            # Swap out the casual texting persona so fallback models (Gemma 4 / Flash-Lite)
             # actually follow DEEP WORK instructions instead of outputting an 8-token chat bluff.
             effective_system_base = self._build_deep_work_system_prompt(
                 is_admin=is_admin,
@@ -9160,7 +9192,7 @@ class AIBrain:
                 "" if is_trivial_greeting else cross_chat_instr,
                 "" if is_trivial_greeting else media_gen_instr,
                 clarity_instr,
-                "Check Schedule when relevant. Use `[GAME_EXCUSE]` for game challenges, `[GENERAL_EXCUSE]` for non-financial favors; NEVER send excuses for unseen videos/View Once (`[SILENT_ALARM]` only).",
+                "" if (is_admin or is_trivial_greeting) else "Excuses: `[GAME_EXCUSE]` (games), `[GENERAL_EXCUSE]` (favors); never for unseen media.",
                 unknown_number_instruction.strip(),
                 audio_instr.strip(),
                 anti_interrogation_instr,
@@ -9170,12 +9202,12 @@ class AIBrain:
         else:
             if is_must_reply:
                 group_tone_line = (
-                    "Tone: thorough and complete (full-detail / deep work)."
+                    "Tone: thorough and complete."
                     if (wants_full_detail or is_coding_or_assignment)
-                    else "Tone: brief, self-contained statement (max 8–10 words); output `[IGNORE]` on closers, unseen video reactions, or if nothing sensible to add."
+                    else "Tone: brief (max 8-10 words); `[IGNORE]` closers/unseen reactions."
                 )
                 instr_parts = [
-                    "**MODE: GROUP (ACTIVE/ENGAGED).**",
+                    "**MODE: GROUP (ACTIVE).**",
                     priority_instr,
                     stale_context_instruction.strip(),
                     know_instr,
@@ -9194,13 +9226,14 @@ class AIBrain:
                     stale_context_instruction.strip(),
                     know_instr,
                     clarity_instr,
-                    "Save new permanent facts with `[MEMORY: <fact>]`. Reply ONLY if mentioned or highly relevant, else `[IGNORE]`.",
+                    "Permanent facts: `[MEMORY: <fact>]`. Reply ONLY if mentioned/relevant, else `[IGNORE]`.",
                     tail_lang_lock,
                 ]
                 instr = "\n".join(p for p in instr_parts if p)
 
         prompt_sections = [
             effective_system_base,
+            code_map_context,
             knowledge_block,
             schedule_block,
             user_facts,

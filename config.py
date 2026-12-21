@@ -1,5 +1,6 @@
 import hashlib
 import json
+import math
 import os
 import re
 import time
@@ -436,7 +437,7 @@ class Config:
         return cls.set_live_location(label="my lodge", lat=lat_f, lon=lon_f, source="gps", db=target_db, user_id=user_id)
 
     @classmethod
-    def reverse_geocode_coords(cls, lat, lon, db=None, user_id=None) -> str:
+    def reverse_geocode_coords(cls, lat, lon, db=None, user_id=None, accuracy_m=None, diag: dict = None) -> str:
         """
         Resolves GPS coordinates into ONE short, casual local place name (e.g. 'home', 'my house', 'my lodge', 'school', 'Hilltop', 'Orba', 'Nsukka market'):
         1. User's custom saved places (closest match; if two spots overlap at the same building within 40m, the most recently pinned spot wins)
@@ -449,6 +450,19 @@ class Config:
             lon_f = float(lon)
         except Exception:
             return ""
+
+        acc_bonus = 0.0
+        if accuracy_m is not None:
+            try:
+                acc_val = float(accuracy_m)
+                if math.isfinite(acc_val) and acc_val > 0:
+                    acc_bonus = min(acc_val, 350.0)
+            except Exception:
+                acc_bonus = 0.0
+
+        if isinstance(diag, dict):
+            diag.clear()
+            diag["accuracy_m"] = round(acc_bonus, 1) if accuracy_m is not None else None
 
         target_db = db
         if target_db is None:
@@ -471,6 +485,7 @@ class Config:
                     lookup_uid = None
             if lookup_uid is not None:
                 matches = []
+                nearest_miss = None
                 for p in target_db.list_user_places(int(lookup_uid)):
                     try:
                         norm_name = cls.normalize_simple_location(p["name"])
@@ -479,28 +494,42 @@ class Config:
                         if cls.is_lodge_location(norm_name):
                             user_has_lodge_pin = True
                         d = cls._haversine_meters(lat_f, lon_f, float(p["lat"]), float(p["lon"]))
-                        rad = max(40.0, float(p.get("radius_m") or 180.0))
-                        if d <= rad:
+                        rad = max(40.0, float(p.get("radius_m") or 220.0))
+                        eff_rad = rad + acc_bonus
+                        if d <= eff_rad:
                             matches.append((
                                 d,
                                 float(p.get("created_at") or 0.0),
                                 int(p.get("id") or 0),
                                 norm_name,
+                                rad,
                             ))
+                        elif nearest_miss is None or d < nearest_miss[0]:
+                            nearest_miss = (d, rad, norm_name)
                     except Exception:
                         continue
+                if isinstance(diag, dict) and nearest_miss is not None:
+                    diag["nearest_pin"] = nearest_miss[2]
+                    diag["nearest_dist_m"] = round(nearest_miss[0], 1)
+                    diag["nearest_rad_m"] = round(nearest_miss[1], 1)
                 if matches:
                     min_dist = min(m[0] for m in matches)
                     # Among spots within 40m of the closest match (overlapping pins at the same building),
                     # prefer the most recently saved/updated pin so a newer 'my house' pin beats an accidental older 'my lodge' pin.
                     near_best = [m for m in matches if (m[0] - min_dist) <= 40.0]
                     near_best.sort(key=lambda m: (-m[1], -m[2], m[0]))
+                    if isinstance(diag, dict):
+                        diag["resolver"] = "saved_pin"
+                        diag["matched_dist_m"] = round(near_best[0][0], 1)
+                        diag["matched_rad_m"] = round(near_best[0][4], 1)
                     return near_best[0][3]
 
         # 2. Fallback to legacy saved Lodge coords only if no saved place matched and no explicit lodge pin exists
         if not user_has_lodge_pin:
             lodge = cls.get_lodge_coords(db=target_db, user_id=user_id)
-            if lodge and cls._haversine_meters(lat_f, lon_f, lodge["lat"], lodge["lon"]) <= 160.0:
+            if lodge and cls._haversine_meters(lat_f, lon_f, lodge["lat"], lodge["lon"]) <= (160.0 + acc_bonus):
+                if isinstance(diag, dict):
+                    diag["resolver"] = "legacy_lodge"
                 return "my lodge"
 
         # 3. Check verified Nsukka / UNN / Hilltop / Odim / Nsukka market / Orba zones
@@ -512,7 +541,12 @@ class Config:
                 best_zone_dist = d
                 best_zone = z["name"]
         if best_zone:
+            if isinstance(diag, dict):
+                diag["resolver"] = "local_zone"
             return best_zone
+
+        if isinstance(diag, dict):
+            diag["resolver"] = "nominatim"
 
         # 4. Fallback to OpenStreetMap Nominatim (single short neighborhood/town name anywhere in the world)
         try:
