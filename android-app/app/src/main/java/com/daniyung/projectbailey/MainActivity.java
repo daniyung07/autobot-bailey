@@ -1521,8 +1521,21 @@ public class MainActivity extends Activity implements SensorEventListener {
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
-                String serverUrl = Prefs.getServerUrl(MainActivity.this);
-                boolean allowed = origin != null && serverUrl.startsWith(origin);
+                boolean allowed = false;
+                try {
+                    String serverUrl = Prefs.getServerUrl(MainActivity.this);
+                    Uri srv = Uri.parse(serverUrl);
+                    Uri orig = origin != null ? Uri.parse(origin.trim().replaceAll("/+$", "")) : null;
+                    if (orig != null && srv.getScheme() != null && srv.getHost() != null) {
+                        int srvPort = srv.getPort() > 0 ? srv.getPort() : ("https".equalsIgnoreCase(srv.getScheme()) ? 443 : 80);
+                        int origPort = orig.getPort() > 0 ? orig.getPort() : ("https".equalsIgnoreCase(orig.getScheme()) ? 443 : 80);
+                        allowed = srv.getScheme().equalsIgnoreCase(orig.getScheme())
+                                && srv.getHost().equalsIgnoreCase(orig.getHost())
+                                && srvPort == origPort;
+                    }
+                } catch (Exception ignored) {
+                    allowed = false;
+                }
                 callback.invoke(origin, allowed, false);
             }
         });

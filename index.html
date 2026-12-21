@@ -5653,9 +5653,14 @@
       if (wrapEl && listEl && Array.isArray(loc?.places)) {
         if (loc.places.length > 0) {
           wrapEl.style.display = 'block';
-          listEl.innerHTML = loc.places.map(p =>
-            `<span class="place-chip"><span>${esc(p.name)}</span><button type="button" title="Remove saved spot" onclick="deleteSavedPlace(${Number(p.id)})">&times;</button></span>`
-          ).join('');
+          const activeLow = isKnown ? label.toLowerCase() : '';
+          listEl.innerHTML = loc.places.map(p => {
+            const pname = String(p.name || '');
+            const isAct = activeLow && pname.trim().toLowerCase() === activeLow;
+            const actStyle = isAct ? 'border-color:var(--accent);background:var(--accent-soft,rgba(16,185,129,0.12));' : '';
+            const radLbl = p.radius_m ? ` (${Math.round(Number(p.radius_m))}m)` : '';
+            return `<span class="place-chip" style="${actStyle}"><span role="button" tabindex="0" style="cursor:pointer;font-weight:${isAct ? '700' : '500'};" title="Tap to set active now${esc(radLbl)}" data-place="${esc(pname)}" onclick="setQuickLocation(this.dataset.place)">${esc(pname)}</span><button type="button" title="Remove saved spot" onclick="deleteSavedPlace(${Number(p.id)})">&times;</button></span>`;
+          }).join('');
         } else {
           wrapEl.style.display = 'none';
           listEl.innerHTML = '';
@@ -5779,11 +5784,13 @@
       navigator.geolocation.getCurrentPosition(
         async (pos) => {
           try {
-            const { latitude, longitude } = pos.coords;
+            const { latitude, longitude, accuracy } = pos.coords;
             lastGpsLat = latitude;
             lastGpsLon = longitude;
             lastGpsPushAt = Date.now();
-            await sendLocationUpdate({ lat: latitude, lon: longitude, source: 'gps' }, false);
+            const body = { lat: latitude, lon: longitude, source: 'gps' };
+            if (Number.isFinite(accuracy) && accuracy >= 0) body.accuracy_m = Math.round(accuracy * 10) / 10;
+            await sendLocationUpdate(body, false);
           } finally {
             locBusy = false;
             btn.disabled = false;
@@ -5830,7 +5837,7 @@
       showLocFeedback('', '');
       gpsWatchId = navigator.geolocation.watchPosition(
         (pos) => {
-          const { latitude, longitude } = pos.coords;
+          const { latitude, longitude, accuracy } = pos.coords;
           const now = Date.now();
           const moved = (lastGpsLat === null || lastGpsLon === null)
             ? Infinity
@@ -5839,7 +5846,9 @@
             lastGpsLat = latitude;
             lastGpsLon = longitude;
             lastGpsPushAt = now;
-            sendLocationUpdate({ lat: latitude, lon: longitude, source: 'gps' }, true);
+            const body = { lat: latitude, lon: longitude, source: 'gps' };
+            if (Number.isFinite(accuracy) && accuracy >= 0) body.accuracy_m = Math.round(accuracy * 10) / 10;
+            sendLocationUpdate(body, true);
           }
         },
         (err) => {
