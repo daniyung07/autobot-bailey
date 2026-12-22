@@ -29,17 +29,16 @@ class AIBrain:
         self.mood_manager = MoodManager()
 
         # Available active full-tier Gemini models (ZERO lite models — highest accuracy for Pidgin, audio & reasoning).
-        # Step-down failover: exhaust each model's quota across all keys first,
-        # then step down to the next model (`gemini-helium` -> `gemini-4-hydrogen` -> `gemini-3.8-flash` -> `gemini-3.6-flash`).
+        # Key-First, Model-Sweep failover: start on Key #1 and try all models on that key
+        # (`gemini-helium` -> `gemini-4-hydrogen` -> `gemini-3.8-flash` -> `gemini-3.6-flash`)
+        # before rotating to Key #2 and repeating the loop across all keys.
         self.available_models = [
             "gemini-helium",
             "gemini-4-hydrogen",
             "gemini-3.8-flash",
             "gemini-3.6-flash",
         ]
-        # Dedicated Flash-Lite rotation lane strictly for lightweight "Message Analysis"
-        # (relevance, quote-closer & media curiosity classification — separate keys/models/cooldowns
-        # so 100% of gemini-helium / gemini-4-hydrogen / gemini-3.8-flash / gemini-3.6-flash quota stays for Main Replies).
+        # Shared Flash-Lite pool for lightweight "Message Analysis" (starts on the active key, no pinned key)
         self.analysis_models = [
             "gemini-3.5-flash-lite",
             "gemini-3.1-flash-lite",
@@ -2948,8 +2947,8 @@ class AIBrain:
                 self._analysis_active_key_value = None
                 self.analysis_key_index = 0
                 return
-            # Start from the last API key so Message Analysis doesn't compete with Main Reply Brain (Key #1)
-            target_idx = len(Config.ALL_KEYS) - 1
+            # Start on the active key (Key #1 by default) — no dedicated/pinned key!
+            target_idx = self.backup_key_index % len(Config.ALL_KEYS)
             if self._analysis_active_key_value in Config.ALL_KEYS and self.analysis_client is not None and not reset_cooldowns:
                 self.analysis_key_index = Config.ALL_KEYS.index(self._analysis_active_key_value)
                 return
@@ -2961,8 +2960,8 @@ class AIBrain:
                 self.analysis_model_idx = 0
                 self.analysis_model_name = self.analysis_models[0]
                 print(
-                    f"   🔎 [Message Analysis] Dedicated Flash lane ready "
-                    f"({self.analysis_model_name} on Key #{self.analysis_key_index + 1} of {len(Config.ALL_KEYS)})"
+                    f"   🔎 [Message Analysis] Shared Flash pool ready "
+                    f"({self.analysis_model_name} starting Key #{self.analysis_key_index + 1} of {len(Config.ALL_KEYS)})"
                 )
             except Exception as e:
                 self.analysis_client = None
@@ -3366,8 +3365,8 @@ class AIBrain:
                 self._transcribe_active_key_value = None
                 self.transcribe_key_index = 0
                 return
-            # Spread across the key pool (middle key, while Main=Key #1 and Analysis=last key)
-            target_idx = (len(Config.ALL_KEYS) // 2) % len(Config.ALL_KEYS)
+            # Start on the active key (Key #1 by default) — no dedicated/pinned key!
+            target_idx = self.backup_key_index % len(Config.ALL_KEYS)
             if (
                 self._transcribe_active_key_value in Config.ALL_KEYS
                 and self.transcribe_client is not None
@@ -3383,8 +3382,8 @@ class AIBrain:
                 self.transcribe_model_idx = 0
                 self.transcribe_model_name = self.transcribe_models[0]
                 print(
-                    f"   🎙️ [Voice Transcribe] Dedicated ASR lane ready "
-                    f"({self.transcribe_model_name} on Key #{self.transcribe_key_index + 1} of {len(Config.ALL_KEYS)})"
+                    f"   🎙️ [Voice Transcribe] Shared ASR pool ready "
+                    f"({self.transcribe_model_name} starting Key #{self.transcribe_key_index + 1} of {len(Config.ALL_KEYS)})"
                 )
             except Exception as e:
                 self.transcribe_client = None
@@ -3392,7 +3391,7 @@ class AIBrain:
                 print(f"   ⚠️ [Voice Transcribe] Lane init failed: {e}")
 
     def _configure_decision_lane(self, reset_cooldowns: bool = False):
-        """Initializes the dedicated Gemini Decision triage lane (gemini-decision-2 -> gemini-decision-1; 200 RPM / 10,000 RPD free per model per project)."""
+        """Initializes the Gemini Decision triage pool (gemini-decision-2 -> gemini-decision-1; starts on active key)."""
         with self._decision_lock:
             if reset_cooldowns:
                 self._decision_key_cooldown_until.clear()
@@ -3406,9 +3405,9 @@ class AIBrain:
                 self.decision_model_idx = 0
                 self.decision_model_name = self.decision_models[0]
                 return
-            # Spread across the key pool (Main=Key #1, Transcribe=Key #4, Decision=Key #5, Flash Analysis=Key #6)
+            # Start on the active key (Key #1 by default) — no dedicated/pinned key!
             n_keys = len(Config.ALL_KEYS)
-            target_idx = (n_keys - 2) if n_keys >= 3 else (n_keys - 1)
+            target_idx = self.backup_key_index % n_keys
             if (
                 self._decision_active_key_value in Config.ALL_KEYS
                 and (self.decision_client is not None or genai is None)
@@ -3424,8 +3423,8 @@ class AIBrain:
                 self.decision_model_idx = 0
                 self.decision_model_name = self.decision_models[0]
                 print(
-                    f"   ⚡ [Decision Triage] Dedicated Decisions lane ready "
-                    f"({self.decision_model_name} on Key #{self.decision_key_index + 1} of {n_keys})"
+                    f"   ⚡ [Decision Triage] Shared Decisions pool ready "
+                    f"({self.decision_model_name} starting Key #{self.decision_key_index + 1} of {n_keys})"
                 )
             except Exception as e:
                 self.decision_client = None
@@ -3433,7 +3432,7 @@ class AIBrain:
                 print(f"   ⚠️ [Decision Triage] Lane init failed: {e}")
 
     def _configure_agent_lane(self, reset_cooldowns: bool = False):
-        """Initializes the dedicated Antigravity Managed Agent lane (antigravity-preview-09-2026 — 60 RPM free/key)."""
+        """Initializes the Antigravity Managed Agent pool (antigravity-preview-09-2026; starts on active key)."""
         with self._agent_lock:
             if reset_cooldowns:
                 self._agent_key_cooldown_until.clear()
@@ -3442,9 +3441,9 @@ class AIBrain:
                 self._agent_active_key_value = None
                 self.agent_key_index = 0
                 return
-            # Spread across 6-key pool: Main=#1, Gemma=#2, Antigravity=#3, Transcribe=#4, Decision=#5, Flash=#6
+            # Start on the active key (Key #1 by default) — no dedicated/pinned key!
             n_keys = len(Config.ALL_KEYS)
-            target_idx = 2 if n_keys >= 4 else (1 if n_keys >= 2 else 0)
+            target_idx = self.backup_key_index % n_keys
             if (
                 self._agent_active_key_value in Config.ALL_KEYS
                 and self.agent_client is not None
@@ -3458,8 +3457,8 @@ class AIBrain:
                 self.agent_key_index = target_idx
                 self._agent_active_key_value = api_key
                 print(
-                    f"   🚀 [Antigravity Agent] Dedicated sandbox agent ready "
-                    f"({self.agent_model_name} on Key #{self.agent_key_index + 1} of {n_keys})"
+                    f"   🚀 [Antigravity Agent] Shared sandbox agent ready "
+                    f"({self.agent_model_name} starting Key #{self.agent_key_index + 1} of {n_keys})"
                 )
             except Exception as e:
                 self.agent_client = None
@@ -3467,7 +3466,7 @@ class AIBrain:
                 print(f"   ⚠️ [Antigravity Agent] Lane init failed: {e}")
 
     def _configure_gemma_lane(self, reset_cooldowns: bool = False):
-        """Initializes key offset & cooldowns for the high-quota Gemma 4 emergency safety net (14,400 RPD free/key)."""
+        """Initializes key offset & cooldowns for Gemma 4 fallback (starts on active key, no pinned key)."""
         with self._gemma_lock:
             if reset_cooldowns:
                 self._gemma_pair_cooldown_until.clear()
@@ -3475,23 +3474,23 @@ class AIBrain:
             n_keys = len(Config.ALL_KEYS)
             if n_keys == 0:
                 self.gemma_key_index = 0
-                return
-            # Start on Key #2 (idx 1) when >= 2 keys so all 6 keys have distinct starting lanes
-            self.gemma_key_index = 1 if n_keys >= 2 else 0
-            if genai is not None and reset_cooldowns:
-                print(
-                    f"   🦙 [Gemma 4 Safety Net] Emergency overflow ready "
-                    f"({self.gemma_fallback_models[0]} starting Key #{self.gemma_key_index + 1} of {n_keys})"
-                )
+            else:
+                self.gemma_key_index = self.backup_key_index % n_keys
+                if genai is not None and reset_cooldowns:
+                    print(
+                        f"   🦙 [Gemma 4 Safety Net] Shared overflow ready "
+                        f"({self.gemma_fallback_models[0]} starting Key #{self.gemma_key_index + 1} of {n_keys})"
+                    )
         if reset_cooldowns:
+            n_keys = len(Config.ALL_KEYS)
+            start_k = (self.backup_key_index % n_keys) if n_keys > 0 else 0
             with self._lifeboat_lock:
                 self._lifeboat_pair_cooldown_until.clear()
                 self._lifeboat_model_overload_until.clear()
-                n_keys = len(Config.ALL_KEYS)
-                self.lifeboat_key_index = (n_keys - 1) if n_keys > 0 else 0
+                self.lifeboat_key_index = start_k
             with self._research_lock:
                 self._research_key_cooldown_until.clear()
-                self.research_key_index = 0
+                self.research_key_index = start_k
 
     def configure_initial_key(self):
         """Initializes the genai.Client with the first key in the combined pool."""
@@ -3545,7 +3544,6 @@ class AIBrain:
             self._image_gen_blocked_until.clear()
             with self._research_lock:
                 self._research_key_cooldown_until.clear()
-                self.research_key_index = 0
             with self._client_cache_lock:
                 self._client_cache.clear()
             if not Config.ALL_KEYS:
@@ -3765,9 +3763,10 @@ class AIBrain:
 
     def _select_next_available_slot(self, excluded_pairs=None, invalid_keys=None, include_current=False, excluded_models=None):
         """
-        Finds the next healthy (key_idx, model_idx) in Model-First Key-Sweep order (K1..K6 on current model, then next model),
-        strictly skipping ANY slot currently in active 429 cooldown or global 503 overload so we hand off to Gemma 4 / Flash-Lite in <1ms
-        instead of hammering 18 dead 429 slots on every message.
+        Finds the next healthy (key_idx, model_idx) in Key-First, Model-Sweep order:
+        exhausts all models on the current key (helium -> hydrogen -> 3.8-flash -> 3.6-flash)
+        before rotating forward to the next key and repeating the loop across all keys.
+        Strictly skips any slot currently in active 429 cooldown or global 503 overload.
         Returns (found: bool, rotated_key: bool).
         """
         excl = excluded_pairs or set()
@@ -3781,24 +3780,31 @@ class AIBrain:
             cur_k = self.backup_key_index % n_keys
             cur_m = self.current_model_idx % n_models
 
-            # If we only stepped down because of a transient 503 spike and primary model is healthy again, step back up
-            if include_current and cur_m > 0 and getattr(self, "_stepped_down_on_503", False) and 0 not in excl_models:
-                for rec_k in range(n_keys):
-                    if rec_k not in bad_keys and (rec_k, 0) not in excl and self._slot_cooldown_remaining(rec_k, 0, now=now) <= 0.0:
-                        self._stepped_down_on_503 = False
-                        return True, self._switch_to_slot_locked(rec_k, 0)
+            # If we only stepped down because of a transient 503 spike and primary model is healthy on the CURRENT key, step back up
+            if (
+                include_current
+                and cur_m > 0
+                and getattr(self, "_stepped_down_on_503", False)
+                and 0 not in excl_models
+                and cur_k not in bad_keys
+                and (cur_k, 0) not in excl
+                and self._slot_cooldown_remaining(cur_k, 0, now=now) <= 0.0
+            ):
+                self._stepped_down_on_503 = False
+                return True, self._switch_to_slot_locked(cur_k, 0)
 
-            # Model-First, Key-Sweep: exhaust all keys on current model (K1..K6) before switching model
+            # Key-First, Model-Sweep: exhaust all models on current key before rotating to next key
             ordered = []
-            model_order = [cur_m] + list(range(cur_m + 1, n_models)) + list(range(0, cur_m))
-            for m in model_order:
-                if m == cur_m:
-                    if include_current:
-                        ordered.append((cur_k, m))
-                    for k_off in range(1, n_keys):
-                        ordered.append(((cur_k + k_off) % n_keys, m))
+            for k_off in range(n_keys):
+                k = (cur_k + k_off) % n_keys
+                if k_off == 0:
+                    m_order = [cur_m] + list(range(cur_m + 1, n_models)) + list(range(0, cur_m))
+                    for m in m_order:
+                        if m == cur_m and not include_current:
+                            continue
+                        ordered.append((k, m))
                 else:
-                    for k in range(n_keys):
+                    for m in range(n_models):
                         ordered.append((k, m))
 
             # Pick first completely healthy slot (cooldown == 0); if every slot is cooling down, return False immediately!
@@ -3934,9 +3940,8 @@ class AIBrain:
 
     def _select_next_analysis_slot(self, excluded_pairs=None, invalid_keys=None, include_current=False):
         """
-        Finds the next healthy (key_idx, analysis_model_idx) for the Message Analysis Flash lane.
-        Steps through Flash models on the current analysis key first, then rotates API keys
-        in reverse order (Key #N -> Key #N-1 -> ... -> Key #1) to avoid colliding with Main Reply Brain.
+        Finds the next healthy (key_idx, analysis_model_idx) in forward Key-First, Model-Sweep order:
+        tries all Flash-Lite/Gemma analysis models on the current key before rotating forward to the next key.
         """
         excl = excluded_pairs or set()
         bad_keys = invalid_keys or set()
@@ -3948,18 +3953,18 @@ class AIBrain:
             cur_k = self.analysis_key_index % n_keys
             cur_m = self.analysis_model_idx % n_models
 
-            home_k = n_keys - 1
             ordered = []
-            model_order = [cur_m] + list(range(cur_m + 1, n_models)) + list(range(0, cur_m))
-            for m in model_order:
-                if m == cur_m:
-                    if include_current:
-                        ordered.append((cur_k, m))
-                    for k_off in range(1, n_keys):
-                        ordered.append(((cur_k - k_off) % n_keys, m))
+            for k_off in range(n_keys):
+                k = (cur_k + k_off) % n_keys
+                if k_off == 0:
+                    m_order = [cur_m] + list(range(cur_m + 1, n_models)) + list(range(0, cur_m))
+                    for m in m_order:
+                        if m == cur_m and not include_current:
+                            continue
+                        ordered.append((k, m))
                 else:
-                    for k_off in range(n_keys):
-                        ordered.append(((home_k - k_off) % n_keys, m))
+                    for m in range(n_models):
+                        ordered.append((k, m))
 
             # Pass 1: completely healthy Flash slot
             for k, m in ordered:
@@ -4174,9 +4179,8 @@ class AIBrain:
 
     def _select_next_decision_key(self, excluded_pairs=None, invalid_keys=None, include_current=False, excluded_keys=None):
         """
-        Finds the next healthy (key_idx, model_idx) slot for the Decision Triage lane
-        (gemini-decision-2 across all keys first, then gemini-decision-1 across all keys),
-        stepping backward across keys so it stays decoupled from Main Reply Brain's forward rotation.
+        Finds the next healthy (key_idx, model_idx) slot for Decision Triage in forward
+        Key-First, Model-Sweep order (tries all decision models on current key before rotating forward).
         """
         excl_pairs = excluded_pairs or set()
         excl_keys = excluded_keys or set()
@@ -4189,18 +4193,18 @@ class AIBrain:
             cur_k = self.decision_key_index % n_keys
             cur_m = self.decision_model_idx % n_models
 
-            home_k = (n_keys - 2) if n_keys >= 3 else (n_keys - 1)
             ordered = []
-            model_order = [cur_m] + list(range(cur_m + 1, n_models)) + list(range(0, cur_m))
-            for m in model_order:
-                if m == cur_m:
-                    if include_current:
-                        ordered.append((cur_k, m))
-                    for k_off in range(1, n_keys):
-                        ordered.append(((cur_k - k_off) % n_keys, m))
+            for k_off in range(n_keys):
+                k = (cur_k + k_off) % n_keys
+                if k_off == 0:
+                    m_order = [cur_m] + list(range(cur_m + 1, n_models)) + list(range(0, cur_m))
+                    for m in m_order:
+                        if m == cur_m and not include_current:
+                            continue
+                        ordered.append((k, m))
                 else:
-                    for k_off in range(n_keys):
-                        ordered.append(((home_k - k_off) % n_keys, m))
+                    for m in range(n_models):
+                        ordered.append((k, m))
 
             # Pass 1: completely healthy (key, model) slot
             for k, m in ordered:
@@ -5395,8 +5399,8 @@ class AIBrain:
         30 RPM / 14,400 RPD FREE per key = 86,400 RPD across 6 keys!).
         Used BOTH proactively to offload token-heavy workloads (images, memory compression,
         long context) off flagship Gemini AND as Tier-2 safety net when flagship models 503/504.
-        Rotates Model-First, Key-Sweep across all keys (K1..K6) on a Gemma model before
-        stepping to the next Gemma model, while breaking on global 503/504 overload.
+        Rotates Key-First, Model-Sweep across all Gemma models on the current key before
+        rotating forward to the next key (no pinned key).
         """
         if not Config.ALL_KEYS or not self.gemma_fallback_models:
             return None
@@ -5405,7 +5409,6 @@ class AIBrain:
         n_keys = len(keys_snapshot)
         with self._gemma_lock:
             start_k = self.gemma_key_index % n_keys
-        home_k = 1 if n_keys >= 2 else 0
 
         clean_images = []
         if image_data is not None:
@@ -5455,30 +5458,31 @@ class AIBrain:
         if clean_images and len(indexed_models) > 1:
             indexed_models.sort(key=lambda pair: (0 if "26b" in str(pair[1]).lower() else 1, pair[0]))
 
-        for step_pos, (m_idx, g_model) in enumerate(indexed_models):
-            if m_idx in overloaded_gemma_models:
-                continue
+        gemma_cfgs = {
+            m_idx: (
+                self._build_generate_config(
+                    g_model, use_search=False, temperature=temperature, deep_thinking=False, deep_work=deep_work
+                ),
+                self._build_interaction_generation_config(
+                    g_model, temperature=temperature, deep_thinking=False, deep_work=deep_work
+                ),
+            )
+            for m_idx, g_model in indexed_models
+        }
+
+        for k_off in range(n_keys):
             if (time.time() - gemma_start) >= max_gemma_budget:
                 print(f"   ⏱️ [{lane_tag}] Reached {int(time.time() - gemma_start)}s budget — stepping to next lane...")
                 break
+            k_idx = (start_k + k_off) % n_keys
+            if k_idx in invalid_keys:
+                continue
 
-            base_k = start_k if step_pos == 0 else home_k
-            g_cfg = self._build_generate_config(
-                g_model, use_search=False, temperature=temperature, deep_thinking=False, deep_work=deep_work
-            )
-            ix_cfg = self._build_interaction_generation_config(
-                g_model, temperature=temperature, deep_thinking=False, deep_work=deep_work
-            )
-
-            for k_off in range(n_keys):
+            for m_idx, g_model in indexed_models:
                 if (time.time() - gemma_start) >= max_gemma_budget:
                     print(f"   ⏱️ [{lane_tag}] Reached {int(time.time() - gemma_start)}s budget — stepping to next lane...")
                     break
                 if m_idx in overloaded_gemma_models:
-                    break
-
-                k_idx = (base_k + k_off) % n_keys
-                if k_idx in invalid_keys:
                     continue
 
                 now = time.time()
@@ -5487,7 +5491,7 @@ class AIBrain:
                     ov_until = float(self._gemma_model_overload_until.get(m_idx, 0.0))
                 if ov_until > now:
                     overloaded_gemma_models.add(m_idx)
-                    break
+                    continue
                 if cd_until > now:
                     continue
 
@@ -5498,9 +5502,10 @@ class AIBrain:
                     except Exception:
                         g_client = None
                     if g_client is None:
-                        continue
+                        break
                     g_clients[k_idx] = g_client
 
+                g_cfg, ix_cfg = gemma_cfgs[m_idx]
                 try:
                     t_call = time.perf_counter()
                     print(f"   🦙 [{lane_tag} | {g_model} Key #{k_idx + 1}] Running...")
@@ -5543,7 +5548,7 @@ class AIBrain:
                         with self._gemma_lock:
                             for mi in range(len(self.gemma_fallback_models)):
                                 self._gemma_pair_cooldown_until[(k_idx, mi)] = time.time() + 3600.0
-                        continue
+                        break
                     is_g_quota = any(tok in e_str for tok in ("429", "resource_exhausted", "quota", "rate limit", "403", "404", "not found"))
                     is_g_overload = (not is_g_quota) and any(
                         tok in e_str for tok in ("503", "504", "unavailable", "overloaded", "deadline_exceeded", "readtimeout", "timed out", "timeout")
@@ -5553,7 +5558,7 @@ class AIBrain:
                         overloaded_gemma_models.add(m_idx)
                         with self._gemma_lock:
                             self._gemma_model_overload_until[m_idx] = time.time() + 20.0
-                        break
+                        continue
                     if is_g_quota:
                         cd = 3600.0 if any(tok in e_str for tok in ("404", "not found", "403", "daily", "perday")) else 45.0
                         print(f"   ⚠️ [Gemma 4 Safety Net] {g_model} quota/unavailable on Key #{k_idx + 1}: {self._format_api_error(e, 420)}")
@@ -5582,7 +5587,7 @@ class AIBrain:
         15 RPM free per key = 90 RPM across 6 keys each, sub-2s latency with thinking_level='MINIMAL').
         Used for fast owner-media vision fallback (0 flagship burn), native audio emotion/cue analysis,
         AND emergency rescue if Tier 1 + Tier 2 simultaneously fail/503/504.
-        Rotates Model-First, Key-Sweep across all keys on each model before stepping down.
+        Rotates Key-First, Model-Sweep across all Lifeboat models on the current key before rotating forward.
         """
         if not Config.ALL_KEYS or not self.emergency_lifeboat_models:
             return None
@@ -5591,7 +5596,6 @@ class AIBrain:
         n_keys = len(keys_snapshot)
         with self._lifeboat_lock:
             start_k = self.lifeboat_key_index % n_keys
-        home_k = (n_keys - 1) if n_keys > 0 else 0
 
         clean_images = []
         if image_data is not None:
@@ -5644,42 +5648,43 @@ class AIBrain:
         invalid_keys = set()
         lb_clients = {}
 
-        for m_idx, lb_model in enumerate(self.emergency_lifeboat_models):
-            if m_idx in overloaded_models:
-                continue
+        use_reply_reasoning = (not category) or (
+            str(category).strip().lower()
+            in ("text_reply", "image_analysis", "cached_image_followup", "audio_analysis", "video_analysis")
+        )
+        lb_label = f"Flash-Lite:{category}" if category else "Tier-3 Emergency Lifeboat"
+        lb_cfgs = {
+            m_idx: (
+                self._build_generate_config(
+                    lb_model,
+                    use_search=False,
+                    temperature=temperature,
+                    deep_thinking=use_reply_reasoning,
+                    deep_work=deep_work,
+                    image_reasoning=bool(clean_images),
+                ),
+                self._build_interaction_generation_config(
+                    lb_model,
+                    temperature=temperature,
+                    deep_thinking=use_reply_reasoning,
+                    deep_work=deep_work,
+                    image_reasoning=bool(clean_images),
+                ),
+            )
+            for m_idx, lb_model in enumerate(self.emergency_lifeboat_models)
+        }
+
+        for k_off in range(n_keys):
             if (time.time() - lifeboat_start) >= max_lifeboat_budget:
                 break
+            k_idx = (start_k + k_off) % n_keys
+            if k_idx in invalid_keys:
+                continue
 
-            base_k = start_k if m_idx == 0 else home_k
-            use_reply_reasoning = (not category) or (
-                str(category).strip().lower()
-                in ("text_reply", "image_analysis", "cached_image_followup", "audio_analysis", "video_analysis")
-            )
-            lb_cfg = self._build_generate_config(
-                lb_model,
-                use_search=False,
-                temperature=temperature,
-                deep_thinking=use_reply_reasoning,
-                deep_work=deep_work,
-                image_reasoning=bool(clean_images),
-            )
-            ix_cfg = self._build_interaction_generation_config(
-                lb_model,
-                temperature=temperature,
-                deep_thinking=use_reply_reasoning,
-                deep_work=deep_work,
-                image_reasoning=bool(clean_images),
-            )
-            lb_label = f"Flash-Lite:{category}" if category else "Tier-3 Emergency Lifeboat"
-
-            for k_off in range(n_keys):
+            for m_idx, lb_model in enumerate(self.emergency_lifeboat_models):
                 if (time.time() - lifeboat_start) >= max_lifeboat_budget:
                     break
                 if m_idx in overloaded_models:
-                    break
-
-                k_idx = (base_k + k_off) % n_keys
-                if k_idx in invalid_keys:
                     continue
 
                 now = time.time()
@@ -5688,7 +5693,7 @@ class AIBrain:
                     ov_until = float(self._lifeboat_model_overload_until.get(m_idx, 0.0))
                 if ov_until > now:
                     overloaded_models.add(m_idx)
-                    break
+                    continue
                 if cd_until > now:
                     continue
 
@@ -5699,9 +5704,10 @@ class AIBrain:
                     except Exception:
                         lb_client = None
                     if lb_client is None:
-                        continue
+                        break
                     lb_clients[k_idx] = lb_client
 
+                lb_cfg, ix_cfg = lb_cfgs[m_idx]
                 try:
                     t_call = time.perf_counter()
                     print(f"   🛟 [{lb_label} | {lb_model} Key #{k_idx + 1}] Serving fast reply...")
@@ -5739,7 +5745,7 @@ class AIBrain:
                         with self._lifeboat_lock:
                             for mi in range(len(self.emergency_lifeboat_models)):
                                 self._lifeboat_pair_cooldown_until[(k_idx, mi)] = time.time() + 3600.0
-                        continue
+                        break
                     is_lb_quota = any(tok in e_str for tok in ("429", "resource_exhausted", "quota", "rate limit", "403", "404", "not found"))
                     is_lb_overload = (not is_lb_quota) and any(
                         tok in e_str for tok in ("503", "504", "unavailable", "overloaded", "deadline_exceeded", "readtimeout", "timed out", "timeout")
@@ -5749,7 +5755,7 @@ class AIBrain:
                         overloaded_models.add(m_idx)
                         with self._lifeboat_lock:
                             self._lifeboat_model_overload_until[m_idx] = time.time() + 20.0
-                        break
+                        continue
                     if is_lb_quota:
                         cd = 3600.0 if any(tok in e_str for tok in ("404", "not found", "403", "daily", "perday")) else 45.0
                         print(f"   ⚠️ [Tier-3 Lifeboat] {lb_model} quota/unavailable on Key #{k_idx + 1}: {self._format_api_error(e, 420)}")
@@ -6785,7 +6791,7 @@ class AIBrain:
                 self._transcribe_pair_cooldown_until[(key_idx, model_idx)] = now + 3600.0
 
     def _select_next_transcribe_slot(self, excluded_pairs=None, invalid_keys=None, include_current=False):
-        """Selects the next healthy (key_idx, transcribe_model_idx) via Model-First, Key-Sweep."""
+        """Selects the next healthy (key_idx, transcribe_model_idx) in forward Key-First, Model-Sweep order."""
         excl = excluded_pairs or set()
         bad_keys = invalid_keys or set()
         now = time.time()
@@ -6794,30 +6800,29 @@ class AIBrain:
             n_models = len(self.transcribe_models)
             cur_k = self.transcribe_key_index % n_keys
             cur_m = self.transcribe_model_idx % n_models
-            home_k = (n_keys // 2) % n_keys
 
-            # Always prefer primary gemini-transcribe-1 (idx 0) across keys when healthy
-            if include_current and cur_m > 0:
-                for k_off in range(n_keys):
-                    rec_k = (home_k + k_off) % n_keys
-                    if (
-                        rec_k not in bad_keys
-                        and (rec_k, 0) not in excl
-                        and self._transcribe_slot_cooldown_remaining(rec_k, 0, now=now) <= 0.0
-                    ):
-                        return True, self._switch_transcribe_slot_locked(rec_k, 0)
+            # Prefer primary gemini-transcribe-1 (idx 0) on the CURRENT key when healthy again
+            if (
+                include_current
+                and cur_m > 0
+                and cur_k not in bad_keys
+                and (cur_k, 0) not in excl
+                and self._transcribe_slot_cooldown_remaining(cur_k, 0, now=now) <= 0.0
+            ):
+                return True, self._switch_transcribe_slot_locked(cur_k, 0)
 
             ordered = []
-            model_order = [cur_m] + list(range(cur_m + 1, n_models)) + list(range(0, cur_m))
-            for m in model_order:
-                if m == cur_m:
-                    if include_current:
-                        ordered.append((cur_k, m))
-                    for k_off in range(1, n_keys):
-                        ordered.append(((cur_k + k_off) % n_keys, m))
+            for k_off in range(n_keys):
+                k = (cur_k + k_off) % n_keys
+                if k_off == 0:
+                    m_order = [cur_m] + list(range(cur_m + 1, n_models)) + list(range(0, cur_m))
+                    for m in m_order:
+                        if m == cur_m and not include_current:
+                            continue
+                        ordered.append((k, m))
                 else:
-                    for k_off in range(n_keys):
-                        ordered.append(((home_k + k_off) % n_keys, m))
+                    for m in range(n_models):
+                        ordered.append((k, m))
 
             for k, m in ordered:
                 if k in bad_keys or (k, m) in excl:
