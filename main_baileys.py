@@ -705,6 +705,8 @@ class UdoBaileysProcessor:
 
         if mm == "muted":
             return False, "muted"
+        if mm == "archived":
+            return False, "archived"
         if mm == "mentions_only":
             return False, "mentions_only"
         if mm == "active":
@@ -1979,7 +1981,15 @@ class UdoBaileysProcessor:
                     is_vip_instant_bypass = True
             except Exception:
                 pass
-            if not (is_vip_instant_bypass or (is_group and bool(ev.get("is_archived_group"))) or (is_group and allow_mention_bypass and is_direct_ping)):
+            is_arch_ev = is_group and bool(ev.get("is_archived_group"))
+            if is_group and not is_arch_ev:
+                try:
+                    _gp_arch = db.get_group_engagement(resolved_chat_jid or chat_jid, str(ev.get("contact") or chat_jid))
+                    if _gp_arch and str(_gp_arch.get("manual_mode") or "").strip().lower() == "archived":
+                        is_arch_ev = True
+                except Exception:
+                    pass
+            if not (is_vip_instant_bypass or is_arch_ev or (is_group and allow_mention_bypass and is_direct_ping)):
                 contact = ev.get("contact") or chat_jid
                 if not is_group:
                     contact = _resolve_friendly_identity(
@@ -2020,7 +2030,7 @@ class UdoBaileysProcessor:
                     )
                 print(f"   ✋ [Manual Cooldown] Stepping back in '{contact}' ({int(rem_takeover)}s left).")
                 return
-            if not (is_group and bool(ev.get("is_archived_group"))):
+            if not is_arch_ev:
                 ev["_bypass_cooldown"] = True
                 if pause_mode not in ("keyboard", "monitor"):
                     print(f"   🎯 [Cooldown Bypass] Direct @mention/reply in '{ev.get('contact') or chat_jid}' — letting Udo reply!")
@@ -2092,6 +2102,13 @@ class UdoBaileysProcessor:
 
         if is_group:
             contact = first.get("contact") or chat_jid
+            if not is_archived:
+                try:
+                    _gp_arch_b = db.get_group_engagement(resolved_chat_jid or chat_jid, contact)
+                    if _gp_arch_b and str(_gp_arch_b.get("manual_mode") or "").strip().lower() == "archived":
+                        is_archived = True
+                except Exception:
+                    pass
         else:
             contact = _resolve_friendly_identity(
                 self.brain, first.get("contact") or first.get("push_name") or "", first.get("sender_phone") or ""
@@ -3788,12 +3805,13 @@ def _start_callback_and_monitor_server(
                 by_jid = {}
                 for row in db.list_group_engagements():
                     by_jid[row["group_jid"]] = dict(row)
-                # Merge live WhatsApp directory groups so every group is visible & controllable
+                # Merge live WhatsApp directory groups so every group (incl. archived status) is visible & controllable
                 try:
-                    dir_res = bot._get("/directory", timeout=3.0) or {}
+                    dir_res = bot._get("/chats", timeout=3.0) or {}
                     for g in (dir_res.get("groups") or []):
                         gjid = str(g.get("jid") or "").strip()
-                        gname = str(g.get("subject") or gjid).strip()
+                        gname = str(g.get("name") or g.get("subject") or gjid).strip()
+                        wa_arch = bool(g.get("archived", False))
                         if not gjid:
                             continue
                         if gjid not in by_jid:
@@ -3807,9 +3825,12 @@ def _start_callback_and_monitor_server(
                                 "manual_mode": "auto",
                                 "learned_score": 0.0,
                                 "warm_recent": False,
+                                "wa_archived": wa_arch,
                             }
-                        elif gname and (not by_jid[gjid].get("group_name") or by_jid[gjid]["group_name"] == gjid):
-                            by_jid[gjid]["group_name"] = gname
+                        else:
+                            by_jid[gjid]["wa_archived"] = wa_arch
+                            if gname and (not by_jid[gjid].get("group_name") or by_jid[gjid]["group_name"] == gjid):
+                                by_jid[gjid]["group_name"] = gname
                 except Exception:
                     pass
 
@@ -3817,11 +3838,16 @@ def _start_callback_and_monitor_server(
                 for g in by_jid.values():
                     gname = str(g.get("group_name") or g.get("group_jid") or "")
                     mm = str(g.get("manual_mode") or "auto").lower()
+                    wa_arch = bool(g.get("wa_archived", False))
+                    is_arch = wa_arch or (mm == "archived")
                     score = float(g.get("learned_score") or 0.0)
                     warm = bool(g.get("warm_recent", False))
                     if mm == "muted":
                         eff = "muted"
                         badge = "Muted"
+                    elif is_arch:
+                        eff = "archived"
+                        badge = "WA Archived · 0 AI" if wa_arch else "Archived · 0 AI"
                     elif mm == "mentions_only":
                         eff = "mentions_only"
                         badge = "Mentions Only"
@@ -3838,13 +3864,15 @@ def _start_callback_and_monitor_server(
                         eff = "mentions_only"
                         badge = "Low Activity · 0 AI"
                     g["is_seeded"] = False
+                    g["wa_archived"] = wa_arch
+                    g["is_archived"] = is_arch
                     g["effective_mode"] = eff
                     g["status_badge"] = badge
                     groups_out.append(g)
 
                 groups_out.sort(
                     key=lambda x: (
-                        0 if x["effective_mode"] == "active" else (1 if x["effective_mode"] == "mentions_only" else 2),
+                        0 if x["effective_mode"] == "active" else (1 if x["effective_mode"] == "mentions_only" else (2 if x["effective_mode"] == "archived" else 3)),
                         -int(x.get("owner_msgs") or 0),
                         -float(x.get("learned_score") or 0.0),
                         -float(x.get("last_msg_at") or 0.0),
@@ -5120,13 +5148,14 @@ def _start_callback_and_monitor_server(
                 mode = str(payload.get("mode") or payload.get("manual_mode") or "auto").strip().lower()
                 if not gjid and not gname:
                     return self._send_json(400, {"ok": False, "error": "Provide a group_jid or group_name."})
-                if mode not in ("auto", "active", "mentions_only", "muted"):
-                    return self._send_json(400, {"ok": False, "error": "Invalid mode. Use auto, active, mentions_only, or muted."})
+                if mode not in ("auto", "active", "mentions_only", "archived", "muted"):
+                    return self._send_json(400, {"ok": False, "error": "Invalid mode. Use auto, active, mentions_only, archived, or muted."})
                 updated = db.set_group_mode(gjid, mode, group_name=gname)
                 label_map = {
                     "auto": "Auto-Learn",
                     "active": "Always Active",
                     "mentions_only": "Mentions Only",
+                    "archived": "Archived (0 AI)",
                     "muted": "Muted",
                 }
                 disp_name = updated.get("group_name") or gname or gjid

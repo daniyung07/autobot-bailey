@@ -1094,8 +1094,8 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
         settings.get("group_image_analysis", True)
     )
 
-    # Respect explicit Mute override completely
-    if manual_mode == "muted":
+    # Respect explicit Mute / Archived override completely
+    if manual_mode in ("muted", "archived"):
         return None
 
     # Per-group / per-sender Contact Rules (Observe-Only / Muted / VIP Instant)

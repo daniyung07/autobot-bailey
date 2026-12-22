@@ -1685,7 +1685,7 @@ class UdoDB:
         gjid = str(group_jid or "").strip()
         gname = str(group_name or "").strip()
         mode = str(manual_mode or "auto").strip().lower()
-        if mode not in ("auto", "active", "mentions_only", "muted"):
+        if mode not in ("auto", "active", "mentions_only", "archived", "muted"):
             mode = "auto"
         key = gjid or (f"name:{gname.lower()}" if gname else "")
         if not key:
