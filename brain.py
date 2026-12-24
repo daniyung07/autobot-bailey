@@ -869,6 +869,94 @@ class AIBrain:
             desc = f"Text visible in image: {clean_ocr}"
         return desc[:2000]
 
+    def analyze_inbound_image_for_memory(
+        self,
+        pil_img,
+        caption: str = "",
+        chat_name: str = "",
+        sender: str = "",
+        is_group: bool = False,
+    ) -> str:
+        """
+        Analyzes an incoming image for chat context/memory while auto-replies are paused.
+        Strictly uses Gemma 4 -> Flash-Lite lifeboat -> local OCR (ZERO flagship reply-quota calls).
+        """
+        if pil_img is None:
+            return ""
+
+        img_for_vision = pil_img
+        try:
+            if hasattr(pil_img, "size") and hasattr(pil_img, "copy"):
+                w, h = pil_img.size
+                if max(w, h) > 1024:
+                    img_copy = pil_img.copy()
+                    img_copy.thumbnail((1024, 1024))
+                    img_for_vision = img_copy
+        except Exception:
+            img_for_vision = pil_img
+
+        ocr_text = ""
+        try:
+            import media_extractor
+            ocr_text = (media_extractor.extract_image_ocr(pil_img) or "").strip()
+        except Exception:
+            ocr_text = ""
+
+        clean_cap = re.sub(r"\[(?:image|photo)\s+attached\]", "", str(caption or ""), flags=re.IGNORECASE).strip()
+        cap_line = f'Sender caption: "{clean_cap}"\n' if clean_cap else ""
+        ocr_line = f"Local OCR detected text:\n{ocr_text[:1200]}\n" if ocr_text else ""
+        scope_lbl = "group chat" if is_group else "DM"
+        prompt = (
+            f"{sender or 'Someone'} just sent this image in a WhatsApp {scope_lbl} ({chat_name or 'Unknown'}).\n"
+            f"{cap_line}{ocr_line}"
+            "Write a concise, factual visual breakdown of EVERYTHING important in this image so it is saved in chat memory:\n"
+            "- Screenshot/UI/receipt/chat/eFootball squad: capture readable headings, names, player/card details, numbers, prices, dates, and messages accurately.\n"
+            "- Photo/meme/scene: describe setting, people, expressions, key objects, visible text, and any obvious joke, punchline, or flaw.\n"
+            "- Output plain factual prose (no intro filler or markdown fences)."
+        )
+        desc = ""
+        try:
+            res = self._generate_gemma_fallback(
+                prompt,
+                image_data=img_for_vision,
+                long_output=False,
+                deep_work=False,
+                category="image_analysis",
+                reason="paused_image_analysis",
+            )
+            if not res:
+                res = self._generate_emergency_lifeboat(
+                    prompt,
+                    image_data=img_for_vision,
+                    long_output=False,
+                    deep_work=False,
+                    category="image_analysis",
+                )
+            if res and str(res).strip():
+                desc = re.sub(r"\s+", " ", str(res)).strip()
+        except Exception as e:
+            print(f"   ⚠️ [Image Analysis] Error in '{chat_name}': {e}")
+
+        if not desc and ocr_text:
+            clean_ocr = re.sub(r"\s+", " ", ocr_text).strip()
+            desc = f"Text visible in image: {clean_ocr}"
+        desc = desc[:1800]
+        if chat_name:
+            try:
+                self.set_last_image(chat_name, pil_img, sender=sender, is_owner=False)
+            except Exception:
+                pass
+            if desc:
+                try:
+                    self.set_image_analysis(chat_name, desc, sender=sender)
+                except Exception:
+                    pass
+                try:
+                    self.history.save_chat(chat_name, "System", f"[Image Analysis ({sender or 'Unknown'})]: {desc}")
+                except Exception:
+                    pass
+        return desc
+
     @staticmethod
     def prepare_visual_image(image_source, max_frame_side: int = 384):
         """

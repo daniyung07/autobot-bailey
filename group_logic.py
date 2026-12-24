@@ -1057,7 +1057,7 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                  is_quote_reply_to_me=False, is_target_group=False, document_path=None, audio_path=None,
                  quote_id=None, engagement_profile=None, bot_settings=None,
                  recent_group_candidates=None, raw_quote_text=None, media_meta=None,
-                 freshness_probe=None):
+                 freshness_probe=None, analysis_only=False):
     msg_lower = message.lower()
 
     # --- 0. IGNORE BOTS & MEDIA ARTIFACTS & @ALL PINGS ---
@@ -1226,7 +1226,11 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
         return "[QUOTE_CLOSER_SKIP]" if is_passive_quote_reply else None
 
     if is_video_msg or (is_quoting_video and not _has_analyzed_video_memory(brain, group_name)):
-        if is_explicit_mention or is_passive_quote_reply:
+        _is_active_vid_grp = bool(
+            manual_mode == "active"
+            or (manual_mode == "auto" and auto_learn_on and (learned_score >= 0.30 or warm_recent))
+        )
+        if (is_explicit_mention or is_passive_quote_reply) and (not analysis_only or _is_active_vid_grp):
             target_vid_id = str(quote_id or meta.get("msg_id") or "") if is_video_msg else str(meta.get("quoted_msg_id") or "")
             vid_secs = int(meta.get("media_seconds") or 0) if is_video_msg else 0
             vid_bytes = int(meta.get("media_bytes") or 0) if is_video_msg else 0
@@ -1266,6 +1270,8 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                             skip_reason = str(vres.get("error") or "analysis_failed")
                     else:
                         skip_reason = str((dl or {}).get("error") or "download_failed")
+            if analysis_only and vid_analyzed:
+                return "[PAUSED_ANALYZED]"
             if not vid_analyzed:
                 if is_explicit_mention:
                     from admin_notifier import AdminNotifier
@@ -1306,6 +1312,8 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
         is_engaged_group = bool(learned_active)
         effective_score = learned_score if learned_active else 0.0
 
+    if analysis_only and not is_engaged_group:
+        return None
     if not is_mentioned and not is_engaged_group:
         return None
 
@@ -1439,6 +1447,14 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                         print("   🚫 [Group Audio] Banned topic inside voice note — staying silent.")
                         return None
 
+            if analysis_only:
+                if t_clean:
+                    vn_intent = get_ai_intent(brain, group_name, t_clean, sender, quote_text=quote_text)
+                    print(f"   ⏸️ [Paused Analysis | Group Audio] '{group_name}' transcript -> {vn_intent} (saved, reply muted)")
+                else:
+                    print(f"   ⏸️ [Paused Analysis | Group Audio] '{group_name}' saved (reply muted)")
+                return "[PAUSED_ANALYZED]"
+
             if is_mentioned:
                 should_reply = True
                 intent = "VOICE_NOTE_DIRECT"
@@ -1478,6 +1494,9 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                     print(f"   ⏭️ [Group Pacer] '{group_name}' skipped image caption ({budget_reason})")
                     return None
                 intent = get_ai_intent(brain, group_name, caption_only, sender, quote_text=quote_text)
+                if analysis_only:
+                    print(f"   ⏸️ [Paused Analysis | Group Image Caption] '{group_name}' -> {intent} (reply muted)")
+                    return "[PAUSED_ANALYZED]"
                 if intent in ("IRRELEVANT", "NOISE", "SIDE_CHAT"):
                     return None
                 should_reply = _decide_reply_from_intent(
@@ -1524,6 +1543,18 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
 
             if img_to_analyze is None and not is_mentioned:
                 return None
+
+            if analysis_only:
+                if img_to_analyze is not None and hasattr(brain, "analyze_inbound_image_for_memory"):
+                    brain.analyze_inbound_image_for_memory(
+                        img_to_analyze,
+                        caption=message,
+                        chat_name=group_name,
+                        sender=sender,
+                        is_group=True,
+                    )
+                print(f"   ⏸️ [Paused Analysis | Group Image] '{group_name}' analyzed/saved (reply muted)")
+                return "[PAUSED_ANALYZED]"
 
             if is_mentioned:
                 should_reply = True
@@ -1575,6 +1606,20 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
             dl = bot.download_media(media_msg_id, media_type="document")
             if dl.get("ok") and dl.get("file_path"):
                 active_doc_path = dl["file_path"]
+        if analysis_only:
+            if active_audio_path and os.path.exists(active_audio_path) and hasattr(brain, "transcribe_and_audit_audio"):
+                aud_res = brain.transcribe_and_audit_audio(active_audio_path, recent_history="", chat_name=group_name, sender=sender)
+                if aud_res and aud_res.get("transcript"):
+                    if hasattr(brain, "set_last_audio"):
+                        brain.set_last_audio(group_name, audio_path=active_audio_path, transcript=aud_res["transcript"], audit=aud_res)
+                    try:
+                        brain.history.save_chat(group_name, "System", f"[Voice Note Transcript ({sender})]: {aud_res['transcript']}")
+                    except Exception:
+                        pass
+            if img_to_analyze is not None and hasattr(brain, "analyze_inbound_image_for_memory"):
+                brain.analyze_inbound_image_for_memory(
+                    img_to_analyze, caption=message, chat_name=group_name, sender=sender, is_group=True
+                )
     else:
         # 1. Instant 0-API skip strictly for contentless noise (stickers, pure emojis, '!!!!!!!', 'ok', 'lol')
         if _is_obvious_group_noise(message):
@@ -1595,6 +1640,8 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
             a_key_num = int(getattr(brain, "analysis_key_index", 0)) + 1
             source_tag = f"🔎 [Flash Analysis | {a_model} Key #{a_key_num}]"
         print(f"   {source_tag} '{group_name}' -> {intent}")
+        if analysis_only:
+            return "[PAUSED_ANALYZED]"
         if intent in ("IRRELEVANT", "NOISE", "SIDE_CHAT"):
             return None
 
@@ -1606,6 +1653,20 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
         )
 
     # --- 5. EXECUTE REPLY ---
+    if should_reply and analysis_only:
+        if "[sticker]" in msg_lower and is_mentioned and quote_id and hasattr(bot, "download_media") and hasattr(brain, "analyze_sticker_and_decide"):
+            dl = bot.download_media(quote_id, "sticker")
+            if isinstance(dl, dict) and dl.get("ok") and dl.get("file_path"):
+                stk_img = brain.prepare_visual_image(dl["file_path"])
+                if stk_img is not None:
+                    stk_res = brain.analyze_sticker_and_decide(
+                        stk_img, chat_name=group_name, sender=sender, quote_text=quote_text or "",
+                        is_group=True, is_admin=False, is_animated=bool(dl.get("is_animated")),
+                    )
+                    print(f"   🎭 [Paused Analysis | Group Sticker] '{stk_res.get('description', '')[:80]}' (reply muted)")
+        else:
+            print(f"   ⏸️ [Paused Analysis | Group] '{group_name}' analyzed/saved (auto-reply muted)")
+        return "[PAUSED_ANALYZED]"
     if should_reply:
         if "[sticker]" in msg_lower:
             if not is_mentioned:

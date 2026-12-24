@@ -769,8 +769,8 @@ def _is_benign_dm_closer(message: str) -> bool:
 def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=None, document_path=None, audio_path=None,
               quote_id=None, quote_text=None, should_quote=False, media_seconds=0, newer_dm_probe=None, quoted_msg_id="",
               media_is_animated=False, video_path=None, media_bytes=0, view_once_file_path="", view_once_inner_type="",
-              view_once_ptt=False, vo_handled_async=False):
-    print(f"   👤 Processing DM Logic for: {contact}")
+              view_once_ptt=False, vo_handled_async=False, analysis_only=False):
+    print(f"   👤 Processing DM Logic for: {contact}{' (analysis-only: paused)' if analysis_only else ''}")
 
     def _dm_alert_meta(src_text=None):
         return {
@@ -864,10 +864,11 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
     if is_vip_hold and not is_super_admin:
         hold_label = "Royalty" if any(v.lower() in contact.lower() or v.lower() in sender.lower() for v in Config.DM_VIPS) else "VIP Contact"
         print(f"   👑 VIP Manual Hold ({hold_label}): {contact} ({sender}). Suppressing auto-reply & marking unread.")
-        try:
-            bot.mark_as_unread()
-        except Exception as e:
-            print(f"   ⚠️ Could not mark unread: {e}")
+        if not analysis_only:
+            try:
+                bot.mark_as_unread()
+            except Exception as e:
+                print(f"   ⚠️ Could not mark unread: {e}")
         preview_text = message[:120] if message else "(Attachment / Sticker)"
         AdminNotifier.queue_notification(
             f"👑 *{hold_label} Message Received:*\nFrom: *{sender}* ({contact})\nMessage: \"{preview_text}\"\n\n👆 *Udo suppressed reply.* Please reply manually!",
@@ -894,10 +895,11 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         )
         if _asks_personal_info:
             print(f"   🚨 [Personal Info Guard] '{contact}' ({sender}) asked for email/personal info: '{_pi_clean[:80]}'. Holding silently & alerting Admin.")
-            try:
-                bot.mark_as_unread()
-            except Exception:
-                pass
+            if not analysis_only:
+                try:
+                    bot.mark_as_unread()
+                except Exception:
+                    pass
             AdminNotifier.queue_notification(
                 f"🚨 *Personal Info / Email Request Held Unread!*\n"
                 f"From: *{sender}* ({contact})\n"
@@ -908,7 +910,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             return "[PERSONAL_ALARM]"
 
     # --- NEW: ADMIN DYNAMIC LOCATION UPDATE & ON-DEMAND MEDIA ANALYSIS ---
-    if is_super_admin:
+    if is_super_admin and not analysis_only:
         msg_lower = message.lower().strip()
         if msg_lower.startswith("udo i dey "):
             new_loc = message[10:].strip()
@@ -1096,10 +1098,11 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
 
             if has_room_code or has_direct_challenge or (is_gaming and has_match_words):
                 print(f"   🎮 Match Challenge detected from {contact} ({sender}). Option 3 active: Suppressing reply & marking unread.")
-                try:
-                    bot.mark_as_unread()
-                except Exception as unread_err:
-                    print(f"   ⚠️ Could not mark unread for match challenge: {unread_err}")
+                if not analysis_only:
+                    try:
+                        bot.mark_as_unread()
+                    except Exception as unread_err:
+                        print(f"   ⚠️ Could not mark unread for match challenge: {unread_err}")
 
                 preview_text = message[:120] if message else "(Match Challenge / Code)"
                 AdminNotifier.queue_notification(
@@ -1114,10 +1117,11 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
     # --- 💰 FINANCIAL / MONEY / ACCOUNT / PAYMENT SAFETY (MANUAL HOLD FOR OWNER) ---
     if not is_super_admin and message and is_financial_or_payment_request(message, quote_text=quote_text):
         print(f"   💰 Financial / Account / Payment msg detected from {contact} ({sender}). Holding unread for owner.")
-        try:
-            bot.mark_as_unread()
-        except Exception as unread_err:
-            print(f"   ⚠️ Could not mark unread for financial hold: {unread_err}")
+        if not analysis_only:
+            try:
+                bot.mark_as_unread()
+            except Exception as unread_err:
+                print(f"   ⚠️ Could not mark unread for financial hold: {unread_err}")
 
         preview_text = message[:160]
         AdminNotifier.queue_notification(
@@ -1163,10 +1167,11 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             should_quote = True
             print(f"   🔔 [DM Self-Quote Nudge] {sender} nudged ('{msg_stripped}') on unanswered msg: '{q_body[:60]}'")
             if not is_super_admin and is_financial_or_payment_request(q_body):
-                try:
-                    bot.mark_as_unread()
-                except Exception:
-                    pass
+                if not analysis_only:
+                    try:
+                        bot.mark_as_unread()
+                    except Exception:
+                        pass
                 AdminNotifier.queue_notification(
                     f"💰 *Money / Account / Payment Nudge Held Unread!*\n"
                     f"From: *{sender}* ({contact})\n"
@@ -1188,7 +1193,31 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             print(f"   🎤 [DM Audio] Voice note ready for AI analysis: {os.path.basename(audio_path)} ({size_kb:.1f} KB)")
             if not message or not message.strip():
                 message = "[Voice Note]"
+            if analysis_only:
+                if hasattr(brain, "transcribe_and_audit_audio"):
+                    recent_hist = ""
+                    try:
+                        recent_hist = brain.history.get_formatted_history(contact, limit=12) or ""
+                    except Exception:
+                        recent_hist = ""
+                    aud_res = brain.transcribe_and_audit_audio(
+                        audio_path, recent_history=recent_hist, chat_name=contact, sender=sender
+                    )
+                    if aud_res:
+                        t_clean = str(aud_res.get("transcript") or "").strip()
+                        if hasattr(brain, "set_last_audio"):
+                            brain.set_last_audio(contact, audio_path=audio_path, transcript=t_clean, audit=aud_res)
+                        if t_clean:
+                            try:
+                                brain.history.save_chat(contact, "System", f"[Voice Note Transcript ({sender})]: {t_clean}")
+                            except Exception:
+                                pass
+                print(f"   ⏸️ [Paused Analysis | DM Audio] '{contact}' transcribed/saved (auto-reply muted)")
+                return "[PAUSED_ANALYZED]"
         else:
+            if analysis_only:
+                print(f"   ⏸️ [Paused Analysis | DM Audio] '{contact}' skipped (unavailable/too long; no fallback reply)")
+                return "[PAUSED_ANALYZED]"
             if vn_too_long:
                 dur_fmt = f"{vn_secs // 60}:{vn_secs % 60:02d}"
                 limit_lbl = f"{max_vn_sec // 60} min" if max_vn_sec >= 60 and max_vn_sec % 60 == 0 else f"{max_vn_sec}s"
@@ -1235,6 +1264,9 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 is_gif=bool(media_is_animated),
             )
             if vres.get("ok") and vres.get("analysis"):
+                if analysis_only:
+                    print(f"   ⏸️ [Paused Analysis | DM Video] '{contact}' analyzed/saved (auto-reply muted)")
+                    return "[PAUSED_ANALYZED]"
                 v_dur = int(round(float(vres.get("duration_sec") or media_seconds or 0)))
                 v_tr = vres.get("transcript") or ""
                 analyzed_video_context = (
@@ -1247,6 +1279,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                       "NEVER say you can't watch videos and NEVER bluff!)"
                 )
             else:
+                if analysis_only:
+                    return "[PAUSED_ANALYZED]"
                 print(f"   🎥 Video analysis unavailable ({vres.get('error')}) — holding silently (no excuse) & notifying Admin.")
                 try:
                     bot.mark_as_unread()
@@ -1269,10 +1303,11 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 why_bits.append(f"{int(media_bytes) / (1024 * 1024):.1f} MB > 16 MB limit")
             why_line = f"Reason: {', '.join(why_bits)}\n" if why_bits else ""
             print(f"   🎥 Video held in DM ({', '.join(why_bits) if why_bits else 'not downloaded'})! Holding silently (no excuse) & notifying Admin.")
-            try:
-                bot.mark_as_unread()
-            except Exception:
-                pass
+            if not analysis_only:
+                try:
+                    bot.mark_as_unread()
+                except Exception:
+                    pass
             AdminNotifier.queue_notification(
                 f"🎥 *Video* from *{sender}* ({contact})\n"
                 f"{why_line}"
@@ -1285,10 +1320,11 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
     if "[View Once Forwarded" in message:
         vo_file = str(view_once_file_path or "").strip()
         print("   🔓 View Once opened & decrypted! Holding DM silently unread & forwarding opened media to Admin.")
-        try:
-            bot.mark_as_unread()
-        except Exception:
-            pass
+        if not analysis_only:
+            try:
+                bot.mark_as_unread()
+            except Exception:
+                pass
         if vo_handled_async:
             return "[VIEWONCE_ADMIN_HOLD]"
         vo_meta = _dm_alert_meta("[View Once]")
@@ -1311,10 +1347,11 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
 
     if "[View Once Detected]" in message:
         print("   🙈 View Once detected in DM (withheld by WhatsApp)! Holding silently (no excuse) & notifying Admin.")
-        try:
-            bot.mark_as_unread()
-        except Exception:
-            pass
+        if not analysis_only:
+            try:
+                bot.mark_as_unread()
+            except Exception:
+                pass
         AdminNotifier.queue_notification(
             f"🙈 *View Once* from *{sender}* ({contact})\n\n"
             f"⚠️ WhatsApp withheld the View Once media from this linked Web session.\n"
@@ -1324,6 +1361,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         return "[VIEWONCE_ADMIN_HOLD]"
 
     if "[Document Attached" in message and not Config.ENABLE_DOCUMENT_ANALYSIS_DM:
+        if analysis_only:
+            return "[PAUSED_ANALYZED]"
         print("   📄 Document detected (Analysis Disabled).")
         reply = random.choice(["cant open this file rn", "send a screenshot?", "whats inside the file?"])
         bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
@@ -1355,6 +1394,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                     f"   🎭 [Sticker Decision] Seen='{stk_desc[:90]}' -> "
                     f"action={stk_act}, emoji={stk_emoji or '-'}, reply='{stk_reply[:60]}'"
                 )
+                if analysis_only:
+                    return "[PAUSED_ANALYZED]"
                 if hasattr(bot, "should_abort_reply") and bot.should_abort_reply():
                     print("   ✋ [Sticker] Owner already replied manually. Suppressing.")
                     return "[OWNER_MANUAL_REPLY]"
@@ -1374,13 +1415,13 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                     return f"[Reaction Sent: {stk_emoji}]"
                 return "[Sticker Ignored]"
             print("   🎭 Sticker detected (image unavailable) — staying silent instead of blind random reaction.")
-            return "[Sticker Unreadable]"
+            return "[PAUSED_ANALYZED]" if analysis_only else "[Sticker Unreadable]"
         # Sticker arrived in a burst alongside real text — let full DM multimodal reply see BOTH the sticker & text!
         print("   🎭 Sticker + text burst detected — passing sticker image & text into full DM context.")
 
     if message == "[Content Not Read]" or not message.strip():
         if not vip_image and not document_path and not audio_path and not analyzed_video_context:
-            if not is_super_admin:
+            if not is_super_admin and not analysis_only:
                 AdminNotifier.queue_notification(f"⚠️ *Unreadable DM Message from {sender}* ({contact}):\nCould not read message bubble from WhatsApp.")
             return None
 
@@ -1478,10 +1519,11 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         if not _doc_caption_check and not str(quote_text or "").strip():
             doc_fname = os.path.basename(str(document_path))
             print(f"   📄 [Bare Document Hold] Uncaptioned document '{doc_fname}' from {sender} — holding unread for Daniel.")
-            try:
-                bot.mark_as_unread()
-            except Exception:
-                pass
+            if not analysis_only:
+                try:
+                    bot.mark_as_unread()
+                except Exception:
+                    pass
             if hasattr(brain, "history") and brain.history:
                 try:
                     brain.history.save_chat(contact, sender, f"[Document Attached: {doc_fname}]")
@@ -1497,7 +1539,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             return "[PERSONAL_ALARM]"
 
     # --- 3.5 ADMIN-ONLY FACE MEMORY (Nexus-prime DM ONLY — never learns from groups or non-admins) ---
-    if is_super_admin and not audio_path and not document_path:
+    if is_super_admin and not analysis_only and not audio_path and not document_path:
         try:
             import face_memory
             _db_face = getattr(getattr(brain, "history", None), "db", None)
@@ -1569,6 +1611,18 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                         return "[ADMIN_FACE_ENROLLED]"
         except Exception as _face_err:
             print(f"   ⚠️ [FaceMemory] Admin handler error: {_face_err}")
+
+    if analysis_only:
+        if vip_image is not None and hasattr(brain, "analyze_inbound_image_for_memory"):
+            brain.analyze_inbound_image_for_memory(
+                vip_image,
+                caption=message,
+                chat_name=contact,
+                sender=sender,
+                is_group=False,
+            )
+        print(f"   ⏸️ [Paused Analysis | DM] '{contact}' analyzed/synced (auto-reply muted)")
+        return "[PAUSED_ANALYZED]"
 
     print("   🧠 Udo is thinking (DM Mode)...")
     reply = brain.generate_reply(

@@ -104,8 +104,8 @@ def set_pause(state: str, method: str = "keyboard"):
     if state == "pause" and pause_mode != method:
         pause_mode = method
         db.set_state("pause_mode", method)
-        print(f"\n⏸️ PAUSED! ({method.upper()} Method) - Auto-replies muted (history/DB/alerts keep syncing).")
-        record_activity("sys", "System", f"Paused ({method}) — replies muted, sync active")
+        print(f"\n⏸️ PAUSED! ({method.upper()} Method) - Auto-replies muted (sync, stats & active-group/DM analysis stay active).")
+        record_activity("sys", "System", f"Paused ({method}) — replies muted; sync, stats & analysis active")
         if winsound:
             try:
                 winsound.Beep(500, 200)
@@ -1866,7 +1866,7 @@ class UdoBaileysProcessor:
             set_pause("pause", "admin")
             reply_text = "I don sleep."
         elif "udo start running" in low or "udo wake up" in low:
-            set_pause("resume", "admin")
+            set_pause("resume", "monitor")
             reply_text = "I don wake."
 
         if reply_text and chat_jid:
@@ -2342,24 +2342,21 @@ class UdoBaileysProcessor:
                         ):
                             m["vo_handled_async"] = True
 
-        # Keep incoming history, Anti-Delete/Edit DB index, summaries, and View Once capture synced while paused;
-        # only suppress mark-read and auto-replies.
-        if pause_mode in ("keyboard", "monitor"):
-            print(f"   ⏸️ [Paused: {pause_mode}] Synced '{contact}' ({len(msgs_to_process)} msg) to history/DB; auto-reply muted.")
-            return
+        is_paused_reply = pause_mode in ("keyboard", "monitor")
 
         # If owner manually replied AFTER this message arrived, always stop (no double-reply!).
         # If only a prior cooldown timer is still ticking, allow direct group @mentions/replies through.
         bypass_cooldown = any(bool(e.get("_bypass_cooldown")) for e in events)
-        if self.owner_replied_since(chat_jid, resolved_chat_jid, batch_received_at) or (
-            not bypass_cooldown and self.is_owner_takeover_active(chat_jid, resolved_chat_jid) > 0
+        if (not is_paused_reply) and (
+            self.owner_replied_since(chat_jid, resolved_chat_jid, batch_received_at)
+            or (not bypass_cooldown and self.is_owner_takeover_active(chat_jid, resolved_chat_jid) > 0)
         ):
             print(f"   ✋ [Manual Takeover] Owner already replied in '{contact}'. Skipping bot reply.")
             return
 
         is_admin_dm = (not is_group) and any(a.lower() in contact.lower() for a in Config.ADMINS)
         is_vip_hold = (not is_group) and any(v.lower() in contact.lower() for v in getattr(Config, "DM_VIPS", []))
-        deferred_read_ids = [] if (is_vip_hold or pause_mode == "admin") else list(msg_ids)
+        deferred_read_ids = [] if (is_vip_hold or is_paused_reply or pause_mode == "admin") else list(msg_ids)
 
         latest = msgs_to_process[-1]
         self.bot.set_active_chat(
@@ -2479,7 +2476,7 @@ class UdoBaileysProcessor:
             msgs_to_process = [chosen_m]
 
         # --- DEFERRED BLUE TICKS: STAY UNREAD WHILE THINKING, BLUE-TICK + TYPE RIGHT BEFORE SENDING ---
-        if not is_vip_hold and pause_mode != "admin":
+        if not is_vip_hold and not is_paused_reply and pause_mode != "admin":
             n_delay = self.pacer.notice_delay(resolved_chat_jid, is_admin=is_admin_dm)
             print(f"   ⏱️  [HumanPacer] Notice {n_delay:.1f}s (leaving unread until typing starts)")
             if not self._interruptible_sleep(n_delay, chat_jid, resolved_chat_jid, batch_received_at):
@@ -2493,6 +2490,13 @@ class UdoBaileysProcessor:
             for m in msgs_to_process:
                 is_admin_sender = any(admin.lower() in m["sender"].lower() for admin in Config.ADMINS)
                 if not is_admin_sender:
+                    continue
+                if is_paused_reply:
+                    _p_low = str(m.get("text") or "").lower()
+                    if "udo start running" in _p_low or "udo wake up" in _p_low:
+                        set_pause("resume", "monitor")
+                        self.bot.send_msg("I don wake.", reply_to_id=m["id"], is_group=False)
+                        return
                     continue
                 if m.get("location") and isinstance(m["location"], dict):
                     loc_data = m["location"]
@@ -2710,7 +2714,7 @@ class UdoBaileysProcessor:
             quote_info = f" [Replying to: {m['quote'][:30]}...]" if m.get("quote") else ""
             print(f"   💬 {m['sender']}{quote_info}: {m['text']}")
 
-            if (not is_admin_dm) and self._maybe_auto_repair_callout(
+            if (not is_admin_dm) and (not is_paused_reply) and self._maybe_auto_repair_callout(
                 m=m,
                 contact=contact,
                 chat_jid=chat_jid,
@@ -2782,6 +2786,7 @@ class UdoBaileysProcessor:
                         raw_quote_text=m.get("raw_text", m["text"]),
                         media_meta=group_media_meta,
                         freshness_probe=_freshness_probe,
+                        analysis_only=is_paused_reply,
                     )
                 finally:
                     self.brain.clear_usage_context()
@@ -2795,13 +2800,15 @@ class UdoBaileysProcessor:
                     record_activity("sys", contact, f"🚨 Held sensitive group msg from {m['sender']} silently & notified Admin")
                 elif reply == "[QUOTE_CLOSER_SKIP]":
                     print("        (Silent - Quote Closer Skipped)")
-                elif reply is None:
-                    print("        (Silent - No Trigger)")
+                elif reply is None or (is_paused_reply and reply == "[PAUSED_ANALYZED]"):
+                    if reply is None:
+                        print("        (Silent - No Trigger)")
                     is_admin_sender = any(admin.lower() in m["sender"].lower() for admin in Config.ADMINS)
                     is_explicit_mention_m = bool(m.get("mentioned_bot")) or self._has_nickname_mention(m.get("text", ""))
                     if not is_admin_sender and is_explicit_mention_m:
                         AdminNotifier.queue_notification(
-                            f"📢 *Mentioned in '{contact}' by {m['sender']}*:\n\"{m['text'][:140]}\"",
+                            f"📢 *Mentioned in '{contact}' by {m['sender']}*:\n\"{m['text'][:140]}\""
+                            + ("\n\n⏸️ _Auto-reply paused (analysis/sync kept active)._" if is_paused_reply else ""),
                             meta={
                                 "source_chat": contact,
                                 "source_jid": resolved_chat_jid or chat_jid,
@@ -2854,6 +2861,7 @@ class UdoBaileysProcessor:
                         view_once_inner_type=m.get("view_once_inner_type") or "",
                         view_once_ptt=bool(m.get("view_once_ptt")),
                         vo_handled_async=bool(m.get("vo_handled_async")),
+                        analysis_only=is_paused_reply,
                     )
                 finally:
                     self.brain.clear_usage_context()
