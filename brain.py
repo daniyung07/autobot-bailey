@@ -6438,10 +6438,10 @@ class AIBrain:
                 return "[IGNORE]"
             if not allow_lifeboat:
                 print(
-                    "   🤫 [Lifeboat Guard] Flagship Gemini + Gemma 4 unavailable on unmentioned group turn — "
-                    "staying silent instead of risking a low-quality lifeboat take."
+                    "   🤫 [Reply Quality Floor] Flagship Gemini + Gemma 4 unavailable — "
+                    "staying silent instead of sending a weak Flash-Lite reply."
                 )
-                return "[IGNORE]"
+                return None
             return self._generate_emergency_lifeboat(
                 active_prompt,
                 image_data=image_data,
@@ -8059,6 +8059,10 @@ class AIBrain:
             if allow_lifeboat is not None
             else bool(is_dm or is_must_reply or silent_media_only)
         )
+        # Quality floor: spoken replies never fall to Flash-Lite when flagship quota is gone
+        # (silent media-memory analysis still may). Toggle via UDO_REPLY_LITE_FALLBACK=1.
+        if not silent_media_only and not getattr(Config, "REPLY_LITE_FALLBACK", False):
+            effective_allow_lifeboat = False
 
         # --- BANNED INPUTS ---
         if any(b in message.lower() for b in Config.BANNED_INPUTS):
@@ -9548,7 +9552,12 @@ class AIBrain:
                     f"Reply DIRECTLY and NATURALLY {lang_style_hint} to their main point as ONE brief casual human statement "
                     "(ZERO 'did you say', ZERO 'didnt catch that', ZERO confirmation questions; or output `[IGNORE]` if in a group and nothing natural to add)."
                 )
-                retry_reply = self._safe_generate(retry_prompt, use_search=False)
+                retry_reply = self._safe_generate(
+                    retry_prompt,
+                    use_search=False,
+                    abort_check=abort_check,
+                    allow_lifeboat=effective_allow_lifeboat,
+                )
                 if retry_reply and retry_reply.strip():
                     reply_text = retry_reply.strip()
 

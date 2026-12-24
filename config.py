@@ -772,6 +772,12 @@ class Config:
     ENABLE_AUDIO_ANALYSIS_GROUP = True
     MAX_VOICE_NOTE_SECONDS = 180  # Never download voice notes longer than 3 minutes (180s)
 
+    # --- 🛟 REPLY QUALITY FLOOR ---
+    # When every flagship Gemini model is out of quota, Udo stays silent (DMs get marked unread + Admin alert)
+    # instead of sending weak Flash-Lite replies. Flash-Lite still powers analysis/vision/memory lanes.
+    # Set UDO_REPLY_LITE_FALLBACK=1 to re-allow Flash-Lite as a last-resort reply model.
+    REPLY_LITE_FALLBACK = os.getenv("UDO_REPLY_LITE_FALLBACK", "0").strip() == "1"
+
     # --- PATHS ---
     DATA_DIR = os.path.abspath(os.getenv("UDO_DATA_DIR")) if os.getenv("UDO_DATA_DIR") else ""
     LOGS_DIR = os.path.join(DATA_DIR, "chat_logs") if DATA_DIR else "chat_logs"
