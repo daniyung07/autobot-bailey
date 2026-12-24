@@ -2718,11 +2718,7 @@ class UdoBaileysProcessor:
 
             reply = None
             if is_group:
-                is_direct_ping_m = bool(m.get("is_reply_to_me")) or self._has_nickname_mention(m.get("text", ""))
-                # Never analyze or reply organically to older messages inside the same burst — only direct mentions + LATEST msg!
-                if total_in_batch > 1 and batch_idx < (total_in_batch - 1) and not is_direct_ping_m:
-                    print(f"   ⏭️ [Burst Skip] Skipping older message #{batch_idx + 1}/{total_in_batch} in '{contact}'")
-                    continue
+                # Every message in a burst is analysed (older ones too) — owner policy, no burst skip.
 
                 recent_candidates = self._get_recent_group_candidates(resolved_chat_jid or chat_jid, max_age_sec=120.0)
                 group_media_meta = {

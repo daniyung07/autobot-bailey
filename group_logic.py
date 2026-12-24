@@ -1334,22 +1334,10 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
             return "[QUOTE_CLOSER_SKIP]"
         trigger_reason = f"Quote Reply ({qr_reason})"
 
-    # Track non-mentioned group message count locally (0 API cost) for organic pacing
+    # Track non-mentioned group message count locally (0 API cost)
     if not is_mentioned:
         _note_group_message_seen(group_name)
-
-        # --- FRESHNESS GUARD (Checkpoint 1: NEVER analyze or reply to older/stale group messages!) ---
-        if callable(freshness_probe):
-            try:
-                age_sec, newer_count = freshness_probe()
-                if age_sec > 75.0 or newer_count >= 2:
-                    print(
-                        f"   ⏭️ [Stale Skip] '{group_name}': msg is {int(age_sec)}s old / "
-                        f"{int(newer_count)} newer msgs arrived — skipping older message (0 API calls)"
-                    )
-                    return None
-            except Exception:
-                pass
+        # No freshness skip: older messages (even when newer ones arrived) are analysed too.
 
     # --- 4. ON-DEMAND GROUP MEDIA CURIOSITY & DEDICATED FLASH MESSAGE ANALYSIS ---
     should_reply = False
@@ -1886,14 +1874,16 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                     )
                     return "[PERSONAL_ALARM]"
 
-            # --- FRESHNESS GUARD (Checkpoint 2: Never send an outdated organic reply if chat moved on!) ---
-            if not is_mentioned and callable(freshness_probe):
+            # --- BACKLOG GUARD: older messages ARE replied to (as quote-replies), even if newer ones arrived.
+            # Only messages delivered from a long offline backlog (e.g. after a restart) are not answered.
+            # UDO_GROUP_BACKLOG_REPLY_SEC (default 1800s = 30 min); 0 disables the guard entirely.
+            _backlog_sec = float(os.getenv("UDO_GROUP_BACKLOG_REPLY_SEC", "1800") or 0)
+            if _backlog_sec > 0 and not is_mentioned and callable(freshness_probe):
                 try:
                     age_sec, newer_count = freshness_probe()
-                    if age_sec > 110.0 or newer_count >= 3:
+                    if age_sec > _backlog_sec:
                         print(
-                            f"   ⏭️ [Stale Abort] '{group_name}': chat moved on ({int(age_sec)}s old, "
-                            f"{int(newer_count)} newer msgs) — dropping late organic reply."
+                            f"   ⏭️ [Backlog Skip] '{group_name}': msg is {int(age_sec)}s old (offline backlog) — analysed, not replied."
                         )
                         return None
                 except Exception:
