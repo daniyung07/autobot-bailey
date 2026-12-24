@@ -835,24 +835,36 @@ def _should_reply_to_quote_of_me(brain, group_name, sender, message, quote_text=
 
     q_preview = str(quote_text or "").strip()[:160]
 
+    # Give the judge the actual conversation (not just one line) so it can see whether the thread is alive.
+    convo_lines = [ln.strip() for ln in _get_recent_history_tail(brain, group_name, limit=10).splitlines() if ln.strip()]
+    convo_block = "\n".join(ln[:220] for ln in convo_lines[-10:])
+
     # Priority #1: Gemini Decision 1 calibrated quote-reply closer check
     try:
         if hasattr(brain, "decide_choice"):
             quote_input = (
                 f"Group: {group_name}\n"
-                f"Sender: {sender}\n"
-                + (f"Udo's quoted message: \"{q_preview}\"\n" if q_preview else "")
-                + f"{sender}'s reply: \"{txt[:260]}\""
+                + (f"Recent conversation (oldest -> newest; 'Me'/'You' = {Config.MY_NAME}):\n{convo_block}\n\n" if convo_block else "")
+                + (f"Quoted {Config.MY_NAME} message: \"{q_preview}\"\n" if q_preview else "")
+                + f"{sender}'s new reply to {Config.MY_NAME}: \"{txt[:260]}\""
             )
             dec_res = brain.decide_choice(
                 text_input=quote_input,
                 instructions=(
-                    f"Someone quote-replied to {Config.MY_NAME}'s previous group message without a question mark. "
-                    f"Decide if a chill human would reply again or let the thread end naturally."
+                    f"{sender} just quote-replied to {Config.MY_NAME} in an ongoing group conversation. "
+                    f"Read the whole conversation and decide whether a normal friend in {Config.MY_NAME}'s position "
+                    f"would naturally keep talking, or whether the exchange is genuinely over."
                 ),
                 criteria={
-                    "NEEDS_REPLY": "They are directly asking Udo for something, requesting info, issuing an imperative request expecting delivery/action (like asking to send a file, app, or link), or teasing/challenging Udo in a way that clearly expects a comeback.",
-                    "CLOSER": "Agreement, passing reaction, closing remark, wrap-up plan, or side comment where replying again would feel robotic or force the last word.",
+                    "NEEDS_REPLY": (
+                        f"The conversation is still alive: {sender} is responding to {Config.MY_NAME}'s point, pushing back, "
+                        "explaining or justifying themselves, opening up or sharing feelings, asking or requesting something "
+                        "(even without a question mark), or teasing/challenging — a real friend would naturally answer."
+                    ),
+                    "CLOSER": (
+                        "The exchange is genuinely winding down: bare agreement or acknowledgment ('true', 'ok', 'fr'), "
+                        "laughter or emoji reaction, thanks/bye, or a final wrap-up that leaves nothing to respond to."
+                    ),
                 },
                 task_label="Quote-Reply Decision",
             )
@@ -866,7 +878,7 @@ def _should_reply_to_quote_of_me(brain, group_name, sender, message, quote_text=
                 d_tag = "decision2" if is_d2 else "decision1"
                 print(
                     f"   ⚡ [{d_lbl} | Key #{d_key} | {d_ms}ms | conf={d_conf:.2f}] "
-                    f"Quote-Reply '{group_name}' -> {d_choice}"
+                    f"Quote-Reply '{group_name}' -> {d_choice} (ctx {len(convo_lines[-10:])} lines)"
                 )
                 if d_choice == "NEEDS_REPLY" and d_conf >= 0.62:
                     return True, f"{d_tag}_needs_reply_{d_conf:.2f}"
@@ -876,15 +888,16 @@ def _should_reply_to_quote_of_me(brain, group_name, sender, message, quote_text=
 
     # Priority #2: Fallback to Flash-Lite lane if Decision 1 is unavailable
     prompt = (
-        f"You are judging whether {Config.MY_NAME} needs to reply again in the WhatsApp group \"{group_name}\".\n"
-        f"{sender} quote-replied to Udo's previous message"
+        f"You are judging whether {Config.MY_NAME} should keep talking in the WhatsApp group \"{group_name}\".\n"
+        + (f"Recent conversation (oldest -> newest; 'Me'/'You' = {Config.MY_NAME}):\n{convo_block}\n\n" if convo_block else "")
+        + f"{sender} quote-replied to {Config.MY_NAME}'s message"
         + (f" (\"{q_preview}\")" if q_preview else "")
         + f" with: \"{txt[:260]}\"\n\n"
-        "Should a chill, normal human reply again, or let the thread end cleanly?\n"
-        "- NEEDS_REPLY: They are directly asking Udo for something, requesting info, issuing an imperative request expecting action (like asking to send a file, app, or link), or teasing/challenging Udo in a way that clearly expects a response.\n"
-        "- CLOSER (DEFAULT WHEN UNSURE): They are just agreeing ('yeah', 'true', 'fr'), giving a passing reaction ('broo i shock', 'lmaoo'), "
-        "stating a closing plan ('i go wait for moviebox'), adding a closing fact/wrap-up ('but normally 10k na the highest price'), "
-        "or ending the back-and-forth where forcing another last-word reply would feel annoying or robotic.\n\n"
+        "Read the whole conversation. Would a normal friend naturally keep talking, or is the exchange genuinely over?\n"
+        f"- NEEDS_REPLY: The conversation is still alive — they respond to {Config.MY_NAME}'s point, push back, explain or justify themselves, "
+        "open up or share feelings, ask or request something (even without '?'), or tease/challenge.\n"
+        "- CLOSER: The exchange is genuinely winding down — bare agreement ('yeah', 'true', 'fr'), a laugh/emoji reaction ('lmaoo'), "
+        "thanks/bye, or a final wrap-up that leaves nothing to respond to.\n\n"
         "Output ONLY ONE word: NEEDS_REPLY or CLOSER."
     )
     try:
