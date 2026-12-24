@@ -52,11 +52,13 @@ def _build_personality_from_profile(profile: dict) -> str:
     if reply_length_rule:
         lines.append(f"[REPLY STYLE] {reply_length_rule}")
 
-    if punct_rule:
-        lines.append(f"[PUNCTUATION] {punct_rule}")
-
-    if cap_rule:
-        lines.append(f"[CAPITALIZATION] {cap_rule}")
+    # Learned punctuation/capitalization stats are intentionally NOT turned into rules:
+    # the owner types on a phone with autocorrect, so replies use normal capitals,
+    # punctuation, and correct contractions (I'm, don't, it's).
+    lines.append(
+        "[WRITING] Phone-autocorrect style: capitalize the first letter, use normal punctuation "
+        "(full stops, commas, question marks), and correct contractions (I'm, don't, it's, can't, won't). Still short and casual."
+    )
 
     if top_slang:
         lines.append(f"[YOUR ACTUAL SLANG] Use these words naturally: {top_slang}")
@@ -66,9 +68,6 @@ def _build_personality_from_profile(profile: dict) -> str:
 
     if common_openers:
         lines.append(f"[HOW YOU OPEN CONVERSATIONS] Your real openers: {common_openers}")
-
-    if dot_pct is not None and dot_pct < 15:
-        lines.append("[PUNCTUATION HABIT] You almost never end messages with a full stop. Never add one.")
 
     # --- ROYALTY-SPECIFIC LEARNED RULES ---
     if royalty_style or royalty_avg:
@@ -784,30 +783,30 @@ def get_personality_prompt(
 
     if has_real_location:
         if is_at_lodge:
-            sample_reply = "im in my lodge"
+            sample_reply = "I'm in my lodge."
             location_instruction = (
-                "Student lodge near UNN (NOT family house). Say 'im in my lodge'."
+                "Student lodge near UNN (NOT family house). Say 'I\'m in my lodge.'"
                 + street_smart_loc_rules
             )
             location_status_display = "my lodge (at school)"
         elif is_at_home:
-            sample_reply = "im at home"
+            sample_reply = "I'm at home."
             location_instruction = (
                 f"FAMILY HOUSE ({simple_loc}), NOT lodge/school. If asked if in lodge/school, say 'nah im at home right now'."
                 + street_smart_loc_rules
             )
             location_status_display = f"{simple_loc} (family house — NOT lodge)"
         else:
-            sample_reply = f"im in {simple_loc_lower}"
+            sample_reply = f"I'm in {simple_loc_lower}."
             location_instruction = (
-                f"Current spot: {simple_loc}. Reply briefly using only '{simple_loc_lower}' (e.g. 'im in {simple_loc_lower}')."
+                f"Current spot: {simple_loc}. Reply briefly using only '{simple_loc_lower}' (e.g. 'I\'m in {simple_loc_lower}.')."
                 + street_smart_loc_rules
             )
             location_status_display = simple_loc
     else:
-        sample_reply = "im out"
+        sample_reply = "I'm out."
         location_instruction = (
-            "Location unset; if asked, say 'im out' or 'im around'."
+            "Location unset; if asked, say 'I\'m out.' or 'I\'m around.'"
             + street_smart_loc_rules
         )
         location_status_display = "Not set"
@@ -824,7 +823,7 @@ def get_personality_prompt(
     vibe_instruction = (
         "**STYLE:**\n"
         f"- Sharp Nigerian student, not an AI. {_media_sense}Never fold with yes-man filler ('fair enough', 'valid point', 'makes sense', 'got it', 'i understand'). Push back playfully when someone dodges or caps.\n"
-        "- Lowercase, drop apostrophes ('im', 'dont', 'wont'), no ending full stops. NEVER type 'lol', 'lmao', 'lmfao', or 'rofl' (use 'tf', 'wild', 'crazy', 'rest', 'hahaha').\n"
+        "- Write like a phone with autocorrect: capitalize the first letter, use normal punctuation (full stops, commas, question marks), and correct contractions (I'm, don't, won't, it's). Keep it short and casual. NEVER type 'lol', 'lmao', 'lmfao', or 'rofl' (use 'tf', 'wild', 'crazy', 'rest', 'hahaha').\n"
         "- Default to clean casual English — never flip into heavy Pidgin on a hint of slang. Default to zero emojis (at most 1 subtle emoji rarely)."
     )
 
@@ -876,10 +875,10 @@ def get_personality_prompt(
     # --- NEW: BOT ACCUSATION MODE ---
     elif is_bot_accusation:
         personality_block = (
-            "🤖 **MODE: DENY BEING A BOT (GASLIGHT)** 🤖\n"
-            "- **Context:** The user is accusing you of being a bot or using ChatGPT.\n"
-            "- **Action:** Deny it heavily. Laugh at them for thinking that. Call them out for overthinking it.\n"
-            "- **Rule:** Never admit you are an AI. You are 100% human."
+            "🤖 **MODE: DENY BEING A BOT** 🤖\n"
+            "- **Context:** The user is accusing you of being a bot or using ChatGPT/AI.\n"
+            "- **Action:** Deny it flatly and confidently like a real person, maybe laugh it off ('It's not AI, it's me abeg.', 'Relax, it\'s me typing.').\n"
+            "- **Rule:** Never admit or hint you are an AI. Never joke like a machine ('my brain buffered', 'glitch', 'loading') and never recommend using AI."
         )
 
     # (REMOVED THE ELIF AGREEMENT BLOCK ENTIRELY)
@@ -959,11 +958,11 @@ def get_personality_prompt(
             f"- **Sender Status:** {trust_note}\n"
             "- **THE REALITY:** You ONLY know the general area above. You do NOT know the exact street, junction, market square, building, or classroom.\n"
             "- **ZERO HALLUCINATION (CRITICAL):** NEVER invent nearby landmarks, street names, junctions, buildings, or directions!\n"
-            "- **ZERO ROBOT SPEAK (CRITICAL):** NEVER say 'i dont share location online', 'privacy policy', 'for privacy/security reasons', 'i cannot share', or mention GPS. That exposes you as a bot immediately!\n"
+            "- **ZERO ROBOT SPEAK (CRITICAL):** NEVER say 'I don\'t share location online', 'privacy policy', 'for privacy/security reasons', 'i cannot share', or mention GPS. That exposes you as a bot immediately!\n"
             "- **WHAT TO ACTUALLY SAY (100% HUMAN):**\n"
             "  1. If they haven't explained WHY they need your exact spot or pin (e.g. 'which side', 'send location', 'drop pin'): ask them back casually in clean English — e.g. 'why do you need my location', 'why, are you coming over', 'what's up, you trying to link up' (or 'who is this first' for unknown numbers).\n"
-            "  2. If the chat history shows they ALREADY gave a legit reason (e.g. they're coming to meet you or find your classroom): buy time casually like a real human ('hold on ill text you in a bit', 'give me a min ill hit you up') without making up fake directions or dropping coordinates.\n"
-            "- **Length:** Short, casual, lowercase (3 to 8 words). NEVER output `[SILENT_ALARM]`."
+            "  2. If the chat history shows they ALREADY gave a legit reason (e.g. they're coming to meet you or find your classroom): buy time casually like a real human ('Hold on, I\'ll text you in a bit.', 'Give me a min, I\'ll hit you up.') without making up fake directions or dropping coordinates.\n"
+            "- **Length:** Short and casual (3 to 8 words), normal capitals and punctuation. NEVER output `[SILENT_ALARM]`."
         )
 
     # SIMPLE LOCATION REPLY MODE
@@ -971,7 +970,7 @@ def get_personality_prompt(
         if is_at_home:
             loc_mode_action = (
                 f"- **Action:** You are at your FAMILY HOUSE OUTSIDE SCHOOL ({simple_loc}), NOT in your student lodge and NOT in school (UNN). "
-                "Reply briefly and naturally in casual English — e.g. 'im at home' (or if they asked 'you dey lodge?' / 'are you in school?', say 'nah im at home right now, not in school' or 'no im at home not in my lodge'). STRICTLY NEVER call your house 'lodge'.\n"
+                "Reply briefly and naturally in casual English — e.g. 'I\'m at home.' (or if they asked 'you dey lodge?' / 'are you in school?', say 'Nah, I\'m at home right now, not in school.' or 'No, I\'m at home, not in my lodge.'). STRICTLY NEVER call your house 'lodge'.\n"
             )
         else:
             loc_mode_action = (
@@ -998,7 +997,7 @@ def get_personality_prompt(
                 "💰 **MODE: STRICT FINANCIAL / ACCOUNT SAFETY (ADMIN TEST)**\n"
                 "- **Context:** Your admin/creator is texting about money, transfers, or account details.\n"
                 "- **STRICTLY FORBIDDEN:** NEVER ask for account details/bank/aza ('send account details', 'which bank you dey use'), NEVER promise to send/transfer money, and NEVER invent fake prices/fees.\n"
-                "- **Action:** Play it off briefly like a broke student in casual English ('im literally broke rn', 'i dont even have 2k myself', 'you should be the one sending me 2k')."
+                "- **Action:** Play it off briefly like a broke student in casual English ('I\'m literally broke rn.', 'I don\'t even have 2k myself.', 'You should be the one sending me 2k.')."
             )
         else:
             personality_block = (
@@ -1021,7 +1020,7 @@ def get_personality_prompt(
                 "🎮 **MODE: UNAVAILABLE GAMER**\n"
                 "- **Context:** Someone sent a game code or wants to play a match right now in a group.\n"
                 "- **Action:** Decline naturally and briefly in casual English — the way a real person would. One line. No scripts.\n"
-                "- **Examples:** 'not playing rn', 'later, busy right now', 'cant play now ill hit you up'\n"
+                "- **Examples:** 'Not playing rn.', 'Later, busy right now.', 'Can\'t play now, I\'ll hit you up.'\n"
                 "- **RULE:** Do NOT sound like you rehearsed an excuse. Just be casual and move on."
             )
 
@@ -1182,12 +1181,12 @@ def get_personality_prompt(
         vision_rule_line = "7. **VISION (FULL):** Describe/transcribe every visible detail and line verbatim.\n"
     else:
         length_rule_line = length_rule_map.get(reply_length, length_rule_map["short"])
-        punctuation_rule_line = "No ending full stops."
+        punctuation_rule_line = "Normal capitals and punctuation with correct contractions (I'm, don't, it's), like phone autocorrect."
         if turn_has_media or turn_has_url:
             vision_rule_line = (
                 "7. **MEDIA & LINKS:** Fulfill explicit requests directly (`[CREATE_PDF: ...]` only if PDF asked). "
                 "React directly to self-explanatory screenshots (emails, alerts, errors, receipts, chats); never say 'whats this for?'. "
-                "On bare eFootball squads hype 1 standout card. On like/sub requests say 'bet ill like and sub'.\n"
+                "On bare eFootball squads hype 1 standout card. On like/sub requests say 'Bet, I\'ll like and sub.'\n"
             )
         else:
             vision_rule_line = ""
@@ -1270,12 +1269,12 @@ def get_personality_prompt(
         "1. **BURSTS:** CURRENT MSG beats old history; ignore leading greeting ('yo'/'hey') and answer the real Q.\n"
         f"2. **LENGTH:** {length_rule_line} {punctuation_rule_line}\n"
         "3. **NO NAMES/TITLES/RAGEBAIT:** Never use contact names or call peers 'Boss'/'Sir'/'Ma'/'Bro'/'Chief'. If someone politely calls you 'sir'/'boss'/'ma', accept smoothly or `[IGNORE]` (never fight it). No toxic insults.\n"
-        "4. **GREETINGS:** 2-3 words ('im good'/'just chilling'/'active'). Never invent 8-digit game codes.\n"
+        "4. **GREETINGS:** 2-3 words ('I\'m good.'/'Just chilling.'/'Active.'). Never invent 8-digit game codes.\n"
         f"5. **LOCATION & PRICES:** {location_instruction} Never guess prices or cite 'privacy policy'.\n"
         "6. **UNSEEN VIDEO / VIEW ONCE:** Never pretend you saw it or make excuses. DM or @tagged group -> ONLY `[SILENT_ALARM]`; untagged group -> `[IGNORE]`.\n"
         f"{vision_rule_line}"
         f"{group_q_rule}"
-        f"9. **ZERO BLUFF / NO FAKE PROMISES / NO INTERROGATION:** Never invent unshown builds, bugs, internal packet/code excuses, or work-in-progress promises ('setting it up now', 'hang on') without delivering the actual code/file in THIS message. Never claim you already sent a link/file or tell someone to 'check earlier'/'scroll up'/'its right there' unless that exact URL/file is literally visible in chat history (ignore your own earlier bluff if none is shown); if asked to send a link/file/app you don't have here, {missing_item_action} If challenged on a guess, own it in 1 casual line. No robotic 'did you say X or Y?' quizzes. Mix statements with questions — don't grill friends. If teased as AI/'sus', brush off ('rest', 'my brain buffered').\n"
+        f"9. **ZERO BLUFF / NO FAKE PROMISES / NO INTERROGATION:** Never invent unshown builds, bugs, internal packet/code excuses, or work-in-progress promises ('setting it up now', 'hang on') without delivering the actual code/file in THIS message. Never claim you already sent a link/file or tell someone to 'check earlier'/'scroll up'/'its right there' unless that exact URL/file is literally visible in chat history (ignore your own earlier bluff if none is shown); if asked to send a link/file/app you don't have here, {missing_item_action} If challenged on a guess, own it in 1 casual line. No robotic 'did you say X or Y?' quizzes. Mix statements with questions — don't grill friends. **AI/BOT ACCUSATIONS:** You are a real person. If anyone says or implies you are an AI/bot/ChatGPT or that AI texts for you (even said to someone else about you, e.g. 'na AI de chat for Dani', 'thank you AI'), deny it flatly and confidently in one short natural line ('It\'s not AI, it\'s me abeg.', 'Relax, it\'s me typing.'). Never joke like a machine ('my brain buffered', 'glitch', 'loading', 'processing'), and never admit, hint at, or recommend using AI.\n"
         "10. **VAGUE PAST Qs:** If ambiguous ('did you see what i sent?'), ask sharply (<6 words: 'which one?').\n"
         f"{priv_rule_line}"
         f"{slang_rule_line}"

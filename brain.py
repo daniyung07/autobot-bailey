@@ -1120,7 +1120,7 @@ class AIBrain:
             "  * Match the real vibe: dramatic crying/funny/roast -> 😂 or 😭 or 💀; side-eye/skeptical/shade -> 🤨 or 👀 or 😂; shocked -> 😳 or 💀; thanks/respect -> 🙏 or 👍; sweet/wholesome -> ❤️.\n"
             "- **REPLY RULES (if action includes reply):**\n"
             f"  * {lang_hint}\n"
-            "  * Short lowercase human text (2–10 words max). NEVER use 'lol', 'lmao', 'lmfao', or 'rofl'.\n"
+            "  * Short human text (2–10 words max), normal capitals and punctuation with correct contractions (I'm, don't). NEVER use 'lol', 'lmao', 'lmfao', or 'rofl'.\n"
             "  * Do NOT be a yes-man or describe the sticker robotically ('Haha nice crying sticker!'). Play along naturally like a real friend (e.g. for a dramatic crying sticker after calling them dramatic: 'see drama', 'you just proved my point', 'calm down').\n\n"
             "Output ONLY valid compact JSON (no markdown fences, no commentary):\n"
             '{"description": "factual description of sticker + any exact text on it", "action": "react|reply|react_and_reply|ignore", "emoji": "😂", "reply": ""}'
@@ -2924,7 +2924,7 @@ class AIBrain:
         for line in txt.splitlines():
             s = cls._FORBIDDEN_SLANG_RE.sub("", line)
             s = re.sub(r"[ \t]{2,}", " ", s)
-            s = re.sub(r"\s+([?!,;:])", r"\1", s)
+            s = re.sub(r"\s+([?!,;:.])", r"\1", s)
             s = re.sub(r"^[\s,;:.\-—–]+", "", s)
             s = re.sub(r"[\s,;:\-—–]+$", "", s)
             s = s.strip()
@@ -2974,34 +2974,37 @@ class AIBrain:
 
         # 1. Run lossless deterministic cleanup FIRST (0ms, 0 API tokens, zero hallucination on 'na'/'o'/'sha'/'check am'/etc.)
         det = txt
-        det = re.sub(r"\bna\s+true\s+talk\s+you\s+yarn(?:\s+so)?(?:\s+sha)?\b", "thats actually true", det, flags=re.IGNORECASE)
+        det = re.sub(r"\bna\s+true\s+talk\s+you\s+yarn(?:\s+so)?(?:\s+sha)?\b", "that's actually true", det, flags=re.IGNORECASE)
         det = re.sub(r"\b(?:check|verify|leave|send|see|run|drop|fix|read|open)\s+am\b", lambda m: f"{m.group(0).split()[0]} it", det, flags=re.IGNORECASE)
         det = re.sub(r"\bmake\s+i\s+", "let me ", det, flags=re.IGNORECASE)
-        det = re.sub(r"\bmake\s+we\s+", "lets ", det, flags=re.IGNORECASE)
-        det = re.sub(r"\byou\s+go\s+fit\b", "youll be able to", det, flags=re.IGNORECASE)
+        det = re.sub(r"\bmake\s+we\s+", "let's ", det, flags=re.IGNORECASE)
+        det = re.sub(r"\byou\s+go\s+fit\b", "you'll be able to", det, flags=re.IGNORECASE)
         det = re.sub(r"\bno\s+wahala\b", "no problem", det, flags=re.IGNORECASE)
         det = re.sub(r"\bmad\s+o+\b", "crazy", det, flags=re.IGNORECASE)
         det = re.sub(r"\bwild\s+o+\b", "wild", det, flags=re.IGNORECASE)
         det = re.sub(r"\bcrazy\s+o+\b", "crazy", det, flags=re.IGNORECASE)
         det = re.sub(r"\bwhose\s+([a-z0-9'\s]{1,18}?)\s+be\s+that\b", r"whose \1 is that", det, flags=re.IGNORECASE)
-        det = re.sub(r"\bno\s+dey\b", "dont", det, flags=re.IGNORECASE)
-        det = re.sub(r"\bi\s+no\s+fit\b", "i cant", det, flags=re.IGNORECASE)
+        det = re.sub(r"\bno\s+dey\b", "don't", det, flags=re.IGNORECASE)
+        det = re.sub(r"\bi\s+no\s+fit\b", "I can't", det, flags=re.IGNORECASE)
         det = re.sub(r"\b(?:abeg|sha|sef)\b", "", det, flags=re.IGNORECASE)
         det = re.sub(r"^\s*omo[,!\s]+", "", det, flags=re.IGNORECASE)
         det = re.sub(r"\s+(?:o+|na|nah)([!?.]*)$", r"\1", det, flags=re.IGNORECASE)
         det = re.sub(r"\s{2,}", " ", det).strip(" ,")
+        det = re.sub(r"\s+([,.!?])", r"\1", det)
+        if det and det[0].islower():
+            det = det[0].upper() + det[1:]
         if det and det != txt and not reply_has_pidgin_leak(det, strict_no_pidgin=strict_lock):
             print(f"   🛡️ [English Mirror Guard] Cleaned {guard_reason} '{txt[:65]}' -> '{det[:65]}'")
             return det
 
         # 2. Only call LLM rewrite when complex Pidgin still remains after deterministic cleanup
         rewrite_prompt = (
-            "Rewrite this short WhatsApp reply into natural, relaxed 100% clean casual English (lowercase, Gen-Z student vibe).\n"
+            "Rewrite this short WhatsApp reply into natural, relaxed 100% clean casual English (Gen-Z student vibe, phone-autocorrect style).\n"
             "STRICT RULES:\n"
             "- Keep the EXACT same meaning, tone, and short length.\n"
             "- DO NOT invent new words, opinions, judgments, or extra details not in Original (never turn a plain phrase into 'was wild', etc.).\n"
             "- ZERO Nigerian Pidgin words (no 'dey', 'na', 'nah', 'wey', 'be that', 'mad o', 'abeg', 'omo', 'sha', 'sef', 'yarn', 'check am', 'you go fit', 'no be', 'carry last', 'no fit', trailing 'o').\n"
-            "- No 'lol' or 'lmao'. No ending period. Output ONLY the rewritten text, nothing else.\n\n"
+            "- Capitalize the first letter, use normal punctuation and correct contractions (I'm, don't, it's). No 'lol' or 'lmao'. Output ONLY the rewritten text, nothing else.\n\n"
             f"Original: {txt}"
         )
         try:
@@ -9676,11 +9679,11 @@ class AIBrain:
                         "Recent chat history:\n"
                         f"{full_history[-800:]}{quote_context}\n\n"
                         f"Rejected weak draft (DO NOT repeat anything similar): \"{rep_cur or 'EMPTY'}\"\n"
-                        "TASK: React directly like a sharp Nigerian friend in ONE brief, natural lowercase WhatsApp line "
+                        "TASK: React directly like a sharp Nigerian friend in ONE brief, natural WhatsApp line "
                         f"({lang_style_hint}) to the FUNNIEST, WILDEST, OR MOST IMPORTANT specific line/detail inside that screenshot "
                         f"(if it's a chat screenshot, roast/react to the other person's actual attitude or punchline; if it mentions {full_name_ref} or Dani Yung, remember that is YOU!).{group_opt}\n"
                         "STRICT RULES: NEVER say 'whats this for', NEVER say 'so na this person you text' or dry narration like 'oh they replied', "
-                        "NEVER output [VISUAL_ANALYSIS], NEVER use 'lol'/'lmao', no ending full stop (.)."
+                        "NEVER output [VISUAL_ANALYSIS], NEVER use 'lol'/'lmao'. Use normal capitals, punctuation, and correct contractions (I'm, don't, it's)."
                     )
                     reason_lbl = "dry obvious filler" if is_dry_obvious_filler else "missed context reply"
                     print(
@@ -9942,10 +9945,7 @@ class AIBrain:
                 full_detail_mode=bool(wants_full_detail or is_coding_or_assignment),
             )
 
-            # --- STRICT NO-FULL-STOP ENFORCEMENT ---
-            if not (wants_full_detail or is_coding_or_assignment):
-                while reply_text.endswith('.'):
-                    reply_text = reply_text[:-1].strip()
+            # (Full stops are kept: replies use normal autocorrect-style punctuation.)
 
             # --- ASYNC BACKGROUND MEMORY COMPRESSION (AFTER REPLY — DMs ONLY TO SAVE QUOTA) ---
             if (not is_group) and random.random() < 0.03:

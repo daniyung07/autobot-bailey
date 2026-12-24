@@ -5630,7 +5630,7 @@
 
       const label = String(loc?.location || '').trim();
       const isKnown = Boolean(label) && label.toLowerCase() !== 'unknown';
-      const preview = loc?.reply_preview || (isKnown ? `im in ${label.toLowerCase()}` : 'im out');
+      const preview = loc?.reply_preview || (isKnown ? `I'm in ${label.toLowerCase()}.` : "I'm out.");
       valEl.textContent = isKnown ? `"${preview}"` : 'Not set yet';
 
       const srcInfo = isKnown ? formatLocSource(loc?.source) : { text: 'NOT SET', cls: '' };

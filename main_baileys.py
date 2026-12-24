@@ -4955,11 +4955,11 @@ def _start_callback_and_monitor_server(
                     with location_cache_lock:
                         _LAST_GPS_POST_CACHE.pop(uid, None)
                     print(f"   📍 [Location] @{user['username']} (uid={uid}) saved lodge spot ({lat_val:.5f},{lon_val:.5f}, acc={acc_val})")
-                    record_activity("sys", "Location", f"@{user['username']} saved lodge spot — replies \"im in my lodge\"")
+                    record_activity("sys", "Location", f"@{user['username']} saved lodge spot — replies \"I'm in my lodge.\"")
                     return self._send_json(200, {
                         "ok": True,
                         **info,
-                        "message": "Saved! Whenever you're here, Udo will reply: \"im in my lodge\".",
+                        "message": "Saved! Whenever you're here, Udo will reply: \"I'm in my lodge.\".",
                     })
                 prev_loc_info = Config.get_live_location(db=db, user_id=uid)
                 prev_loc_name = str(prev_loc_info.get("location") or "").strip()

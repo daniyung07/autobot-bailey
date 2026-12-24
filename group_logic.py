@@ -377,6 +377,8 @@ def _decide_group_media_reply(intent, priority="CURIOUS", engagement_score=0.5, 
         return False
     if priority == "SKIP":
         return False
+    if it == "ACCUSE_BOT":
+        return True
 
     if priority == "MUST":
         base = {
@@ -672,7 +674,13 @@ def get_ai_intent(brain, group_name, message, sender, quote_text=None):
                     "CHALLENGE": "Gaming talk (eFootball, FIFA, CODM), 1v1 challenge, squad lineup, or match room code.",
                     "REQUEST": "Someone asking the whole group for help, info, notes, materials, or a favor.",
                     "QUESTION": "An open question addressed to the whole group that Udo can sensibly answer.",
-                    "ROAST_BOT": "Directly teasing, joking about, or calling out Udo specifically.",
+                    "ROAST_BOT": "Directly teasing, joking about, or calling out Udo specifically (not about being an AI).",
+                    "ACCUSE_BOT": (
+                        f"Saying, implying, joking, or suspecting that {Config.MY_NAME}/Udo/Dani is an AI, a bot, ChatGPT, "
+                        "or that AI/a bot is texting or replying for him — even if said to someone else ABOUT him "
+                        "(e.g. 'na AI de chat for Dani', 'thank you AI', 'I noticed he just dey talk anyhow', 'this one na bot'). "
+                        "General talk about AI that is not about him does NOT count."
+                    ),
                     "BANTER": "Standout whole-group joke or hot football/campus debate where Udo genuinely has something sharp to add, not a 2-person side comment.",
                 },
                 task_label="Group Relevance Decision",
@@ -682,11 +690,17 @@ def get_ai_intent(brain, group_name, message, sender, quote_text=None):
                 d_conf = float(dec_res.get("confidence") or 0.0)
                 d_probs = dec_res.get("probabilities") or {}
                 p_irr = float(d_probs.get("IRRELEVANT", 0.0))
+                p_acc = float(d_probs.get("ACCUSE_BOT", 0.0))
                 d_key = int(dec_res.get("key_num") or 1)
                 d_ms = int(dec_res.get("latency_ms") or 0)
                 d_lbl = "Decision 2" if "decision-2" in str(dec_res.get("model") or "").lower() else "Decision 1"
 
-                if d_choice == "IRRELEVANT":
+                # Bot/AI accusations about Dani are high-stakes: a real person always
+                # denies them, so they skip the strict "stay silent" gate.
+                if (d_choice == "ACCUSE_BOT" and (d_conf >= 0.35 or p_acc >= 0.30)) or p_acc >= 0.40:
+                    final_intent = "ACCUSE_BOT"
+                    tag = f"⚡ [{d_lbl} | Key #{d_key} | {d_ms}ms | ACCUSE_BOT p={p_acc:.2f}]"
+                elif d_choice == "IRRELEVANT":
                     final_intent = "IRRELEVANT"
                     tag = f"⚡ [{d_lbl} | Key #{d_key} | {d_ms}ms | conf={d_conf:.2f}]"
                 elif d_conf < 0.60 or p_irr >= 0.38:
@@ -721,13 +735,14 @@ def get_ai_intent(brain, group_name, message, sender, quote_text=None):
         "2. CHALLENGE - Gaming (eFootball/FIFA/CODM), 1v1, squad talk, or room code.\n"
         "3. REQUEST - Someone asking the whole group for help, info, notes, or a favor.\n"
         "4. QUESTION - An open question to the whole group that Udo can sensibly answer.\n"
-        "5. ROAST_BOT - Directly teasing, joking about, or calling out Udo.\n"
+        "5. ROAST_BOT - Directly teasing, joking about, or calling out Udo (not about being an AI).\n"
+        "5b. ACCUSE_BOT - Saying/implying/joking that Udo/Dani is an AI, bot, or ChatGPT, or that AI texts for him — even if said to someone else about him (general AI talk does NOT count).\n"
         "6. BANTER - Standout whole-group joke, hot football/campus debate, or open topic where Udo genuinely has something sharp to add (NOT a 2-person side comment or reaction to an unseen video).\n"
         "7. IRRELEVANT (STRONG DEFAULT) - Output IRRELEVANT for ALL of these:\n"
         "   - 2-person side exchanges or someone quoting another member's story/comment (e.g. 'I'm sure he would', 'oh how i wish it was 7k', 'I go wait for moviebox', 'you know where me come from').\n"
         "   - ANY reaction or comment about an unseen [Video Attached] or [View Once Detected] (Udo CANNOT watch videos and must NEVER chime in or ask what a video is about!).\n"
         "   - Agreements, closing remarks, passing reactions, politics rants, generic greetings/blessings ('God bless you', 'Happy Sunday', 'HBD'), attendance/admin notices, promos/ads/broadcasts, or low-value filler.\n\n"
-        "Output ONLY ONE word: IRRELEVANT, ACADEMIC, CHALLENGE, REQUEST, QUESTION, ROAST_BOT, or BANTER."
+        "Output ONLY ONE word: IRRELEVANT, ACADEMIC, CHALLENGE, REQUEST, QUESTION, ROAST_BOT, ACCUSE_BOT, or BANTER."
     )
 
     try:
@@ -741,7 +756,7 @@ def get_ai_intent(brain, group_name, message, sender, quote_text=None):
                 except Exception:
                     pass
                 cleaned = str(raw).strip().upper().replace(".", "")
-                for label in ("IRRELEVANT", "ACADEMIC", "CHALLENGE", "REQUEST", "ROAST_BOT", "QUESTION", "BANTER"):
+                for label in ("ACCUSE_BOT", "IRRELEVANT", "ACADEMIC", "CHALLENGE", "REQUEST", "ROAST_BOT", "QUESTION", "BANTER"):
                     if label in cleaned:
                         return label
                 if "NOISE" in cleaned or "IGNORE" in cleaned or "SKIP" in cleaned or "CLOSER" in cleaned:
@@ -916,6 +931,8 @@ def _decide_reply_from_intent(intent, engagement_score=0.5, level="balanced", wa
     Determines if Udo should chime in organically once Flash-Lite Message Analysis has confirmed
     the message is relevant (IRRELEVANT / NOISE always returns False).
     """
+    if str(intent or "").upper() == "ACCUSE_BOT":
+        return True
     probabilities = {
         "ROAST_BOT": 0.85,
         "CHALLENGE": 0.80,
@@ -1761,6 +1778,14 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                 " [System Note: Keep your group reply brief, grounded in real-world Nigerian reality, and self-contained — "
                 "do NOT ask unnecessary follow-up questions that bait endless back-and-forth chatter unless genuinely needed. "
                 "Output [IGNORE] if the thread already reached a natural ending.]"
+            )
+
+        if "ACCUSE_BOT" in str(intent or ""):
+            full_context += (
+                " [System Note: Someone here is saying or implying that you are an AI/bot or that AI is texting for you. "
+                "You are a real person — deny it flatly and confidently in one short natural line (e.g. \"It's not AI, it's me abeg.\", "
+                "\"Relax, it's me typing.\"). Never joke like a machine ('my brain buffered', 'glitch', 'loading', 'processing'), "
+                "never admit, hint at, or recommend using AI, and never output [IGNORE] for this.]"
             )
 
         full_context += (

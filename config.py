@@ -370,17 +370,15 @@ class Config:
     def format_location_reply_preview(cls, loc: str) -> str:
         clean = str(loc or "").strip()
         if not clean or clean.lower() == "unknown":
-            return "im out"
+            return "I'm out."
         low = clean.lower()
         if low in ("lodge", "my lodge", "hostel", "my hostel"):
-            return "im in my lodge"
+            return "I'm in my lodge."
         if low in ("home", "at home", "family house", "our house", "parents house", "my parents house", "home house"):
-            return "im at home"
+            return "I'm at home."
         if low in ("my house", "house"):
-            return "im at home (my house)"
-        if low.startswith(("my ", "the ")):
-            return f"im in {low}"
-        return f"im in {low}"
+            return "I'm at home (my house)."
+        return f"I'm in {low}."
 
     # Verified local Nsukka / UNN / Orba place zones (checked after user's personal saved spots)
     LOCAL_PLACE_ZONES = [

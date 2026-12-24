@@ -323,19 +323,19 @@ def deliver_generated_media(
             cc_failed.append((target_name, str(err or "failed")))
 
     if cc_blocked_financial and cc_sent_count == 0:
-        remaining = "i cant message people about money or sensitive details like that"
+        remaining = "I can't message people about money or sensitive details like that."
     elif cc_failed and cc_sent_count == 0:
         bad_target, bad_err = cc_failed[0]
         bad_err_l = bad_err.lower()
         if "quote_" in bad_err_l:
             remaining = (
-                f"couldnt lock onto the exact original message to quote in {bad_target} ({bad_err}), "
-                "so i didnt send an unquoted reply"
+                f"Couldn't lock onto the exact original message to quote in {bad_target} ({bad_err}), "
+                "so I didn't send an unquoted reply."
             )
         elif any(tok in bad_err_l for tok in ("not found", "could not find", "resolve")):
-            remaining = f"i couldnt find {bad_target} on my whatsapp"
+            remaining = f"I couldn't find {bad_target} on my WhatsApp."
         elif not remaining:
-            remaining = f"tried replying {bad_target} but it didnt go through right now"
+            remaining = f"Tried replying {bad_target} but it didn't go through right now."
 
     # 1. Handle [GENERATE_IMAGE: <prompt>]
     img_prompt, img_span = _extract_balanced_tag(remaining, "GENERATE_IMAGE")
@@ -362,22 +362,22 @@ def deliver_generated_media(
                     print("   ⚠️ [Media] Image generated but WhatsApp attachment upload failed.")
                     if not remaining:
                         remaining = (
-                            "image generated but whatsapp upload failed, try again"
+                            "Image generated but the WhatsApp upload failed, try again."
                             if is_admin
-                            else "network acting up, pic didnt upload right now"
+                            else "Network acting up, the pic didn't upload right now."
                         )
             else:
                 print(f"   ❌ [Media] Image generation failed: {err}")
                 err_low = str(err or "").lower()
                 if is_admin:
                     if "timed out" in err_low or "worker" in err_low:
-                        remaining = "free image fallback queue timed out right now (Gemini native image gen needs billing), try again in a bit"
+                        remaining = "Free image fallback queue timed out right now (Gemini native image gen needs billing), try again in a bit."
                     elif "quota" in err_low or "429" in err_low or "resource_exhausted" in err_low:
-                        remaining = "image model quota is full on the current api key, try again in a bit or add a paid key"
+                        remaining = "Image model quota is full on the current API key, try again in a bit or add a paid key."
                     else:
-                        remaining = "image generation isnt working right now, i can send a pdf instead if you want"
+                        remaining = "Image generation isn't working right now, I can send a PDF instead if you want."
                 else:
-                    remaining = "cant sketch or render that right now, not on my laptop"
+                    remaining = "Can't sketch or render that right now, not on my laptop."
 
     # 2. Handle [CREATE_PDF: <title> | <content>]
     raw_spec, pdf_span = _extract_balanced_tag(remaining, "CREATE_PDF")
@@ -455,7 +455,7 @@ def deliver_generated_media(
                 else:
                     print("   ⚠️ [Media] PDF created but WhatsApp upload failed.")
                     if not remaining:
-                        remaining = "i build the pdf finish but whatsapp upload fail, try again"
+                        remaining = "I made the PDF but the WhatsApp upload failed, try again."
             except Exception as e:
                 print(f"   ❌ [Media] On-demand PDF creation failed: {e}")
                 if not remaining:
@@ -1223,9 +1223,9 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 limit_lbl = f"{max_vn_sec // 60} min" if max_vn_sec >= 60 and max_vn_sec % 60 == 0 else f"{max_vn_sec}s"
                 print(f"   🎤 [DM Audio] Voice note is {dur_fmt} (> {max_vn_sec}s limit) — skipped download.")
                 reply = random.choice([
-                    "cant listen to a long vn rn, ill check it later",
-                    "busy rn, ill listen to this later",
-                    "ill listen in a bit, cant play this rn",
+                    "Can't listen to a long VN rn, I'll check it later.",
+                    "Busy rn, I'll listen to this later.",
+                    "I'll listen in a bit, can't play this rn.",
                 ])
                 bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
                 AdminNotifier.queue_notification(
@@ -1236,10 +1236,10 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             reason = "Disabled in Config" if not audio_enabled else "Audio file unavailable/download failed"
             print(f"   🎤 Voice Note fallback ({reason}). Skipping Brain.")
             reply = random.choice([
-                "cant play this voice note right now",
-                "busy rn, ill listen in a bit",
-                "voice note isnt loading on my side",
-                "cant listen right now, ill check it later",
+                "Can't play this voice note right now.",
+                "Busy rn, I'll listen in a bit.",
+                "Voice note isn't loading on my side.",
+                "Can't listen right now, I'll check it later.",
             ])
             bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
             AdminNotifier.queue_notification(
@@ -1364,7 +1364,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         if analysis_only:
             return "[PAUSED_ANALYZED]"
         print("   📄 Document detected (Analysis Disabled).")
-        reply = random.choice(["cant open this file rn", "send a screenshot?", "whats inside the file?"])
+        reply = random.choice(["Can't open this file rn.", "Send a screenshot?", "What's inside the file?"])
         bot.send_msg(reply, quote_el=quote_element, typing_time=calculate_typing_delay(reply), reply_to_id=quote_id, is_group=False)
         AdminNotifier.queue_notification(
             f"📄 *Document* from *{sender}*\nChat: {contact}\nFile: {message[:80]}\n\n👆 They sent a file. You may need to open and respond.",
