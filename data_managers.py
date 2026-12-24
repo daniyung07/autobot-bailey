@@ -1018,6 +1018,7 @@ class HistoryManager:
             return ""
         # Known API keys / tokens / JWTs
         s = re.sub(r"\bAIza[0-9A-Za-z_\-]{20,}\b", "[REDACTED_KEY]", s)
+        s = re.sub(r"\bAQ\.[0-9A-Za-z_\-.]{20,}\b", "[REDACTED_KEY]", s)
         s = re.sub(r"\bsk-[0-9A-Za-z_\-]{16,}\b", "[REDACTED_KEY]", s)
         s = re.sub(r"\b(?:ghp|gho|ghu|ghs)_[0-9A-Za-z]{20,}\b", "[REDACTED_TOKEN]", s)
         s = re.sub(r"\bgithub_pat_[0-9A-Za-z_]{20,}\b", "[REDACTED_TOKEN]", s)
