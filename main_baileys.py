@@ -1531,17 +1531,25 @@ class UdoBaileysProcessor:
             ).start()
 
         cd_int = int(round(cooldown_sec))
+        preview_bit = ""
+        if text:
+            try:
+                _safe_txt = self.brain.history.redact_chat_log_for_stdout(text, max_chars=120)
+                if _safe_txt:
+                    preview_bit = f"\"{_safe_txt}\" — "
+            except Exception:
+                preview_bit = ""
         if is_group:
             note = (
-                f"You chatted manually — learned casual group & guarded {cd_int}s (no double-reply)"
+                f"{preview_bit}learned casual group & guarded {cd_int}s (no double-reply)"
                 if cd_int > 0
-                else "You chatted manually — learned casual group (instant replies ready)"
+                else f"{preview_bit}learned casual group (instant replies ready)"
             )
         else:
             note = (
-                f"You replied manually — bot stepped back {cd_int}s (no double-reply)"
+                f"{preview_bit}bot stepped back {cd_int}s (no double-reply)"
                 if cd_int > 0
-                else "You replied manually — cancelled duplicate reply"
+                else f"{preview_bit}cancelled duplicate reply"
             )
         print(f"   ✋ [Manual Reply] '{contact}': {note}")
         record_activity("sys", contact, note)

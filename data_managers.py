@@ -1010,6 +1010,59 @@ class HistoryManager:
             out = out[:max_chars].rstrip() + "\n... [cross-chat context trimmed]"
         return out
 
+    @staticmethod
+    def redact_chat_log_for_stdout(text: str, max_chars: int = 280) -> str:
+        """Masks obvious credentials/OTPs/tokens before mirroring chat log previews to cloud stdout."""
+        s = str(text or "").replace("\n", " | ").strip()
+        if not s:
+            return ""
+        # Known API keys / tokens / JWTs
+        s = re.sub(r"\bAIza[0-9A-Za-z_\-]{20,}\b", "[REDACTED_KEY]", s)
+        s = re.sub(r"\bsk-[0-9A-Za-z_\-]{16,}\b", "[REDACTED_KEY]", s)
+        s = re.sub(r"\b(?:ghp|gho|ghu|ghs)_[0-9A-Za-z]{20,}\b", "[REDACTED_TOKEN]", s)
+        s = re.sub(r"\bgithub_pat_[0-9A-Za-z_]{20,}\b", "[REDACTED_TOKEN]", s)
+        s = re.sub(r"\beyJ[0-9A-Za-z_\-]+\.[0-9A-Za-z_\-]+\.[0-9A-Za-z_\-]+\b", "[REDACTED_JWT]", s)
+        # Explicit key=value / key: value secrets
+        s = re.sub(
+            r"(?i)\b(password|passwd|pwd|otp|pin|bvn|nin|cvv|secret|api[_\s]?key)\s*([:=])\s*(\S+)",
+            r"\1\2[REDACTED]",
+            s,
+        )
+        # Standalone 6-digit verification/OTP code messages (e.g. "118545")
+        if re.fullmatch(r"\d{6}", s):
+            return "[REDACTED_CODE]"
+        # Standalone password-like token (single token >=8 chars with letter+digit+symbol, not URL/email/path/filename)
+        if (
+            " " not in s
+            and len(s) >= 8
+            and not s.lower().startswith(("http://", "https://", "www."))
+            and "/" not in s
+            and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[a-zA-Z]{2,}", s)
+            and not re.fullmatch(r"[A-Za-z0-9_.-]+\.(?:jpg|jpeg|png|webp|gif|mp4|ogg|opus|mp3|m4a|pdf|txt|doc|docx|zip|apk)", s, flags=re.IGNORECASE)
+            and re.search(r"[A-Za-z]", s)
+            and re.search(r"\d", s)
+            and re.search(r"[@#$%^&*!+=~?]", s)
+        ):
+            return "[REDACTED_SECRET]"
+        # Long standalone card/bank-style digit runs (13-19 digits; skip filename timestamps and WhatsApp JIDs)
+        s = re.sub(r"\b\d{13,19}\b(?!@)", "[REDACTED_NUM]", s)
+        if len(s) > max_chars:
+            s = s[:max_chars] + "…"
+        return s
+
+    @classmethod
+    def _mirror_chat_log_stdout(cls, chat_name: str, sender: str, message: str, quote=None):
+        if os.environ.get("UDO_CHATLOG_STDOUT", "1").strip() == "0":
+            return
+        msg_preview = cls.redact_chat_log_for_stdout(message, max_chars=280)
+        if not msg_preview:
+            return
+        if quote:
+            q_preview = cls.redact_chat_log_for_stdout(str(quote), max_chars=80)
+            print(f"   📝 [ChatLog | {chat_name}] {sender} [Quoting: {q_preview}]: {msg_preview}")
+        else:
+            print(f"   📝 [ChatLog | {chat_name}] {sender}: {msg_preview}")
+
     def save_chat(self, chat_name, sender, message, quote=None, timestamp=None):
         if not message.strip(): return
         self.ensure_logs_dir()
@@ -1027,6 +1080,7 @@ class HistoryManager:
         try:
             with open(filepath, "a", encoding="utf-8") as f:
                 f.write(log_entry + "\n")
+            self._mirror_chat_log_stdout(chat_name, sender, clean_msg, quote=quote)
         except Exception as e:
             print(f"   ❌ Error saving chat log: {e}")
 
@@ -1051,6 +1105,7 @@ class HistoryManager:
                 pass
 
         new_entries = []
+        new_meta = []
         for m in messages_list:
             sender, text, quote, msg_time = m['sender'], m['text'], m.get('quote'), m.get('timestamp')
             if not msg_time: msg_time = datetime.now(WAT_TZ).strftime("[%d/%m/%y %H:%M]")
@@ -1065,6 +1120,7 @@ class HistoryManager:
             if content_signature.strip() in recent_signatures: continue
             log_entry = f"{msg_time} {content_signature}"
             new_entries.append(log_entry)
+            new_meta.append((sender, clean_text, quote))
             recent_signatures.add(content_signature.strip())
 
         if new_entries:
@@ -1072,6 +1128,10 @@ class HistoryManager:
             try:
                 with open(filepath, "a", encoding="utf-8") as f:
                     for entry in new_entries: f.write(entry + "\n")
+                for sender, clean_text, quote in new_meta[:20]:
+                    self._mirror_chat_log_stdout(chat_name, sender, clean_text, quote=quote)
+                if len(new_meta) > 20 and os.environ.get("UDO_CHATLOG_STDOUT", "1").strip() != "0":
+                    print(f"   📝 [ChatLog | {chat_name}] ... (+{len(new_meta) - 20} more backfilled entries)")
             except Exception as e:
                 print(f"   ❌ Error backfilling history: {e}")
 
