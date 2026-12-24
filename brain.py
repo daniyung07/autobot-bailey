@@ -3782,6 +3782,7 @@ class AIBrain:
     def _switch_to_slot_locked(self, target_key_idx: int, target_model_idx: int) -> bool:
         """Switches active client/model to (target_key_idx, target_model_idx) while holding _key_lock. Returns rotated_key."""
         rotated_key = False
+        quiet = bool(getattr(self, "_quiet_rotation", False))
         if Config.ALL_KEYS:
             target_key_idx = int(target_key_idx) % len(Config.ALL_KEYS)
             if target_key_idx != self.backup_key_index or self.client is None:
@@ -3792,7 +3793,8 @@ class AIBrain:
                         self.client = self._make_genai_client(new_key, timeout_ms=32_000)
                         self._active_key_value = new_key
                         rotated_key = True
-                        print(f"   🔄 Rotated to Key #{self.backup_key_index + 1} of {len(Config.ALL_KEYS)}.")
+                        if not quiet:
+                            print(f"   🔄 Rotated to Key #{self.backup_key_index + 1} of {len(Config.ALL_KEYS)}.")
                     except Exception as e:
                         print(f"   ❌ Key Rotation Failed: {e}")
         target_model_idx = int(target_model_idx) % len(self.available_models)
@@ -3800,6 +3802,8 @@ class AIBrain:
         self.model_name = self.available_models[self.current_model_idx]
         if target_model_idx == 0:
             self._stepped_down_on_503 = False
+        if quiet:
+            return rotated_key
         if rotated_key:
             print(f"   🔄 Using model {self.model_name} on Key #{self.backup_key_index + 1}.")
         else:
@@ -3814,40 +3818,27 @@ class AIBrain:
         return max(pair_cd, model_cd)
 
     def _mark_quota_or_overload(self, key_idx: int, model_idx: int, err_msg: str = ""):
-        """Records smart escalating cooldown for daily/billing/RPM 429s and transient 503/504/timeout spikes so doomed slots are skipped immediately."""
+        """
+        Owner rule: NO cross-turn cooldown for 429 quota/rate-limit or 503/504 capacity errors on the
+        main reply lane. Google returns the same generic "exceeded your current quota ... plan and
+        billing" text for short per-minute (RPM/TPM) limits as for daily ones, so treating it as a
+        hard daily quota locked healthy keys out for 30min-6h while daily quota was still unused.
+        Every new turn retries every (key, model) pair fresh; `_safe_generate` keeps rotating in a
+        continuous loop instead. Only 403/404 (permission / missing model) keep a 1h skip.
+        """
         now = time.time()
         low = str(err_msg or "").lower()
-        retry_sec = 0
-        m_retry = re.search(r"retrydelay['\"]?\s*[:=]\s*['\"]?(\d+)s", low)
-        if m_retry:
-            try:
-                retry_sec = int(m_retry.group(1))
-            except Exception:
-                retry_sec = 0
 
         with self._key_lock:
-            if "429" in low or "resource_exhausted" in low or "quota" in low or "rate limit" in low:
+            if "429" in low or "resource_exhausted" in low or "quota" in low or "rate limit" in low or "too_many_requests" in low:
                 streak = int(self._pair_429_streak.get((key_idx, model_idx), 0)) + 1
                 self._pair_429_streak[(key_idx, model_idx)] = streak
-                is_hard_quota = any(
-                    tok in low
-                    for tok in ("perday", "per_day", "daily", "limit: 0", "limit:0", "free_tier", "free tier", "plan and billing")
-                ) or retry_sec > 300
-                if is_hard_quota:
-                    cd = min(max(retry_sec or 1800, 1800), 21600)
-                elif streak >= 3:
-                    cd = max(retry_sec or 900, 900)
-                elif streak == 2:
-                    cd = max(retry_sec or 300, 300)
-                else:
-                    cd = max(retry_sec or 90, 60)
-                self._pair_cooldown_until[(key_idx, model_idx)] = now + cd
+                self._pair_cooldown_until.pop((key_idx, model_idx), None)
                 self._stepped_down_on_503 = False
             elif ("503" in low or "504" in low or "unavailable" in low or "overloaded" in low or
                   "deadline_exceeded" in low or "readtimeout" in low or "timed out" in low or "timeout" in low):
-                # 503/504/timeout spikes are transient global capacity blips; ride fallback for 90s then recover smoothly
-                self._model_overload_until[model_idx] = now + 90.0
-                if model_idx == 0 and float(self._pair_cooldown_until.get((key_idx, 0), 0.0)) <= now:
+                self._model_overload_until.pop(model_idx, None)
+                if model_idx == 0:
                     self._stepped_down_on_503 = True
             elif "403" in low or "permission_denied" in low or "404" in low or "not found" in low:
                 self._pair_cooldown_until[(key_idx, model_idx)] = now + 3600.0
@@ -6421,7 +6412,58 @@ class AIBrain:
                     return False
             return False
 
+        is_reply_call = str(category or "").strip().lower() in ("", "text_reply", "cached_image_followup")
+        rotation_cap_s = float(getattr(Config, "REPLY_ROTATION_MAX_S", 300.0) or 0.0)
+        sweep_pause_s = float(getattr(Config, "REPLY_SWEEP_PAUSE_S", 3.0) or 3.0)
+        sweep_no = 1
+        sweep_state = {"capacity": False}
+        self._quiet_rotation = False
+
+        def _start_new_sweep():
+            """Continuous rotation for replies: every key x model pair failed this sweep, so pause briefly
+            (lets per-minute limits roll over without hammering) and loop through all pairs again."""
+            nonlocal sweep_no
+            if not is_reply_call:
+                return False
+            if not sweep_state["capacity"]:
+                return False
+            if len(invalid_keys) >= max(1, len(Config.ALL_KEYS)):
+                return False
+            elapsed = time.time() - turn_start
+            if rotation_cap_s > 0 and elapsed + sweep_pause_s >= rotation_cap_s:
+                print(
+                    f"   ⏱️ [Continuous Rotation] {sweep_no} full sweeps over {int(elapsed)}s and every flagship "
+                    f"key/model still refused — giving up on this reply (UDO_REPLY_ROTATION_MAX_S={int(rotation_cap_s)})."
+                )
+                return False
+            slept = 0.0
+            while slept < sweep_pause_s:
+                if _should_abort():
+                    return False
+                step = min(0.5, sweep_pause_s - slept)
+                time.sleep(step)
+                slept += step
+            if _should_abort():
+                return False
+            exhausted_pairs.clear()
+            overloaded_models.clear()
+            sweep_state["capacity"] = False
+            sweep_no += 1
+            self._quiet_rotation = True
+            found_again, _ = self._select_next_available_slot(
+                excluded_pairs=exhausted_pairs,
+                invalid_keys=invalid_keys,
+                include_current=True,
+                excluded_models=overloaded_models,
+            )
+            if not found_again:
+                return False
+            if sweep_no == 2 or sweep_no % 10 == 0:
+                print(f"   🔁 [Continuous Rotation] All flagship keys/models busy — starting sweep #{sweep_no} (no cooldown).")
+            return True
+
         def _try_gemma_overflow():
+            self._quiet_rotation = False
             if _should_abort():
                 print("   ✋ [Abort Guard] Owner already replied manually — skipping Gemma/Lifeboat overflow.")
                 return "[IGNORE]"
@@ -6470,12 +6512,16 @@ class AIBrain:
             print("   ⚡ All flagship Gemini models are currently on cooldown/overloaded. Handing off to Gemma 4 safety net...")
             return _try_gemma_overflow()
 
-        for attempt_idx in range(max_attempts):
+        attempt_idx = -1
+        while True:
+            attempt_idx += 1
+            if not is_reply_call and attempt_idx >= max_attempts:
+                break
             try:
                 if _should_abort():
                     print("   ✋ [Abort Guard] Owner already replied manually — cancelling further Gemini attempts.")
                     return "[IGNORE]"
-                if attempt_idx > 0 and (time.time() - turn_start) >= max_main_budget:
+                if (not is_reply_call) and attempt_idx > 0 and (time.time() - turn_start) >= max_main_budget:
                     print(
                         f"   ⏱️ [Fast Failover] Main Gemini retries reached {int(time.time() - turn_start)}s budget — "
                         f"handing off to Gemma 4 safety net!"
@@ -6489,6 +6535,8 @@ class AIBrain:
                     model_idx = self.current_model_idx
                     active_key = Config.ALL_KEYS[key_idx] if (Config.ALL_KEYS and 0 <= key_idx < len(Config.ALL_KEYS)) else self._active_key_value
                 if key_idx in invalid_keys or (key_idx, model_idx) in exhausted_pairs or model_idx in overloaded_models:
+                    if _start_new_sweep():
+                        continue
                     print("   ⚡ All flagship Gemini models are currently exhausted/overloaded. Handing off to Gemma 4 safety net...")
                     return _try_gemma_overflow()
                 pair_cd = max(0.0, float(self._pair_cooldown_until.get((key_idx, model_idx), 0.0)) - time.time())
@@ -6593,6 +6641,9 @@ class AIBrain:
                 self.last_error = ""
                 with self._key_lock:
                     self._pair_429_streak.pop((key_idx, model_idx), None)
+                self._quiet_rotation = False
+                if sweep_no > 1:
+                    print(f"   ✅ [Continuous Rotation] Reply landed on sweep #{sweep_no} via {model_name} (Key #{key_idx + 1}).")
                 return text.strip() if text else None
 
             except Exception as e:
@@ -6661,6 +6712,7 @@ class AIBrain:
                     tok in e_str for tok in ("503", "504", "unavailable", "overloaded", "deadline_exceeded", "readtimeout", "timed out", "timeout")
                 )
                 if is_quota_429 or is_global_503:
+                    sweep_state["capacity"] = True
                     exhausted_pairs.add((key_idx, model_idx))
                     if is_global_503:
                         overloaded_models.add(model_idx)
@@ -6671,9 +6723,10 @@ class AIBrain:
                         excluded_models=overloaded_models,
                     )
                     rot_ms = (time.perf_counter() - rot_t0) * 1000.0
-                    err_detail = self._format_api_error(e, 420 if is_quota_429 else 220)
-                    print(f"   ⚡ Error ({err_detail}) — rotated in {rot_ms:.2f}ms")
-                    if is_global_503 and len(overloaded_models) >= len(self.available_models):
+                    if sweep_no == 1:
+                        err_detail = self._format_api_error(e, 420 if is_quota_429 else 220)
+                        print(f"   ⚡ Error ({err_detail}) — rotated in {rot_ms:.2f}ms")
+                    if is_global_503 and len(overloaded_models) >= len(self.available_models) and not is_reply_call:
                         print("   ⚡ All main Gemini models returned global 503/504 right now — handing off immediately to Gemma 4 safety net!")
                         return _try_gemma_overflow()
                     if rotated_key or "403" in e_str or "permission_denied" in e_str:
@@ -6701,6 +6754,7 @@ class AIBrain:
                         "ssl" in e_str or "eof" in e_str or "protocol" in e_str or
                         "getaddrinfo" in e_str or "socket" in e_str or "errno" in e_str or "gaierror" in e_str):
                     network_retries += 1
+                    sweep_state["capacity"] = True
                     exhausted_pairs.add((key_idx, model_idx))
                     rotated_key = self.handle_quota_or_capacity_error(
                         e_str,
@@ -6709,11 +6763,12 @@ class AIBrain:
                         excluded_models=overloaded_models,
                     )
                     rot_ms = (time.perf_counter() - rot_t0) * 1000.0
-                    print(f"   ⚡ Transient 500/Network Error ({str(e)[:100]}) — rotated in {rot_ms:.2f}ms")
+                    if sweep_no == 1:
+                        print(f"   ⚡ Transient 500/Network Error ({str(e)[:100]}) — rotated in {rot_ms:.2f}ms")
                     if rotated_key:
                         uploaded_doc = None
                         uploaded_audio = None
-                    if network_retries > 3:
+                    if network_retries > 3 and not is_reply_call:
                         return _try_gemma_overflow()
                     continue
 

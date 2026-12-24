@@ -779,6 +779,12 @@ class Config:
     # When flagship Gemini is exhausted Udo stays silent. Gemma may still do silent
     # memory work (image descriptions, daily summaries). Set UDO_REPLY_GEMMA_FALLBACK=1 to re-allow.
     REPLY_GEMMA_FALLBACK = os.getenv("UDO_REPLY_GEMMA_FALLBACK", "0").strip() == "1"
+    # Continuous reply rotation (no cooldown): when every flagship key x model pair returns 429/503,
+    # Udo starts another full sweep after a short pause and keeps looping until a reply lands or the
+    # owner replies manually. UDO_REPLY_ROTATION_MAX_S caps one reply's loop (0 = no cap) so a truly
+    # dead quota can't pin worker threads forever; per-minute limits clear well within the default.
+    REPLY_ROTATION_MAX_S = max(0.0, float(os.getenv("UDO_REPLY_ROTATION_MAX_S", "300") or 0))
+    REPLY_SWEEP_PAUSE_S = max(0.5, float(os.getenv("UDO_REPLY_SWEEP_PAUSE_S", "3") or 3))
 
     # --- PATHS ---
     DATA_DIR = os.path.abspath(os.getenv("UDO_DATA_DIR")) if os.getenv("UDO_DATA_DIR") else ""
