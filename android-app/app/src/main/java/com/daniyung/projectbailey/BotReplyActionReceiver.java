@@ -85,6 +85,50 @@ public class BotReplyActionReceiver extends BroadcastReceiver {
             return;
         }
 
+        if (ReplyNotificationHelper.ACTION_EDIT.equals(action)) {
+            Bundle editInput = RemoteInput.getResultsFromIntent(intent);
+            CharSequence rawEdit = editInput != null
+                    ? editInput.getCharSequence(ReplyNotificationHelper.KEY_EDIT_TEXT)
+                    : null;
+            final String newText = rawEdit == null ? "" : rawEdit.toString().trim();
+            if (newText.isEmpty() || payload.id <= 0) {
+                ReplyNotificationHelper.showReplyNotification(appCtx, payload, null, true);
+                return;
+            }
+            final PendingResult pending = goAsync();
+            ACTION_EXEC.execute(() -> {
+                try {
+                    ApiClient.ApiResult res = ApiClient.editBotReply(appCtx, payload.id, newText);
+                    if (res.ok) {
+                        ReplyNotificationHelper.showReplyNotification(
+                                appCtx,
+                                payload.withReplyText(newText, "edited"),
+                                "✏️ Edited on WhatsApp",
+                                true
+                        );
+                    } else {
+                        String err = res.error.isEmpty() ? ("HTTP " + res.statusCode) : res.error;
+                        ReplyNotificationHelper.showReplyNotification(
+                                appCtx,
+                                payload,
+                                "⚠️ Edit failed: " + err,
+                                true
+                        );
+                    }
+                } catch (Exception e) {
+                    ReplyNotificationHelper.showReplyNotification(
+                            appCtx,
+                            payload,
+                            "⚠️ Edit failed: " + e.getMessage(),
+                            true
+                    );
+                } finally {
+                    pending.finish();
+                }
+            });
+            return;
+        }
+
         if (ReplyNotificationHelper.ACTION_UNSEND.equals(action)) {
             if (payload.id <= 0) return;
             final PendingResult pending = goAsync();

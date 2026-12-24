@@ -232,4 +232,15 @@ public final class ApiClient {
             return new ApiResult(0, false, null, e.getMessage());
         }
     }
+
+    public static ApiResult editBotReply(Context ctx, int replyId, String newText) {
+        try {
+            JSONObject body = new JSONObject();
+            body.put("id", replyId);
+            body.put("text", newText == null ? "" : newText.trim());
+            return request(ctx, "POST", "/api/bot-replies/edit", body, true);
+        } catch (Exception e) {
+            return new ApiResult(0, false, null, e.getMessage());
+        }
+    }
 }

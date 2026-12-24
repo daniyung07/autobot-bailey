@@ -38,7 +38,9 @@ public final class ReplyNotificationHelper {
     public static final String GROUP_KEY = "com.daniyung.projectudo.BOT_REPLIES";
     public static final String ACTION_QUICK_REPLY = "com.daniyung.projectbailey.ACTION_QUICK_REPLY";
     public static final String ACTION_UNSEND = "com.daniyung.projectbailey.ACTION_UNSEND";
+    public static final String ACTION_EDIT = "com.daniyung.projectbailey.ACTION_EDIT";
     public static final String KEY_QUICK_REPLY = "udo_quick_reply_text";
+    public static final String KEY_EDIT_TEXT = "udo_edit_reply_text";
 
     public static final String EXTRA_REPLY_ID = "reply_id";
     public static final String EXTRA_CHAT_NAME = "chat_name";
@@ -167,6 +169,13 @@ public final class ReplyNotificationHelper {
             return new ReplyPayload(
                     id, chatName, sender, isGroup, incomingText, quoteText,
                     replyText, replyReason, replyKind, sentMsgId, newStatus, watTime, createdMs
+            );
+        }
+
+        public ReplyPayload withReplyText(String newReplyText, String newStatus) {
+            return new ReplyPayload(
+                    id, chatName, sender, isGroup, incomingText, quoteText,
+                    newReplyText, replyReason, replyKind, sentMsgId, newStatus, watTime, createdMs
             );
         }
     }
@@ -462,12 +471,32 @@ public final class ReplyNotificationHelper {
                     replyPi
             )
                     .addRemoteInput(remoteInput)
-                    .setAllowGeneratedReplies(true)
+                    .setAllowGeneratedReplies(false)
                     .build();
             builder.addAction(replyAction);
 
             boolean isDeleted = "deleted".equals(r.status) || "auto_deleted".equals(r.status);
             if (!r.sentMsgId.isEmpty() && !isDeleted) {
+                // Inline Edit (text replies only; WhatsApp allows edits for ~15 mins after sending)
+                if ("text".equalsIgnoreCase(r.replyKind) || "scheduled".equalsIgnoreCase(r.replyKind)) {
+                    RemoteInput editInput = new RemoteInput.Builder(KEY_EDIT_TEXT)
+                            .setLabel("Edit: " + clip(r.replyText, 40))
+                            .build();
+                    Intent editIntent = new Intent(ctx, BotReplyActionReceiver.class);
+                    editIntent.setAction(ACTION_EDIT);
+                    r.writeToIntent(editIntent);
+                    PendingIntent editPi = PendingIntent.getBroadcast(
+                            ctx,
+                            40000 + Math.abs(r.id % 5000),
+                            editIntent,
+                            mutFlags
+                    );
+                    builder.addAction(new Notification.Action.Builder(0, "Edit", editPi)
+                            .addRemoteInput(editInput)
+                            .setAllowGeneratedReplies(false)
+                            .build());
+                }
+
                 Intent unsendIntent = new Intent(ctx, BotReplyActionReceiver.class);
                 unsendIntent.setAction(ACTION_UNSEND);
                 r.writeToIntent(unsendIntent);
@@ -490,6 +519,7 @@ public final class ReplyNotificationHelper {
             PendingIntent replyPi = PendingIntent.getBroadcast(ctx, 19999, replyIntent, mutFlags);
             builder.addAction(new Notification.Action.Builder(R.drawable.ic_notif_udo, "Reply", replyPi)
                     .addRemoteInput(remoteInput)
+                    .setAllowGeneratedReplies(false)
                     .build());
         }
 

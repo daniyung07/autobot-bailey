@@ -62,16 +62,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cp android-app/app/build/outputs/apk/release/app-release.apk ProjectUdo.apk
-          cp android-app/app/build/outputs/apk/release/app-release.apk ProjectUdo-v1.8.1.apk
+          cp android-app/app/build/outputs/apk/release/app-release.apk ProjectUdo-v1.8.2.apk
           cp android-app/app/build/outputs/apk/release/app-release.apk ProjectBailey-Udo.apk
           if gh release view v1.0.0 >/dev/null 2>&1; then
-            gh release upload v1.0.0 ProjectUdo.apk ProjectUdo-v1.8.1.apk ProjectBailey-Udo.apk --clobber
+            gh release upload v1.0.0 ProjectUdo.apk ProjectUdo-v1.8.2.apk ProjectBailey-Udo.apk --clobber
             gh release edit v1.0.0 \
-              --title "Project Udo Android App v1.8.1 (Location Sync & WebView GPS Fix)" \
-              --notes "Native Android companion app v1.8.1: Fixes WebView Detect Area (GPS) trailing-slash permission denial, sends GPS accuracy_m for indoor cell-drift tolerance and coarse (>800m) jump protection, fixes getBestLastKnownLocation() stale-fix selection, avoids immediate cached GPS push after pinning, and defaults new pins to 260m."
+              --title "Project Udo Android App v1.8.2 (Notification Edit + No Smart Reply Chips)" \
+              --notes "Native Android companion app v1.8.2: Adds an inline Edit button to bot-reply notifications (edits the sent WhatsApp message within ~15 mins via /api/bot-replies/edit) and removes the system-generated Smart Reply chips (Okay/Done) from Reply actions. Includes all v1.8.1 location sync fixes."
           else
-            gh release create v1.0.0 ProjectUdo.apk ProjectUdo-v1.8.1.apk ProjectBailey-Udo.apk \
+            gh release create v1.0.0 ProjectUdo.apk ProjectUdo-v1.8.2.apk ProjectBailey-Udo.apk \
               --target main \
-              --title "Project Udo Android App v1.8.1 (Location Sync & WebView GPS Fix)" \
-              --notes "Native Android companion app v1.8.1: Fixes WebView Detect Area (GPS) trailing-slash permission denial, sends GPS accuracy_m for indoor cell-drift tolerance and coarse (>800m) jump protection, fixes getBestLastKnownLocation() stale-fix selection, avoids immediate cached GPS push after pinning, and defaults new pins to 260m."
+              --title "Project Udo Android App v1.8.2 (Notification Edit + No Smart Reply Chips)" \
+              --notes "Native Android companion app v1.8.2: Adds an inline Edit button to bot-reply notifications (edits the sent WhatsApp message within ~15 mins via /api/bot-replies/edit) and removes the system-generated Smart Reply chips (Okay/Done) from Reply actions. Includes all v1.8.1 location sync fixes."
           fi
