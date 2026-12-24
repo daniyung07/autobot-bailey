@@ -2275,22 +2275,7 @@ class UdoBaileysProcessor:
                     vo_file = str(m.get("view_once_file_path") or "").strip()
                     vo_inner = str(m.get("view_once_inner_type") or "").strip().lower()
                     vo_ptt = bool(m.get("view_once_ptt", False))
-                    vo_cap = re.sub(r"^\[View Once Forwarded[^\]]*\]\s*", "", m_txt, flags=re.IGNORECASE).strip()
-                    if is_fwd_vo and vo_file and self._dispatch_view_once_analysis_async(
-                        chat_name=contact,
-                        chat_jid=resolved_chat_jid or chat_jid,
-                        sender=m.get("sender") or "Someone",
-                        msg_id=m.get("id") or "",
-                        vo_file=vo_file,
-                        vo_inner=vo_inner,
-                        vo_ptt=vo_ptt,
-                        caption=vo_cap,
-                        raw_text=str(m.get("raw_text") or m_txt),
-                        is_group=True,
-                        is_archived=True,
-                        media_seconds=int(m.get("media_seconds") or 0),
-                    ):
-                        continue
+                    # Archived group = 0 AI: forward the opened copy only (no auto-analysis).
                     status_note = (
                         "✅ *Opened copy forwarded to your WhatsApp self-chat.*"
                         if is_fwd_vo

@@ -93,7 +93,13 @@ def _check_group_organic_budget(group_name: str, level: str = "balanced", now: f
     """
     Checks whether Udo is allowed to chime in organically (non-mentioned) in this group.
     Returns (allowed: bool, reason: str). Costs 0 API calls.
+
+    Owner policy: there is NO artificial reply cap (no hourly cap, cooldown, message gap or
+    AI gap). The only things that stop Udo are the owner's manual-reply takeover and all
+    flagship reply models being exhausted. Set UDO_GROUP_PACER=1 to re-enable the old pacer.
     """
+    if os.getenv("UDO_GROUP_PACER", "0").strip() != "1":
+        return True, "no_cap"
     t = time.time() if now is None else float(now)
     lim = _GROUP_PACER_LIMITS.get(str(level or "balanced").lower(), _GROUP_PACER_LIMITS["balanced"])
     with _GROUP_PACER_LOCK:
@@ -231,33 +237,34 @@ def _decide_group_media_curiosity(
     level="balanced",
     warm_recent=False,
     media_seconds=0,
+    is_active_group=None,
 ):
     """
-    Decides whether Udo wants to download & inspect a group voice note or image right now.
-    Uses fast local guards first (hard 3-min/180s cap, direct mentions, 2-person side-reply guard,
-    active thread, spam flyers, pacer), then uses the Decision/Flash lane.
+    Decides whether Udo downloads & inspects a group voice note or image.
+
+    Owner policy:
+    - ACTIVE groups: analyse ALL media (every image / voice note). The Decision lane only sets the
+      priority (MUST / CURIOUS / SKIP) that later decides whether Udo SPEAKS — it never blocks the download.
+    - Non-active groups: never download media unless Udo is directly mentioned / quoted.
+    - Archived groups never reach this function (0 AI upstream).
+    Hard limit kept: voice notes longer than MAX_VOICE_NOTE_SECONDS (default 180s) are not downloaded.
     Returns (want_download: bool, priority: str ['MUST'|'CURIOUS'|'SKIP'], reason: str).
     """
     max_vn_sec = int(getattr(Config, "MAX_VOICE_NOTE_SECONDS", 180) or 180)
-    # Hard 3-minute (180s) cap for voice note downloads
     if media_type == "audio" and int(media_seconds or 0) > max_vn_sec:
         return False, "SKIP", f"audio_too_long_{int(media_seconds)}s"
 
     if is_mentioned:
         return True, "MUST", "direct_mention"
 
-    # Never barge into someone else's direct quote-reply thread with unmentioned images.
-    # For voice notes in an ACTIVE learned group, allow silent background transcription
-    # (the audio handler below keeps Udo strictly silent — saves context without interrupting).
+    if is_active_group is None:
+        is_active_group = float(engagement_score or 0.0) >= 0.30 or bool(warm_recent)
+    if not is_active_group:
+        return False, "SKIP", "non_active_group_media"
+
+    # Someone else's quote-reply thread: still analyse (active group = all media), but stay silent.
     if is_quoting_other:
-        if media_type == "audio" and (float(engagement_score or 0.0) >= 0.30 or warm_recent):
-            with _GROUP_PACER_LOCK:
-                entry = _get_group_pacer_entry(group_name)
-                last_dl = float(entry.get("last_media_dl_at", 0.0))
-            if (time.time() - last_dl) >= 10.0:
-                return True, "CURIOUS", "active_group_silent_vn"
-            return False, "SKIP", "active_group_vn_burst_cooldown"
-        return False, "SKIP", "quoting_other_member"
+        return True, "SKIP", f"active_group_silent_{media_type}"
 
     caption = re.sub(
         r"\[(?:voice\s*note|image\s*attached|photo\s*attached|audio[^\]]*|document[^\]]*)\]",
@@ -267,7 +274,7 @@ def _decide_group_media_curiosity(
     ).strip()
 
     if caption and (_SPAM_MEDIA_CAPTION_RE.search(caption) or _BROADCAST_GROUP_RE.search(caption)):
-        return False, "SKIP", "local_spam_caption"
+        return True, "SKIP", "active_group_spam_caption_silent"
 
     recent_history = ""
     try:
@@ -275,29 +282,18 @@ def _decide_group_media_curiosity(
     except Exception:
         recent_history = ""
 
-    # Immediate active-thread continuation (Udo 'Me:' spoke in the last 3 lines -> expected explanation)
+    # Udo ('Me:') spoke in the last 3 lines -> this media is probably the expected follow-up.
     recent_lines = [ln.strip() for ln in recent_history.splitlines() if ln.strip()]
     tail_3 = recent_lines[-3:] if recent_lines else []
     udo_just_spoke = any(("] Me:" in ln or ln.startswith("Me:")) for ln in tail_3)
     if udo_just_spoke and not (quote_text and str(quote_text).strip()):
-        with _GROUP_PACER_LOCK:
-            entry = _get_group_pacer_entry(group_name)
-            last_dl = float(entry.get("last_media_dl_at", 0.0))
-        if (time.time() - last_dl) >= 90.0:
-            return True, "MUST", "local_active_thread"
-
-    # Check per-group organic pacing budget BEFORE analyzing or downloading random media
-    budget_ok, budget_reason = _check_group_organic_budget(group_name, level=level)
-    if not budget_ok:
-        return False, "SKIP", f"pacer_{budget_reason}"
+        return True, "MUST", "local_active_thread"
 
     if media_type == "audio":
         dur_tag = f" ({int(media_seconds)}s)" if int(media_seconds or 0) > 0 else ""
         media_label = f"Voice Note{dur_tag}"
-        action_verb = "listen to"
     else:
         media_label = "Image/Photo"
-        action_verb = "look at"
 
     caption_note = f' with caption: "{caption[:160]}"' if caption else " (no caption)"
     quote_note = f' replying to "{str(quote_text)[:120]}"' if quote_text else ""
@@ -314,14 +310,14 @@ def _decide_group_media_curiosity(
             dec_res = brain.decide_choice(
                 text_input=media_input,
                 instructions=(
-                    f"Decide whether {Config.MY_NAME} (a student chatting casually in this WhatsApp group) "
-                    f"should download and {action_verb} this {media_label} right now for context. "
-                    "Be selective — skip side conversations between other members and routine banter."
+                    f"{Config.MY_NAME} (a student chatting casually in this WhatsApp group) will look at this "
+                    f"{media_label} for context. Decide how relevant it is to {Config.MY_NAME} — i.e. how likely "
+                    "a normal friend would react to it after seeing it."
                 ),
                 criteria={
                     "MUST": "Udo ('Me') was actively part of this thread, waiting for this update/explanation, or directly expected to respond.",
-                    "CURIOUS": "Standout whole-group meme, hot eFootball/campus topic, or genuinely relevant gist worth quietly checking.",
-                    "SKIP": "Spam, promo flyer, broadcast, 2-person side chatter between others, routine group pics/VNs, or noise to ignore.",
+                    "CURIOUS": "Whole-group meme, eFootball/campus topic, or relevant gist a friend might react to.",
+                    "SKIP": "Spam, promo flyer, broadcast, 2-person side chatter between others, or routine pics/VNs nobody expects Udo to react to.",
                 },
                 task_label="Group Media Decision",
             )
@@ -341,33 +337,24 @@ def _decide_group_media_curiosity(
             f"Media '{group_name}' -> {d_choice} (p_skip={p_skip:.2f})"
         )
         if d_choice == "MUST" and d_conf >= 0.70 and p_skip < 0.25:
-            return True, "MUST", f"decision1_must_{d_conf:.2f}"
+            return True, "MUST", f"decision_must_{d_conf:.2f}"
         if d_choice == "SKIP" or p_skip >= 0.35:
-            return False, "SKIP", f"decision1_skip_{p_skip:.2f}"
-
-        base_by_level = {"chill": 0.15, "balanced": 0.28, "active": 0.45}
-        chance = base_by_level.get(str(level or "balanced").lower(), 0.28)
-        if caption and (_GAMING_CHALLENGE_RE.search(caption) or _ACADEMIC_TOPIC_RE.search(caption) or "?" in caption):
-            chance += 0.10
-        chance = min(0.55, max(0.10, chance))
-        if random.random() < chance:
-            return True, "CURIOUS", f"decision1_curious_yes_{chance:.2f}"
-        return False, "CURIOUS", f"decision1_curious_pass_{chance:.2f}"
-
-    prompt = (
-        f"You are {Config.MY_NAME} (aka {', '.join(Config.MY_NICKNAMES)}), a student chatting casually in the WhatsApp group \"{group_name}\".\n"
-        f"{sender} just sent a {media_label}{caption_note}{quote_note}.\n\n"
-        f"Recent group chat history:\n{recent_history.strip() or '(no recent history)'}\n\n"
-        f"Decide if YOU (Udo) should download and {action_verb} this right now:\n"
-        "- MUST: You ('Me') were part of this conversation or waiting for an update/explanation.\n"
-        "- CURIOUS: Standout whole-group meme, gaming topic, or campus/IT discussion worth quietly checking.\n"
-        "- SKIP: Spam, flyer/promo, forwarded broadcast, 2-person side chatter between others, or routine noise.\n\n"
-        "Output ONLY ONE word: MUST, CURIOUS, or SKIP."
-    )
+            return True, "SKIP", f"decision_low_relevance_{p_skip:.2f}"
+        return True, "CURIOUS", f"decision_curious_{d_conf:.2f}"
 
     verdict = ""
     try:
         if hasattr(brain, "analyze_message_flash"):
+            prompt = (
+                f"You are {Config.MY_NAME} (aka {', '.join(Config.MY_NICKNAMES)}), a student chatting casually in the WhatsApp group \"{group_name}\".\n"
+                f"{sender} just sent a {media_label}{caption_note}{quote_note}.\n\n"
+                f"Recent group chat history:\n{recent_history.strip() or '(no recent history)'}\n\n"
+                "How relevant is this to YOU (Udo)?\n"
+                "- MUST: You ('Me') were part of this conversation or waiting for an update/explanation.\n"
+                "- CURIOUS: Whole-group meme, gaming topic, or campus/IT discussion a friend might react to.\n"
+                "- SKIP: Spam, flyer/promo, forwarded broadcast, 2-person side chatter between others, or routine noise.\n\n"
+                "Output ONLY ONE word: MUST, CURIOUS, or SKIP."
+            )
             raw = brain.analyze_message_flash(prompt, task_label="Group Media Analysis")
             verdict = str(raw or "").strip().upper()
     except Exception:
@@ -376,19 +363,8 @@ def _decide_group_media_curiosity(
     if "MUST" in verdict:
         return True, "MUST", "flash_context_expected"
     if "SKIP" in verdict:
-        return False, "SKIP", "flash_skip"
-
-    if "CURIOUS" in verdict or (not verdict and (warm_recent or udo_just_spoke)):
-        base_by_level = {"chill": 0.15, "balanced": 0.28, "active": 0.45}
-        chance = base_by_level.get(str(level or "balanced").lower(), 0.28)
-        if caption and (_GAMING_CHALLENGE_RE.search(caption) or _ACADEMIC_TOPIC_RE.search(caption) or "?" in caption):
-            chance += 0.10
-        chance = min(0.55, max(0.10, chance))
-        if random.random() < chance:
-            return True, "CURIOUS", f"flash_curious_yes_{chance:.2f}"
-        return False, "CURIOUS", f"flash_curious_pass_{chance:.2f}"
-
-    return False, "SKIP", "flash_fallback_skip"
+        return True, "SKIP", "flash_low_relevance"
+    return True, "CURIOUS", "active_group_all_media"
 
 
 def _decide_group_media_reply(intent, priority="CURIOUS", engagement_score=0.5, level="balanced", warm_recent=False):
@@ -398,6 +374,8 @@ def _decide_group_media_reply(intent, priority="CURIOUS", engagement_score=0.5, 
     """
     it = str(intent or "").strip().upper()
     if it in ("IRRELEVANT", "SIDE_CHAT", "NOISE"):
+        return False
+    if priority == "SKIP":
         return False
 
     if priority == "MUST":
@@ -824,10 +802,8 @@ def _should_reply_to_quote_of_me(brain, group_name, sender, message, quote_text=
 
     has_question = "?" in txt
 
-    # Cap consecutive back-and-forth turns at 2 within 4 minutes unless they ask a direct question (?)
-    consec = _get_consecutive_bot_turns(group_name, window_sec=240.0, now=now)
-    if consec >= 2 and not has_question:
-        return False, "thread_turn_cap_2"
+    # No turn cap: conversations can go on as long as they naturally do. The conversation-aware
+    # Decision below (not a counter) decides whether the exchange is genuinely over.
 
     # Direct question quoting Udo -> answer it!
     if has_question:
@@ -1243,7 +1219,10 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
             manual_mode == "active"
             or (manual_mode == "auto" and auto_learn_on and (learned_score >= 0.30 or warm_recent))
         )
-        if (is_explicit_mention or is_passive_quote_reply) and (not analysis_only or _is_active_vid_grp):
+        _vid_direct = bool(is_explicit_mention or is_passive_quote_reply)
+        # Active groups: analyse ALL videos (silently into memory unless addressed).
+        # Non-active groups: only when Udo is directly mentioned / quoted.
+        if _is_active_vid_grp or (_vid_direct and not analysis_only):
             target_vid_id = str(quote_id or meta.get("msg_id") or "") if is_video_msg else str(meta.get("quoted_msg_id") or "")
             vid_secs = int(meta.get("media_seconds") or 0) if is_video_msg else 0
             vid_bytes = int(meta.get("media_bytes") or 0) if is_video_msg else 0
@@ -1257,7 +1236,8 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                 else:
                     dl = bot.download_media(target_vid_id, "video")
                     if isinstance(dl, dict) and dl.get("ok") and dl.get("file_path"):
-                        print(f"   🎬 [Group Video] Analyzing direct-mention video in '{group_name}' via Gemma 4 + Transcribe 1...")
+                        _vid_lbl = "direct-mention" if _vid_direct else "active-group"
+                        print(f"   🎬 [Group Video] Analyzing {_vid_lbl} video in '{group_name}' via Gemma 4 + Transcribe 1...")
                         vres = brain.analyze_whatsapp_video(
                             video_path=dl["file_path"],
                             chat_name=group_name,
@@ -1306,10 +1286,15 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                         },
                     )
                     return "[VIDEO_ADMIN_HOLD]"
+                if not _vid_direct:
+                    print(f"   ⏭️ [Group Video Skip] '{group_name}': active-group video not watchable ({skip_reason or 'unwatched'})")
+                    return None
                 print(f"   ⏭️ [Group Video Skip] '{group_name}': skipping passive video quote ({skip_reason or 'unwatched'})")
                 return "[QUOTE_CLOSER_SKIP]"
+            if not _vid_direct:
+                print(f"   🤫 [Group Video] '{group_name}': watched {sender}'s video into memory — normal reply decision follows.")
         else:
-            print(f"   ⏭️ [Unseen Media Skip] '{group_name}': skipping unmentioned group video (0 API calls)")
+            print(f"   ⏭️ [Unseen Media Skip] '{group_name}': non-active group video, not addressed to Udo (0 API calls)")
             return None
 
     # --- 2. LEARNED / CONFIGURED GROUP ENGAGEMENT FILTER ---
@@ -1325,10 +1310,11 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
         is_engaged_group = bool(learned_active)
         effective_score = learned_score if learned_active else 0.0
 
-    if analysis_only and not is_engaged_group:
-        return None
-    if not is_mentioned and not is_engaged_group:
-        return None
+    # Owner policy: Udo ANALYSES every message in every non-archived group (archived groups never
+    # reach handle_group — 0 AI upstream). "Active" only controls media: images / voice notes /
+    # videos are downloaded & analysed in active groups only (or when Udo is directly addressed).
+    # Explicit "mentions_only" mode keeps analysing text but only REPLIES when Udo is mentioned.
+    mentions_only_group = (manual_mode == "mentions_only")
 
     # --- 3. SECURITY & BANS ---
     if not _passes_security_and_bans(bot, group_name, sender, message, is_mentioned):
@@ -1398,6 +1384,7 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                 level=engagement_level,
                 warm_recent=warm_recent,
                 media_seconds=media_seconds,
+                is_active_group=is_engaged_group,
             )
             dur_note = f", {media_seconds}s" if media_seconds > 0 else ""
             print(f"   🎧 [Group Audio] '{group_name}' ({sender}{dur_note}) -> {media_priority} ({cur_reason})")
@@ -1497,7 +1484,8 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                 intent = f"VOICE_NOTE_{vn_intent}"
 
     elif media_type == "image":
-        if not group_image_enabled:
+        # Non-active groups never download images: analyse the caption text only.
+        if not group_image_enabled or (not is_mentioned and not is_engaged_group):
             if not is_mentioned:
                 caption_only = re.sub(r"\[image\s+attached\]", "", message, flags=re.IGNORECASE).strip()
                 if len(caption_only) < 3 or _is_obvious_group_noise(caption_only):
@@ -1510,6 +1498,9 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                 if analysis_only:
                     print(f"   ⏸️ [Paused Analysis | Group Image Caption] '{group_name}' -> {intent} (reply muted)")
                     return "[PAUSED_ANALYZED]"
+                if mentions_only_group:
+                    print(f"   👀 [Mentions-Only Analysis | Group Image Caption] '{group_name}' -> {intent} (replies only when tagged)")
+                    return None
                 if intent in ("IRRELEVANT", "NOISE", "SIDE_CHAT"):
                     return None
                 should_reply = _decide_reply_from_intent(
@@ -1533,6 +1524,7 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                 engagement_score=effective_score,
                 level=engagement_level,
                 warm_recent=warm_recent,
+                is_active_group=is_engaged_group,
             )
             print(f"   🖼️ [Group Image] '{group_name}' ({sender}) -> {media_priority} ({cur_reason})")
             if not want_dl:
@@ -1655,6 +1647,9 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
         print(f"   {source_tag} '{group_name}' -> {intent}")
         if analysis_only:
             return "[PAUSED_ANALYZED]"
+        if mentions_only_group:
+            print(f"   👀 [Mentions-Only Analysis] '{group_name}' analysed (replies only when tagged)")
+            return None
         if intent in ("IRRELEVANT", "NOISE", "SIDE_CHAT"):
             return None
 
