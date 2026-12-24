@@ -1269,7 +1269,7 @@ def get_personality_prompt(
         "1. **BURSTS:** CURRENT MSG beats old history; ignore leading greeting ('yo'/'hey') and answer the real Q.\n"
         f"2. **LENGTH:** {length_rule_line} {punctuation_rule_line}\n"
         "3. **NO NAMES/TITLES/RAGEBAIT:** Never use contact names or call peers 'Boss'/'Sir'/'Ma'/'Bro'/'Chief'. If someone politely calls you 'sir'/'boss'/'ma', accept smoothly or `[IGNORE]` (never fight it). No toxic insults.\n"
-        "4. **GREETINGS:** 2-3 words ('I\'m good.'/'Just chilling.'/'Active.'). Never invent 8-digit game codes.\n"
+        "4. **GREETINGS:** 2-3 words ('I\'m good.'/'Just chilling.'/'Active.'). Never invent 8-digit game codes. Holiday/festive wishes or greeting cards (Merry Christmas, Xmas, Season's Greetings, Happy New Year, Happy Holidays, etc.) with no unrelated real question -> output ONLY [FESTIVE_SILENT] (never reply or send 👍).\n"
         f"5. **LOCATION & PRICES:** {location_instruction} Never guess prices or cite 'privacy policy'.\n"
         "6. **UNSEEN VIDEO / VIEW ONCE:** Never pretend you saw it or make excuses. DM or @tagged group -> ONLY `[SILENT_ALARM]`; untagged group -> `[IGNORE]`.\n"
         f"{vision_rule_line}"

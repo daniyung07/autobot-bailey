@@ -2876,6 +2876,8 @@ class UdoBaileysProcessor:
                     record_activity("sys", contact, "🔗 Newer DM arrived mid-think — merging into 1 clean reply")
                 elif reply == "[CLOSER_SILENT]":
                     print("        (Silent - Benign DM Closer)")
+                elif reply == "[FESTIVE_SILENT]":
+                    print("        (Silent - Festive/Holiday Wish Ignored)")
                 elif reply == "[FINANCIAL_MANUAL_HOLD]":
                     record_activity("sys", contact, "💰 Held financial/account message unread for manual reply")
                 elif reply == "[VIDEO_ADMIN_HOLD]":

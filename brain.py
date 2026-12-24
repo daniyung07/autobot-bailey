@@ -552,7 +552,7 @@ class AIBrain:
             except Exception:
                 pass
         stripped = re.sub(
-            r"\[(?:IGNORE|SILENT_ALARM|PERSONAL_ALARM|GAME_MANUAL_HOLD|GAME_EXCUSE|GENERAL_EXCUSE)\]",
+            r"\[(?:IGNORE|FESTIVE_SILENT|SILENT_ALARM|PERSONAL_ALARM|GAME_MANUAL_HOLD|GAME_EXCUSE|GENERAL_EXCUSE)\]",
             " ",
             stripped,
             flags=re.IGNORECASE,
@@ -1113,7 +1113,8 @@ class AIBrain:
             "  * `react` — send ONE emoji reaction that genuinely matches the sticker (best for casual meme/reaction stickers).\n"
             "  * `reply` — send a super short casual reply (2–10 words) when the sticker has text/a joke/question/roast/dramatic banter worth answering.\n"
             "  * `react_and_reply` — BOTH react with a matching emoji AND send a short 2–8 word banter reply (great for funny/dramatic clapback stickers!).\n"
-            "  * `ignore` — stay silent if it's just a dead-end closing sticker and replying would feel forced.\n"
+            "  * `ignore` — stay silent if it's just a dead-end closing sticker and replying would feel forced, OR if it is a holiday/festive greeting sticker.\n"
+            "  * Holiday/festive greeting stickers (Merry Christmas, Happy Xmas, Season's Greetings, Happy New Year, Happy Holidays, Happy Easter, Eid Mubarak, Happy Birthday, etc.) MUST ALWAYS use action=\"ignore\", emoji=\"\", reply=\"\" — NEVER react with 👍 or reply.\n"
             f"{admin_note}"
             "- **EMOJI RULES (CRITICAL!):**\n"
             "  * **NEVER** put ❤️ on a crying, screaming, angry, roasting, dramatic, sarcastic, side-eye, shocked, or meme sticker! ❤️ is ONLY for genuinely affectionate/love/wholesome/thank-you stickers.\n"
@@ -1211,6 +1212,18 @@ class AIBrain:
         )
         if emoji in ("❤️", "❤", "♥️", "😍", "🥰") and bad_heart_mood:
             emoji = "😂"
+
+        # Hard festive/holiday greeting sticker ignore (never react 👍 or reply on Merry Christmas etc.)
+        if (not is_admin) and desc and re.search(
+            r"\b(?:merry\s+(?:christmas|xmas)|happy\s+(?:christmas|xmas|new\s+year|holidays?|boxing\s+day|easter|birthday|valentine|sunday|new\s+month)|"
+            r"season'?s?\s+greetings|compliments\s+of\s+the\s+season|feliz\s+navidad|eid\s+mubarak|"
+            r"christmas\s+(?:greeting|wish|card|blessings?)|holiday\s+(?:greeting|wish|card))\b",
+            desc,
+            re.IGNORECASE,
+        ):
+            action = "ignore"
+            emoji = ""
+            reply = ""
 
         if is_admin and desc and action == "ignore":
             action = "react"
@@ -2247,7 +2260,7 @@ class AIBrain:
         if not text or wants_full_detail or is_coding_or_assignment:
             return text, False, ""
         if re.search(
-            r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|QUOTE_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
+            r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|QUOTE_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE|FESTIVE_SILENT)",
             text,
             re.IGNORECASE,
         ):
@@ -2356,7 +2369,7 @@ class AIBrain:
         low = re.sub(r"\s+", " ", str(text).lower()).strip()
 
         # Skip pure system control tokens or academic math/code PDF blocks
-        if re.search(r"\[(?:SILENT_ALARM|GAME_MANUAL_HOLD|FINANCIAL_MANUAL_HOLD|IGNORE|CREATE_PDF|GENERATE_IMAGE)", text, re.IGNORECASE):
+        if re.search(r"\[(?:SILENT_ALARM|GAME_MANUAL_HOLD|FINANCIAL_MANUAL_HOLD|IGNORE|FESTIVE_SILENT|CREATE_PDF|GENERATE_IMAGE)", text, re.IGNORECASE):
             return text, False, ""
 
         u_low = str(user_message or "").lower()
@@ -2833,7 +2846,7 @@ class AIBrain:
         if not txt or full_detail_mode:
             return txt
         if re.search(
-            r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|QUOTE_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
+            r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|QUOTE_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE|FESTIVE_SILENT)",
             txt,
             re.IGNORECASE,
         ):
@@ -2906,7 +2919,7 @@ class AIBrain:
         if not txt or "```" in txt:
             return txt
         if re.search(
-            r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|QUOTE_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
+            r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|QUOTE_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE|FESTIVE_SILENT)",
             txt,
             re.IGNORECASE,
         ):
@@ -2952,7 +2965,7 @@ class AIBrain:
         if not txt or "```" in txt or len(txt) > 380:
             return txt
         if re.search(
-            r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|QUOTE_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE)",
+            r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|QUOTE_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|PERSONAL_ALARM|IGNORE|FESTIVE_SILENT)",
             txt,
             re.IGNORECASE,
         ):
@@ -3380,7 +3393,7 @@ class AIBrain:
             }
             if generation_config:
                 ix_kwargs["generation_config"] = generation_config
-            if use_search and not str(model_name or "").lower().startswith("gemma-"):
+            if use_search and getattr(Config, "ENABLE_SEARCH_GROUNDING", False) and not str(model_name or "").lower().startswith("gemma-"):
                 ix_kwargs["tools"] = [{"type": "google_search"}]
             if timeout_s is not None and float(timeout_s) > 0:
                 ix_kwargs["timeout"] = float(timeout_s)
@@ -3399,7 +3412,12 @@ class AIBrain:
                     ix_resp = _invoke_create(ix_kwargs)
                 except Exception as cfg_err:
                     cfg_low = str(cfg_err).lower()
-                    if any(tok in cfg_low for tok in ("thinking", "temperature", "store", "tool", "google_search")) and any(
+                    if "tools" in ix_kwargs and any(
+                        tok in cfg_low for tok in ("429", "too_many_requests", "resource_exhausted", "quota", "plan and billing")
+                    ):
+                        print(f"   ⚠️ [Search Grounding] 429 with google_search on {model_name} — retrying once without search tool.")
+                        ix_resp = _invoke_create({k: v for k, v in ix_kwargs.items() if k != "tools"})
+                    elif any(tok in cfg_low for tok in ("thinking", "temperature", "store", "tool", "google_search")) and any(
                         tok in cfg_low for tok in ("400", "invalid_argument", "unsupported", "unexpected keyword")
                     ):
                         minimal_ix = {"model": model_name, "input": input_payload}
@@ -6309,7 +6327,7 @@ class AIBrain:
         audio_path=None,
         youtube_url=None,
         temperature=None,
-        use_search=True,
+        use_search=False,
         long_output=False,
         deep_work=False,
         category: str = "",
@@ -8114,6 +8132,85 @@ class AIBrain:
         finally:
             self.clear_usage_context()
 
+    _PURE_FESTIVE_PHRASES = (
+        "merry christmas", "merry xmas", "happy christmas", "happy xmas",
+        "happy new year", "hny", "happy holidays", "happy boxing day",
+        "compliments of the season", "season's greetings", "season greetings",
+        "feliz navidad", "happy yuletide", "blessed christmas", "xmas greetings",
+        "happy easter", "eid mubarak", "barka da sallah", "ramadan kareem",
+        "happy valentine", "happy val", "happy independence",
+        "happy birthday", "hbd", "happy new month", "happy new week", "happy sunday",
+    )
+
+    def is_festive_holiday_wish(self, sender: str, message: str, quote_text: str = None, is_group: bool = False) -> bool:
+        """
+        Detects pure holiday/festive/celebratory wishes (Merry Christmas, Happy Xmas,
+        Season's Greetings, Happy New Year, forwarded holiday prayers, etc.) so Udo
+        stays completely silent (no 👍, no 'Ok', no alert) and leaves the chat unread
+        for Daniel to reply manually. Real questions or plans mentioning a holiday
+        return False.
+        """
+        raw = str(message or "")
+        clean_txt = re.sub(
+            r"\[(?:Sticker|Image Attached|Photo Attached|Forwarded|Media[^\]]*)\]",
+            " ",
+            raw,
+            flags=re.IGNORECASE,
+        )
+        clean_txt = re.sub(r"\s+", " ", clean_txt).strip()
+        if not clean_txt:
+            return False
+        low = clean_txt.lower()
+        words = clean_txt.split()
+
+        # Fast path (0 API calls) for crisp pure wishes without a question mark
+        if "?" not in clean_txt and len(words) <= 10 and any(p in low for p in self._PURE_FESTIVE_PHRASES):
+            return True
+
+        # Semantic path via Decision API (handles slang, typos, Pidgin/Igbo, forwarded prayers,
+        # and distinguishes 'Merry Christmas bro, btw are we submitting tomorrow?' -> NORMAL_CHAT)
+        if hasattr(self, "decide_choice"):
+            try:
+                q_line = f"\nQuoted message: {str(quote_text)[:200]}" if quote_text else ""
+                res = self.decide_choice(
+                    text_input=f"Chat type: {'Group' if is_group else 'DM'}\nSender: {sender}\nMessage: {clean_txt[:500]}{q_line}",
+                    instructions=(
+                        "Classify whether this WhatsApp message is purely a holiday, seasonal, festive, or "
+                        "celebratory greeting/wish/blessing (e.g., Merry Christmas, Happy Xmas, Season's Greetings, "
+                        "Happy New Year, Happy Holidays, Feliz Navidad, Igbo/Pidgin/forwarded holiday prayers, "
+                        "Happy Birthday, Happy Sunday) that Daniel prefers to ignore or answer manually, "
+                        "OR normal conversation that deserves a bot reply."
+                    ),
+                    criteria={
+                        "FESTIVE_WISH": (
+                            "The message is purely a holiday, festive, seasonal, or celebratory greeting, wish, "
+                            "or forwarded prayer/blessing (e.g. Merry Christmas, Happy Xmas, Compliments of the season, "
+                            "Happy New Year, Happy Holidays, Happy Easter, Eid Mubarak, Happy Birthday, Happy Sunday/New Month, "
+                            "or festive prayer paragraphs) — even if it adds a generic holiday pleasantry like "
+                            "'hope you are enjoying the holiday?' or 'how is Christmas?'. No unrelated real task, "
+                            "logistics, or conversation question is asked."
+                        ),
+                        "NORMAL_CHAT": (
+                            "Normal everyday conversation, simple non-holiday greetings ('hi', 'yo', 'how far', 'how is school?'), "
+                            "OR a message that asks a real/substantive question, discusses logistics/plans, or only mentions "
+                            "a holiday as a topic ('Are you travelling home for Christmas?', 'Did you get home for Christmas?', "
+                            "'Merry Christmas bro, btw are we submitting the report tomorrow?')."
+                        ),
+                    },
+                    task_label="Festive Wish Check",
+                )
+                if res:
+                    choice = str(res.get("choice") or "").upper()
+                    conf = float(res.get("confidence") or 0.0)
+                    probs = res.get("probabilities") or {}
+                    p_festive = float(probs.get("FESTIVE_WISH", 0.0))
+                    return (choice == "FESTIVE_WISH" and conf >= 0.70) or p_festive >= 0.75
+            except Exception as exc:
+                print(f"   ⚠️ [Festive Wish Check] Decision fallback ({exc})")
+
+        # Fallback if Decision API unavailable
+        return "?" not in clean_txt and len(words) <= 25 and any(p in low for p in self._PURE_FESTIVE_PHRASES)
+
     def _generate_reply_core(self, chat_name, sender, message, is_must_reply, quote_text=None, image_data=None,
                              document_path=None, audio_path=None, is_group=False, group_engaged=False,
                              quoted_msg_id="", abort_check=None, silent_media_only=False, allow_lifeboat=None):
@@ -8128,12 +8225,15 @@ class AIBrain:
         if not silent_media_only and not getattr(Config, "REPLY_LITE_FALLBACK", False):
             effective_allow_lifeboat = False
 
-        # --- BANNED INPUTS ---
-        if any(b in message.lower() for b in Config.BANNED_INPUTS):
-            if is_dm:
-                return random.choice(["Ok", "👍"])
-            else:
-                return "[IGNORE]"
+        # --- BANNED INPUTS / FESTIVE WISHES (never send 'Ok' or '👍' — stay silent for manual reply) ---
+        is_admin_early = any(admin.lower() in str(sender or "").lower() for admin in Config.ADMINS)
+        if (
+            (not is_admin_early)
+            and ("?" not in str(message or ""))
+            and len(str(message or "").split()) <= 12
+            and any(b in str(message or "").lower() for b in Config.BANNED_INPUTS)
+        ):
+            return "[FESTIVE_SILENT]" if is_dm else "[IGNORE]"
 
         if message.strip() == "[Sticker]" and not is_must_reply: return "[IGNORE]"
 
@@ -9578,6 +9678,7 @@ class AIBrain:
                 document_path=document_path,
                 audio_path=pass2_audio_path,
                 youtube_url=youtube_url,
+                use_search=False,
                 long_output=is_long_output,
                 deep_work=is_coding_or_assignment,
                 category=call_category,
@@ -9683,7 +9784,7 @@ class AIBrain:
             image_data is not None
             and extracted_visual_breakdown
             and not wants_full_detail
-            and not any(tag in (reply_text or "") for tag in ("[IGNORE]", "[SILENT_ALARM]", "[PERSONAL_ALARM]", "[GAME_MANUAL_HOLD]"))
+            and not any(tag in (reply_text or "") for tag in ("[IGNORE]", "[SILENT_ALARM]", "[PERSONAL_ALARM]", "[GAME_MANUAL_HOLD]", "[FESTIVE_SILENT]"))
         ):
             rep_cur = (reply_text or "").strip()
             if is_group and not rep_cur:
@@ -9922,7 +10023,7 @@ class AIBrain:
 
             # --- HARD ROGUE / LEAKED-TAG / API-ERROR BLOCKER (0 API CALLS) ---
             if reply_text and not re.match(
-                r"^\s*\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|QUOTE_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD)\b",
+                r"^\s*\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|QUOTE_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|FESTIVE_SILENT)\b",
                 reply_text,
                 re.IGNORECASE,
             ):
@@ -9956,7 +10057,7 @@ class AIBrain:
                 reply_text
                 and not wants_full_detail
                 and not is_coding_or_assignment
-                and not re.search(r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|QUOTE_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD)", reply_text, re.IGNORECASE)
+                and not re.search(r"\[(?:CREATE_PDF|GENERATE_IMAGE|ALERT_REPLY|QUOTE_REPLY|CROSS_CHAT_SEND|SILENT_ALARM|GAME_MANUAL_HOLD|FESTIVE_SILENT)", reply_text, re.IGNORECASE)
             ):
                 from personalities import is_elder_contact
                 _chat_l = str(chat_name or "").lower()

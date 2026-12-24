@@ -1507,6 +1507,16 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         print(f"   🤫 [DM Closer] '{message[:40]}' from {sender} — letting thread end cleanly (0 API calls, no alert).")
         return "[CLOSER_SILENT]"
 
+    if (
+        (not is_super_admin)
+        and (not audio_path)
+        and (not document_path)
+        and hasattr(brain, "is_festive_holiday_wish")
+        and brain.is_festive_holiday_wish(sender, message, quote_text=quote_text, is_group=False)
+    ):
+        print(f"   🎄 [DM Festive Skip] '{str(message or '')[:50]}' from {sender} — ignoring silently (left unread for manual reply).")
+        return "[FESTIVE_SILENT]"
+
     # Bare forwarded document with NO caption/question from a non-admin (e.g. family forwarding a school result PDF)
     # -> hold unread & alert Daniel instead of burning tokens on an unsolicited multi-page report back to them.
     if (not is_super_admin) and document_path and (not vip_image) and (not audio_path):
@@ -1642,6 +1652,10 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
     if not is_super_admin and hasattr(bot, "should_abort_reply") and bot.should_abort_reply():
         print("   ✋ [DM] Owner already replied manually while Udo was thinking — stepping back quietly (no alert).")
         return "[OWNER_MANUAL_REPLY]"
+
+    if reply and "[FESTIVE_SILENT]" in reply:
+        print(f"   🎄 [DM Festive Skip] AI flagged festive/holiday message from {sender} — staying silent (left unread, no alert).")
+        return "[FESTIVE_SILENT]"
 
     if not reply or "[IGNORE]" in reply or "[GAME_MANUAL_HOLD]" in reply:
         if reply and "[GAME_MANUAL_HOLD]" in reply:

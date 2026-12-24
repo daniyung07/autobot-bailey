@@ -785,6 +785,11 @@ class Config:
     # dead quota can't pin worker threads forever; per-minute limits clear well within the default.
     REPLY_ROTATION_MAX_S = max(0.0, float(os.getenv("UDO_REPLY_ROTATION_MAX_S", "300") or 0))
     REPLY_SWEEP_PAUSE_S = max(0.5, float(os.getenv("UDO_REPLY_SWEEP_PAUSE_S", "3") or 3))
+    # Google Search Grounding has 0 quota on Gemini 3.x/4.x Free Tier (paid Tier 1+ only).
+    # Attaching tools=[{"type": "google_search"}] to free-tier keys causes instant 429 quota errors
+    # even when normal model quota is unused. Keep disabled by default; set UDO_ENABLE_SEARCH_GROUNDING=1
+    # only on billed Tier 1+ projects.
+    ENABLE_SEARCH_GROUNDING = os.getenv("UDO_ENABLE_SEARCH_GROUNDING", "0").strip() == "1"
 
     # --- PATHS ---
     DATA_DIR = os.path.abspath(os.getenv("UDO_DATA_DIR")) if os.getenv("UDO_DATA_DIR") else ""
@@ -799,8 +804,9 @@ class Config:
         "happy birthday", "hbd", "long life", "llnp", "age with grace", "age gracefully",
         "more years", "plus one", "+1", "birthday blessings", "happy womb escape",
         "happy earth strong", "more grace", "mgl",
-        "happy new year", "hny", "merry christmas", "happy christmas",
-        "happy xmas", "compliments of the season", "season's greetings",
+        "happy new year", "hny", "merry christmas", "merry xmas", "happy christmas",
+        "happy xmas", "happy boxing day", "compliments of the season", "season's greetings",
+        "season greetings", "feliz navidad", "happy yuletide", "blessed christmas", "xmas greetings",
         "happy holidays", "detty december", "see you next year",
         "happy new month", "happy sunday", "happy new week", "happy weekend",
         "tgif", "blessed week", "have a nice week",

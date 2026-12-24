@@ -26,7 +26,7 @@ def _load_pil_image_safe(image_path: str):
         return None
 
 
-def _safe_brain_call(brain, prompt: str, temperature=None, use_search=True):
+def _safe_brain_call(brain, prompt: str, temperature=None, use_search=False):
     if not hasattr(brain, "_safe_generate"):
         return None
     try:
@@ -177,7 +177,9 @@ _SPAM_MEDIA_CAPTION_RE = re.compile(
 
 _IRRELEVANT_GROUP_START_RE = re.compile(
     r"^(?:good\s*(?:morning|afternoon|evening|night)|gm|gn|happy\s+(?:new\s+month|sunday|"
-    r"birthday|weekend|friday|monday|new\s+week|valentine|christmas|easter|independence)|"
+    r"birthday|weekend|friday|monday|new\s+week|valentine|christmas|xmas|holidays?|new\s+year|"
+    r"boxing\s+day|yuletide|easter|independence)|"
+    r"merry\s+(?:christmas|xmas)|season'?s?\s+greetings|compliments\s+of\s+the\s+season|feliz\s+navidad|"
     r"hbd|amen|congrats?|congratulations|welcome|thank\s*(?:you|u)\s*(?:all|guys|everyone)?|"
     r"rip|may\s+.*soul\s+rest|god\s+bless)\b",
     re.IGNORECASE,
@@ -669,7 +671,7 @@ def get_ai_intent(brain, group_name, message, sender, quote_text=None):
                     f"so pick IRRELEVANT unless there is a strong reason to speak."
                 ),
                 criteria={
-                    "IRRELEVANT": "2-person side chats, reactions to unseen videos/view-once media, passing remarks, agreements, greetings/blessings, promos, admin notices, or anything Udo should quietly skip.",
+                    "IRRELEVANT": "2-person side chats, reactions to unseen videos/view-once media, passing remarks, agreements, greetings/blessings, Merry Christmas/Xmas/holiday/festive wishes, promos, admin notices, or anything Udo should quietly skip.",
                     "ACADEMIC": "Genuine school, exam, assignment, timetable, coding, IT, or SIWES question or useful discussion.",
                     "CHALLENGE": "Gaming talk (eFootball, FIFA, CODM), 1v1 challenge, squad lineup, or match room code.",
                     "REQUEST": "Someone asking the whole group for help, info, notes, materials, or a favor.",
@@ -741,7 +743,7 @@ def get_ai_intent(brain, group_name, message, sender, quote_text=None):
         "7. IRRELEVANT (STRONG DEFAULT) - Output IRRELEVANT for ALL of these:\n"
         "   - 2-person side exchanges or someone quoting another member's story/comment (e.g. 'I'm sure he would', 'oh how i wish it was 7k', 'I go wait for moviebox', 'you know where me come from').\n"
         "   - ANY reaction or comment about an unseen [Video Attached] or [View Once Detected] (Udo CANNOT watch videos and must NEVER chime in or ask what a video is about!).\n"
-        "   - Agreements, closing remarks, passing reactions, politics rants, generic greetings/blessings ('God bless you', 'Happy Sunday', 'HBD'), attendance/admin notices, promos/ads/broadcasts, or low-value filler.\n\n"
+        "   - Agreements, closing remarks, passing reactions, politics rants, generic greetings/blessings ('God bless you', 'Happy Sunday', 'HBD', 'Merry Christmas', 'Happy Xmas', 'Season's Greetings', 'Happy Holidays'), attendance/admin notices, promos/ads/broadcasts, or low-value filler.\n\n"
         "Output ONLY ONE word: IRRELEVANT, ACADEMIC, CHALLENGE, REQUEST, QUESTION, ROAST_BOT, ACCUSE_BOT, or BANTER."
     )
 
@@ -1337,6 +1339,15 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
     if not _passes_security_and_bans(bot, group_name, sender, message, is_mentioned):
         return None
 
+    if (
+        is_mentioned
+        and media_type not in ("audio", "image")
+        and hasattr(brain, "is_festive_holiday_wish")
+        and brain.is_festive_holiday_wish(sender, message, quote_text=quote_text, is_group=True)
+    ):
+        print(f"   🎄 [Group Festive Skip] '{group_name}' ({sender}): ignoring festive/holiday wish silently.")
+        return "[FESTIVE_SILENT]"
+
     # --- 3B. PASSIVE QUOTE-REPLY RESTRAINT (Break ping-pong loops & skip closing filler!) ---
     if is_passive_quote_reply and media_type not in ("audio", "image"):
         keep_reply, qr_reason = _should_reply_to_quote_of_me(
@@ -1448,9 +1459,12 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
                     if t_raw_noise and not is_mentioned and _is_obvious_group_noise(t_raw_noise):
                         print(f"   ⏭️ [Group Audio] Transcript was short noise/filler ('{t_raw_noise[:30]}') — skipping Pass 2.")
                         return None
-                    if t_clean and not is_mentioned and any(b in t_clean.lower() for b in Config.BANNED_INPUTS):
-                        print("   🚫 [Group Audio] Banned topic inside voice note — staying silent.")
+                    if t_clean and any(b in t_clean.lower() for b in Config.BANNED_INPUTS):
+                        print("   🚫 [Group Audio] Banned/festive topic inside voice note — staying silent.")
                         return None
+                    if t_clean and hasattr(brain, "is_festive_holiday_wish") and brain.is_festive_holiday_wish(sender, t_clean, quote_text=quote_text, is_group=True):
+                        print("   🎄 [Group Audio] Festive/holiday wish inside voice note — staying silent.")
+                        return "[FESTIVE_SILENT]"
 
             if analysis_only:
                 if t_clean:
@@ -1824,7 +1838,7 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
         if silent_media_only:
             return None
 
-        if reply and "[IGNORE]" not in reply:
+        if reply and "[IGNORE]" not in reply and "[FESTIVE_SILENT]" not in reply:
             # Realistic voice-note listen delay so Udo never replies to a 24s VN in 5s flat!
             if (
                 not is_mentioned
