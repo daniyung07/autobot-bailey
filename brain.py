@@ -1128,15 +1128,16 @@ class AIBrain:
 
         raw = ""
         try:
-            # 1. Gemma 4 Vision (0 flagship Gemini burn)
-            raw = self._generate_gemma_fallback(
-                prompt,
-                image_data=clean_img,
-                long_output=False,
-                deep_work=False,
-                category="sticker_analysis",
-                reason="sticker",
-            )
+            # 1. Gemma 4 Vision (0 flagship Gemini burn) — only if Gemma may write replies
+            if getattr(Config, "REPLY_GEMMA_FALLBACK", False):
+                raw = self._generate_gemma_fallback(
+                    prompt,
+                    image_data=clean_img,
+                    long_output=False,
+                    deep_work=False,
+                    category="sticker_analysis",
+                    reason="sticker",
+                )
             # 2. Fast Flash-Lite Lifeboat (~1-3s, 90 RPM free across 6 keys, 0 flagship burn — never stall 45s in remote sandbox!)
             if not raw:
                 raw = self._generate_emergency_lifeboat(
@@ -6426,14 +6427,19 @@ class AIBrain:
                 return "[IGNORE]"
             if audio_path or document_path or active_youtube_url:
                 return None
-            gemma_res = self._generate_gemma_fallback(
-                active_prompt,
-                image_data=image_data,
-                temperature=temperature,
-                long_output=is_heavy_turn,
-                deep_work=bool(deep_work),
-                category=category,
-            )
+            is_reply_call = str(category or "").strip().lower() in ("", "text_reply", "cached_image_followup")
+            if is_reply_call and not getattr(Config, "REPLY_GEMMA_FALLBACK", False):
+                print("   🚫 [Gemma Blocked] Gemma 4 is not allowed to write replies — skipping safety net.")
+                gemma_res = None
+            else:
+                gemma_res = self._generate_gemma_fallback(
+                    active_prompt,
+                    image_data=image_data,
+                    temperature=temperature,
+                    long_output=is_heavy_turn,
+                    deep_work=bool(deep_work),
+                    category=category,
+                )
             if gemma_res:
                 return gemma_res
             if _should_abort():
@@ -9457,7 +9463,7 @@ class AIBrain:
                 category=call_category,
                 abort_check=abort_check,
             )
-            if not reply_text:
+            if not reply_text and getattr(Config, "REPLY_GEMMA_FALLBACK", False):
                 if _owner_aborted():
                     print("   ✋ [Abort Guard] Owner replied manually while Antigravity ran — cancelling Gemma fallback.")
                     return "[IGNORE]"
@@ -9472,7 +9478,8 @@ class AIBrain:
                 )
 
         # --- LANE B: CASUAL IMAGES (BARE OR CAPTIONED) & LOW/MEDIUM-EFFORT TOKEN-HEAVY TURNS -> Gemma 4 FIRST ---
-        elif can_use_offload_lanes and (bool(image_data) or is_long_output or len(prompt) >= 24000):
+        # (Only when Gemma replies are allowed; otherwise these go straight to Main Gemini in Lane C.)
+        elif getattr(Config, "REPLY_GEMMA_FALLBACK", False) and can_use_offload_lanes and (bool(image_data) or is_long_output or len(prompt) >= 24000):
             offload_reason = "casual_image" if image_data else ("long_output" if is_long_output else "large_context")
             print(f"   🦙 [Token Offload] Routing {offload_reason} directly to Gemma 4 (preserving flagship Gemini quota)...")
             reply_text = self._generate_gemma_fallback(

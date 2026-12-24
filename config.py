@@ -775,6 +775,10 @@ class Config:
     # instead of sending weak Flash-Lite replies. Flash-Lite still powers analysis/vision/memory lanes.
     # Set UDO_REPLY_LITE_FALLBACK=1 to re-allow Flash-Lite as a last-resort reply model.
     REPLY_LITE_FALLBACK = os.getenv("UDO_REPLY_LITE_FALLBACK", "0").strip() == "1"
+    # Gemma 4 is blocked from WRITING replies (owner decision: weak, bot-like output).
+    # When flagship Gemini is exhausted Udo stays silent. Gemma may still do silent
+    # memory work (image descriptions, daily summaries). Set UDO_REPLY_GEMMA_FALLBACK=1 to re-allow.
+    REPLY_GEMMA_FALLBACK = os.getenv("UDO_REPLY_GEMMA_FALLBACK", "0").strip() == "1"
 
     # --- PATHS ---
     DATA_DIR = os.path.abspath(os.getenv("UDO_DATA_DIR")) if os.getenv("UDO_DATA_DIR") else ""
