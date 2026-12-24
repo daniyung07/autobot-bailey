@@ -234,6 +234,8 @@ const contactNameByJid = new Map();     // normalized jid -> best known display 
 const lidToPhoneMap = new Map();        // lid jid or lid digits -> normalized phone jid
 const groupMetaCache = new Map();       // groupJid -> { subject, announce, archived, fetchedAt }
 const archivedChatJids = new Set();     // normalized chat/group JIDs currently archived on WhatsApp
+let archiveSnapshotSynced = false;      // one-time full regular_low snapshot replay to backfill pre-existing archives
+let archivedSyncInFlight = false;
 const typingStateByChat = new Map();    // chatJid -> { typing: bool, updatedAt: ms, participant: string }
 let socketOnlineSinceMs = 0;
 
@@ -532,6 +534,7 @@ function loadPersistentDirectory() {
   try {
     if (!fs.existsSync(DIR_FILE)) return;
     const data = JSON.parse(fs.readFileSync(DIR_FILE, "utf8"));
+    archiveSnapshotSynced = Boolean(data?.archive_snapshot_synced_v1);
     for (const [jid, name] of Object.entries(data?.contacts || {})) {
       if (jid && name) contactNameByJid.set(jid, String(name));
     }
@@ -566,6 +569,7 @@ function scheduleSaveDirectory() {
     try {
       const payload = {
         updated_at: new Date().toISOString(),
+        archive_snapshot_synced_v1: archiveSnapshotSynced,
         contacts: Object.fromEntries(contactNameByJid.entries()),
         groups: Object.fromEntries(groupMetaCache.entries()),
         archived_chats: Array.from(archivedChatJids.values()),
@@ -2158,6 +2162,61 @@ async function refreshGroupsDirectory(sock) {
   }
 }
 
+async function syncArchivedChatsFromAppState(sock, authState, { force = false } = {}) {
+  if (!sock || shuttingDown || activeSock !== sock || !hasPairedCreds(authState?.creds)) return false;
+  if (typeof sock.resyncAppState !== "function" || !authState?.keys?.get || !authState?.keys?.set) return false;
+  if ((archiveSnapshotSynced && !force) || archivedSyncInFlight) return false;
+
+  archivedSyncInFlight = true;
+  let prevRegularLow = null;
+  let cleared = false;
+  try {
+    const existing = await authState.keys.get("app-state-sync-version", ["regular_low"]);
+    prevRegularLow = existing?.regular_low || null;
+    await authState.keys.set({ "app-state-sync-version": { regular_low: null } });
+    cleared = true;
+
+    log("🗄️ Syncing full WhatsApp archive state (regular_low snapshot)...");
+    await sock.resyncAppState(["regular_low"], false);
+
+    const after = await authState.keys.get("app-state-sync-version", ["regular_low"]);
+    const afterState = after?.regular_low || null;
+    if (!afterState || typeof afterState.version !== "number" || afterState.version <= 0) {
+      if (prevRegularLow) {
+        await authState.keys.set({ "app-state-sync-version": { regular_low: prevRegularLow } });
+      }
+      logWarn("Archived snapshot resync did not advance regular_low; restored previous cursor.");
+      return false;
+    }
+
+    archiveSnapshotSynced = true;
+    scheduleSaveDirectory();
+    const archGroupNames = [];
+    for (const jid of archivedChatJids) {
+      if (jid.endsWith("@g.us")) {
+        archGroupNames.push(groupMetaCache.get(jid)?.subject || jid);
+      }
+    }
+    log(
+      "🗄️ App-state archive sync complete: %d archived chat(s), %d archived group(s)%s",
+      archivedChatJids.size,
+      archGroupNames.length,
+      archGroupNames.length ? ` -> ${archGroupNames.join(", ")}` : ""
+    );
+    return true;
+  } catch (err) {
+    if (cleared && prevRegularLow) {
+      try {
+        await authState.keys.set({ "app-state-sync-version": { regular_low: prevRegularLow } });
+      } catch {}
+    }
+    logWarn("Archived snapshot resync failed (cursor restored): %s", err?.message || err);
+    return false;
+  } finally {
+    archivedSyncInFlight = false;
+  }
+}
+
 async function resolveLidToPhoneJid(sock, jid) {
   if (!jid || !isLidJid(jid)) return jid;
   const cached = lidToPhoneMap.get(jid);
@@ -3564,7 +3623,11 @@ async function startSocket() {
       await credsSaveQueue;
       backupAuthCreds();
       log("ONLINE as %s (%s). Auth backup saved.", ownPhoneStr || "WhatsApp", sock.user?.id || "");
-      refreshGroupsDirectory(sock).catch(() => {});
+      refreshGroupsDirectory(sock)
+        .catch(() => {})
+        .finally(() => {
+          syncArchivedChatsFromAppState(sock, state).catch(() => {});
+        });
       postToPython("/event", { type: "online", phone: ownPhoneStr, user_jid: sock.user?.id || "" }).catch(() => {});
     }
 
