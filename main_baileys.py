@@ -2696,7 +2696,18 @@ class UdoBaileysProcessor:
         live_settings = Config.get_bot_settings(db=db)
         group_profile = db.get_group_engagement(resolved_chat_jid or chat_jid, contact) if is_group else None
         total_in_batch = len(msgs_to_process)
-        for batch_idx, m in enumerate(msgs_to_process):
+        # ONE REPLY PER GROUP BURST (like a human): every message is still analysed, but once Udo has
+        # replied to one message in this burst, the rest run analysis-only. Order of consideration:
+        # direct pings (tag / quote-reply to Udo) first, then everything else — each newest -> oldest.
+        burst_reply_sent = False
+        process_order = list(enumerate(msgs_to_process))
+        if is_group and total_in_batch > 1:
+            def _burst_rank(item):
+                _i, _m = item
+                _ping = bool(_m.get("is_reply_to_me")) or bool(_m.get("mentioned_bot")) or self._has_nickname_mention(_m.get("text", ""))
+                return (0 if _ping else 1, -_i)
+            process_order.sort(key=_burst_rank)
+        for batch_idx, m in process_order:
             scheduled_event = extract_schedule_events(self.brain, m)
             if scheduled_event:
                 trigger_custom_alarm(self.bot, f"📅 Event: {scheduled_event}\nFrom: {m['sender']}")
@@ -2719,6 +2730,10 @@ class UdoBaileysProcessor:
             reply = None
             if is_group:
                 # Every message in a burst is analysed (older ones too) — owner policy, no burst skip.
+                # After Udo's one reply for this burst, the remaining messages are analysis-only.
+                burst_analysis_only = bool(burst_reply_sent)
+                if burst_analysis_only:
+                    print(f"   🧠 [Burst] Already replied once in this burst — analysing message #{batch_idx + 1}/{total_in_batch} only.")
 
                 recent_candidates = self._get_recent_group_candidates(resolved_chat_jid or chat_jid, max_age_sec=120.0)
                 group_media_meta = {
@@ -2775,7 +2790,7 @@ class UdoBaileysProcessor:
                         raw_quote_text=m.get("raw_text", m["text"]),
                         media_meta=group_media_meta,
                         freshness_probe=_freshness_probe,
-                        analysis_only=is_paused_reply,
+                        analysis_only=(is_paused_reply or burst_analysis_only),
                     )
                 finally:
                     self.brain.clear_usage_context()
@@ -2789,7 +2804,7 @@ class UdoBaileysProcessor:
                     record_activity("sys", contact, f"🚨 Held sensitive group msg from {m['sender']} silently & notified Admin")
                 elif reply == "[QUOTE_CLOSER_SKIP]":
                     print("        (Silent - Quote Closer Skipped)")
-                elif reply is None or (is_paused_reply and reply == "[PAUSED_ANALYZED]"):
+                elif reply is None or (reply == "[PAUSED_ANALYZED]" and (is_paused_reply or burst_analysis_only)):
                     if reply is None:
                         print("        (Silent - No Trigger)")
                     is_admin_sender = any(admin.lower() in m["sender"].lower() for admin in Config.ADMINS)
@@ -2797,7 +2812,8 @@ class UdoBaileysProcessor:
                     if not is_admin_sender and is_explicit_mention_m:
                         AdminNotifier.queue_notification(
                             f"📢 *Mentioned in '{contact}' by {m['sender']}*:\n\"{m['text'][:140]}\""
-                            + ("\n\n⏸️ _Auto-reply paused (analysis/sync kept active)._" if is_paused_reply else ""),
+                            + ("\n\n⏸️ _Auto-reply paused (analysis/sync kept active)._" if is_paused_reply else "")
+                            + ("\n\n🧠 _Udo already replied once in this burst — held this one for you._" if (burst_analysis_only and not is_paused_reply) else ""),
                             meta={
                                 "source_chat": contact,
                                 "source_jid": resolved_chat_jid or chat_jid,
@@ -2872,6 +2888,11 @@ class UdoBaileysProcessor:
                     record_activity("sys", "AI Brain", "Reply skipped — add Gemini API key(s) in the API Keys tab")
                 elif reply is None and getattr(self.brain, "last_error", ""):
                     record_activity("sys", "AI Brain", f"Reply failed: {self.brain.last_error[:180]}")
+
+            if is_group and reply:
+                _r = str(reply)
+                if (not _r.startswith("[")) or _r.startswith("[PDF Sent:") or _r == "[OWNER_MANUAL_REPLY]":
+                    burst_reply_sent = True
 
             if reply and not str(reply).startswith(("[", "VOICENOTE::", "VIDEO::", "VIEWONCE::")):
                 self.brain.history.backfill_history(
