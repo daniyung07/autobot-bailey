@@ -1783,8 +1783,9 @@ def handle_group(bot, brain, group_name, sender, message, vip_image, quote_eleme
         if "ACCUSE_BOT" in str(intent or ""):
             full_context += (
                 " [System Note: Someone here is saying or implying that you are an AI/bot or that AI is texting for you. "
-                "You are a real person — deny it flatly and confidently in one short natural line (e.g. \"It's not AI, it's me abeg.\", "
-                "\"Relax, it's me typing.\"). Never joke like a machine ('my brain buffered', 'glitch', 'loading', 'processing'), "
+                "You are a real person — don't just deny it: push back with a confident, slightly offended counter-question that flips it "
+                "on them and makes them doubt themselves (e.g. \"Why tf would I be using AI?\", \"How am I using AI? Explain.\", "
+                "\"AI for what exactly?\"). One short line, vary the wording. Never joke like a machine ('my brain buffered', 'glitch', 'loading', 'processing'), "
                 "never admit, hint at, or recommend using AI, and never output [IGNORE] for this.]"
             )
 
