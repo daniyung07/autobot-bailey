@@ -80,6 +80,10 @@ RECENT_ACTIVITY = deque(maxlen=50)
 ACTIVITY_LOCK = threading.Lock()
 FATAL_EVENT_FLAG = {"code": 0, "reason": ""}
 db = UdoDB()
+_saved_pause = str(db.get_state("pause_mode", "") or "").strip().lower()
+pause_mode = _saved_pause if _saved_pause in ("keyboard", "admin", "monitor") else None
+if pause_mode:
+    print(f"   ⏸️ Restored pause_mode='{pause_mode}' from database (history/DB/alerts keep syncing; auto-replies muted).")
 
 
 WAT_TZ = timezone(timedelta(hours=1))
@@ -99,8 +103,9 @@ def set_pause(state: str, method: str = "keyboard"):
     global pause_mode
     if state == "pause" and pause_mode != method:
         pause_mode = method
-        print(f"\n⏸️ PAUSED! ({method.upper()} Method) - Udo is sleeping.")
-        record_activity("sys", "System", f"Paused ({method})")
+        db.set_state("pause_mode", method)
+        print(f"\n⏸️ PAUSED! ({method.upper()} Method) - Auto-replies muted (history/DB/alerts keep syncing).")
+        record_activity("sys", "System", f"Paused ({method}) — replies muted, sync active")
         if winsound:
             try:
                 winsound.Beep(500, 200)
@@ -108,6 +113,7 @@ def set_pause(state: str, method: str = "keyboard"):
                 pass
     elif state == "resume" and (pause_mode == method or method == "monitor"):
         pause_mode = None
+        db.set_state("pause_mode", "")
         print(f"\n▶️ RESUMED! ({method.upper()} Method) - Udo is back to work.")
         record_activity("sys", "System", f"Resumed ({method})")
         if winsound:
@@ -755,8 +761,6 @@ class UdoBaileysProcessor:
         ).start()
 
     def _flush_admin_notifications_safe(self):
-        if pause_mode in ("keyboard", "monitor"):
-            return
         try:
             with self._process_lock:
                 AdminNotifier.process_notifications(self.bot)
@@ -1451,9 +1455,8 @@ class UdoBaileysProcessor:
                     )
                     if summary:
                         record_activity("sys", contact, summary)
-                    if pause_mode not in ("keyboard", "monitor"):
-                        with self._process_lock:
-                            AdminNotifier.process_notifications(self.bot)
+                    with self._process_lock:
+                        AdminNotifier.process_notifications(self.bot)
                 except Exception as bg_err:
                     print(f"   ⚠️ [Owner Media BG] Analysis failed in '{contact}': {bg_err}")
                     if hasattr(self.brain, "finish_owner_media_pending"):
@@ -2090,9 +2093,6 @@ class UdoBaileysProcessor:
                 self._processing_chat = ""
 
     def _process_batch(self, chat_jid: str, events: list):
-        if pause_mode in ("keyboard", "monitor"):
-            return
-
         first = events[0]
         is_group = bool(first.get("is_group"))
         is_restricted = bool(first.get("is_restricted_group"))
@@ -2341,6 +2341,12 @@ class UdoBaileysProcessor:
                             media_seconds=int(m.get("media_seconds") or 0),
                         ):
                             m["vo_handled_async"] = True
+
+        # Keep incoming history, Anti-Delete/Edit DB index, summaries, and View Once capture synced while paused;
+        # only suppress mark-read and auto-replies.
+        if pause_mode in ("keyboard", "monitor"):
+            print(f"   ⏸️ [Paused: {pause_mode}] Synced '{contact}' ({len(msgs_to_process)} msg) to history/DB; auto-reply muted.")
+            return
 
         # If owner manually replied AFTER this message arrived, always stop (no double-reply!).
         # If only a prior cooldown timer is still ticking, allow direct group @mentions/replies through.
@@ -3000,8 +3006,7 @@ class UdoBaileysProcessor:
 
             check_for_alarms(reply, m["sender"], m["text"], self.bot)
 
-        if pause_mode not in ("keyboard", "monitor"):
-            AdminNotifier.process_notifications(self.bot)
+        AdminNotifier.process_notifications(self.bot)
 
         self.bot.close_chat()
 

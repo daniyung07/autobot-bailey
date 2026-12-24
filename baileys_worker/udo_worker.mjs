@@ -754,6 +754,7 @@ function scheduleSaveQuoteStore() {
 const COMPANION_MODE_FILE = path.join(DATA_DIR, "companion_mode.json");
 let activeBrowserLabel = "web";
 const handledViewOnceIds = new Set();
+const extractedViewOnceIds = new Set();
 const viewOnceWireHints = new Map();
 const viewOnceFallbackTimers = new Map();
 
@@ -1319,6 +1320,17 @@ function markViewOnceHandled(id) {
   if (timer) {
     clearTimeout(timer);
     viewOnceFallbackTimers.delete(key);
+  }
+}
+
+function markViewOnceExtracted(id) {
+  const key = String(id || "").trim();
+  if (!key) return;
+  if (extractedViewOnceIds.has(key)) extractedViewOnceIds.delete(key);
+  extractedViewOnceIds.add(key);
+  if (extractedViewOnceIds.size > 500) {
+    const oldest = extractedViewOnceIds.values().next().value;
+    if (oldest) extractedViewOnceIds.delete(oldest);
   }
 }
 
@@ -4129,7 +4141,16 @@ async function startSocket() {
         let viewOncePtt = false;
         const isDecryptedViewOnce = Boolean(msg?.message && isViewOnceWrapper(msg.message));
         if (isDecryptedViewOnce || isStubViewOnce) {
-          if (rawMsgId) markViewOnceHandled(rawMsgId);
+          if (rawMsgId) {
+            if (isStubViewOnce && (handledViewOnceIds.has(rawMsgId) || extractedViewOnceIds.has(rawMsgId))) {
+              continue;
+            }
+            if (isDecryptedViewOnce && extractedViewOnceIds.has(rawMsgId)) {
+              log("Skipping duplicate View Once media payload (msgId=%s) in %s.", rawMsgId, contactName);
+              continue;
+            }
+            markViewOnceHandled(rawMsgId);
+          }
           mediaType = "viewonce";
           text = "[View Once Detected]";
           if (isStubViewOnce) {
@@ -4144,6 +4165,7 @@ async function startSocket() {
               activeBrowserLabel
             );
           } else {
+            if (rawMsgId) markViewOnceExtracted(rawMsgId);
             log(
               "Detected View Once media payload from %s in %s (msgId=%s, browser=%s) — extracting & forwarding...",
               senderName,
@@ -4196,8 +4218,11 @@ async function startSocket() {
                     ? `[View Once Forwarded: ${viewOnceInnerType || "media"}] ${viewOnceCaption}`
                     : `[View Once Forwarded: ${viewOnceInnerType || "media"}]`;
                 }
+              } else if (rawMsgId) {
+                extractedViewOnceIds.delete(rawMsgId);
               }
             } catch (voErr) {
+              if (rawMsgId && !viewOnceForwarded) extractedViewOnceIds.delete(rawMsgId);
               logWarn("View-once extract/forward failed: %s", voErr?.stack || voErr?.message || voErr);
             }
           }
