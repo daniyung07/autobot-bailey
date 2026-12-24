@@ -1115,6 +1115,7 @@ class AIBrain:
             "  * `react_and_reply` — BOTH react with a matching emoji AND send a short 2–8 word banter reply (great for funny/dramatic clapback stickers!).\n"
             "  * `ignore` — stay silent if it's just a dead-end closing sticker and replying would feel forced, OR if it is a holiday/festive greeting sticker.\n"
             "  * Holiday/festive greeting stickers (Merry Christmas, Happy Xmas, Season's Greetings, Happy New Year, Happy Holidays, Happy Easter, Eid Mubarak, Happy Birthday, etc.) MUST ALWAYS use action=\"ignore\", emoji=\"\", reply=\"\" — NEVER react with 👍 or reply.\n"
+            "  * If recent chat history shows the sender just sent an unanswered holiday/festive greeting (e.g. Merry Christmas, Happy New Year, Season's Greetings, Happy Birthday) and Daniel (Me) has NOT replied yet, ALWAYS output action=\"ignore\", emoji=\"\", reply=\"\" — NEVER react to a follow-up sticker while their holiday wish is unanswered.\n"
             f"{admin_note}"
             "- **EMOJI RULES (CRITICAL!):**\n"
             "  * **NEVER** put ❤️ on a crying, screaming, angry, roasting, dramatic, sarcastic, side-eye, shocked, or meme sticker! ❤️ is ONLY for genuinely affectionate/love/wholesome/thank-you stickers.\n"

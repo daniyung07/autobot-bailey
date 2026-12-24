@@ -1551,6 +1551,11 @@ class UdoBaileysProcessor:
                 if cd_int > 0
                 else f"{preview_bit}cancelled duplicate reply"
             )
+        if not is_group:
+            try:
+                dm_logic.clear_dm_silent_hold(contact)
+            except Exception:
+                pass
         print(f"   ✋ [Manual Reply] '{contact}': {note}")
         record_activity("sys", contact, note)
 
@@ -2878,6 +2883,8 @@ class UdoBaileysProcessor:
                     print("        (Silent - Benign DM Closer)")
                 elif reply == "[FESTIVE_SILENT]":
                     print("        (Silent - Festive/Holiday Wish Ignored)")
+                elif reply == "[Sticker Held Silent]":
+                    print("        (Silent - Sticker Held After Unanswered DM)")
                 elif reply == "[FINANCIAL_MANUAL_HOLD]":
                     record_activity("sys", contact, "💰 Held financial/account message unread for manual reply")
                 elif reply == "[VIDEO_ADMIN_HOLD]":

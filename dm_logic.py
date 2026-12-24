@@ -2,6 +2,7 @@ import os
 import re
 import time
 import random
+import threading
 try:
     import pyperclip
 except ImportError:
@@ -766,6 +767,118 @@ def _is_benign_dm_closer(message: str) -> bool:
     return True
 
 
+_DM_SILENT_HOLD_LOCK = threading.Lock()
+_DM_SILENT_HOLD_STATE = {}  # lower(contact) -> {"reason": str, "ts": float}
+
+
+def record_dm_silent_hold(contact: str, reason: str = "manual_hold"):
+    key = str(contact or "").strip().lower()
+    if not key:
+        return
+    with _DM_SILENT_HOLD_LOCK:
+        _DM_SILENT_HOLD_STATE[key] = {"reason": str(reason or "manual_hold"), "ts": time.time()}
+
+
+def clear_dm_silent_hold(contact: str):
+    key = str(contact or "").strip().lower()
+    if not key:
+        return
+    with _DM_SILENT_HOLD_LOCK:
+        _DM_SILENT_HOLD_STATE.pop(key, None)
+
+
+def _is_emoji_or_punct_only(text: str) -> bool:
+    raw = re.sub(
+        r"\[(?:Sticker|Image Attached|Photo Attached|Forwarded|Media[^\]]*)\]",
+        "",
+        str(text or ""),
+        flags=re.IGNORECASE,
+    ).strip()
+    if not raw:
+        return False
+    return not bool(re.search(r"[A-Za-z0-9]", raw))
+
+
+def _get_unanswered_dm_silent_hold(
+    contact: str,
+    brain,
+    max_age_festive: float = 7200.0,
+    max_age_hold: float = 1800.0,
+) -> str:
+    """
+    Returns the active hold reason ('festive_wish', 'manual_hold', 'ai_outage') when the
+    last real message from the DM sender is still unanswered by Daniel (Me), so follow-up
+    stickers / bare media / emojis never blow cover by reacting underneath it.
+    """
+    key = str(contact or "").strip().lower()
+    now = time.time()
+
+    def _active_mem_reason() -> str:
+        with _DM_SILENT_HOLD_LOCK:
+            entry = _DM_SILENT_HOLD_STATE.get(key)
+        if not entry:
+            return ""
+        reason = str(entry.get("reason") or "")
+        age = now - float(entry.get("ts") or 0.0)
+        ttl = max_age_festive if reason == "festive_wish" else max_age_hold
+        if age <= ttl:
+            return reason
+        return ""
+
+    raw_hist = ""
+    hist_obj = getattr(brain, "history", None)
+    if hist_obj is not None:
+        try:
+            if hasattr(hist_obj, "get_full_context"):
+                raw_hist = hist_obj.get_full_context(contact, limit=8) or ""
+            if not raw_hist and hasattr(hist_obj, "get_formatted_history"):
+                raw_hist = hist_obj.get_formatted_history(contact, limit=8) or ""
+        except Exception:
+            raw_hist = ""
+
+    if raw_hist:
+        for raw_ln in reversed(str(raw_hist).splitlines()):
+            ln = raw_ln.strip()
+            if not ln or ln.startswith("***") or ln == "No recent history.":
+                continue
+            ln_body = re.sub(r"^\[[^\]]+\]\s*", "", ln).strip()
+            if ":" not in ln_body:
+                continue
+            line_sender, line_body = ln_body.split(":", 1)
+            line_sender = line_sender.strip()
+            line_body = line_body.strip()
+            if line_sender.lower() == "system":
+                continue
+            clean_body = re.sub(r"^\[Quoting:[^\]]*\]\s*", "", line_body, flags=re.IGNORECASE).strip()
+            check_txt = re.sub(
+                r"\[(?:Sticker|Image Attached|Photo Attached|Forwarded|Media[^\]]*)\]",
+                "",
+                clean_body,
+                flags=re.IGNORECASE,
+            ).strip()
+            # Skip trailing bare stickers / uncaptioned images / emoji-only noise
+            # (the current incoming sticker/image was already backfilled before handle_dm ran).
+            if not check_txt or not re.search(r"[A-Za-z0-9]", check_txt):
+                continue
+
+            if line_sender == "Me" or line_sender.startswith("Me ["):
+                clear_dm_silent_hold(contact)
+                return ""
+
+            mem_reason = _active_mem_reason()
+            if mem_reason:
+                return mem_reason
+            if hasattr(brain, "is_festive_holiday_wish"):
+                try:
+                    if brain.is_festive_holiday_wish(line_sender, clean_body, is_group=False):
+                        return "festive_wish"
+                except Exception:
+                    pass
+            return ""
+
+    return _active_mem_reason()
+
+
 def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=None, document_path=None, audio_path=None,
               quote_id=None, quote_text=None, should_quote=False, media_seconds=0, newer_dm_probe=None, quoted_msg_id="",
               media_is_animated=False, video_path=None, media_bytes=0, view_once_file_path="", view_once_inner_type="",
@@ -907,6 +1020,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 f"👆 *Udo held silently so it never guesses or sends the wrong email/account.* Reply directly (or reply here) with the exact one you want!",
                 meta=_dm_alert_meta(_pi_clean[:160]),
             )
+            record_dm_silent_hold(contact, "manual_hold")
             return "[PERSONAL_ALARM]"
 
     # --- NEW: ADMIN DYNAMIC LOCATION UPDATE & ON-DEMAND MEDIA ANALYSIS ---
@@ -1112,6 +1226,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                     f"👆 *Udo held the chat unread.* Open your phone to drop code and play!",
                     meta=_dm_alert_meta(preview_text),
                 )
+                record_dm_silent_hold(contact, "manual_hold")
                 return "[GAME_MANUAL_HOLD]"
 
     # --- 💰 FINANCIAL / MONEY / ACCOUNT / PAYMENT SAFETY (MANUAL HOLD FOR OWNER) ---
@@ -1131,6 +1246,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             f"👆 *Udo suppressed auto-reply* (never asks for account details or quotes prices). Open WhatsApp to handle this personally!",
             meta=_dm_alert_meta(preview_text),
         )
+        record_dm_silent_hold(contact, "manual_hold")
         return "[FINANCIAL_MANUAL_HOLD]"
 
     # --- SELF-CORRECTION (EXPLICIT * TYPO ONLY) & SELF-QUOTE FOLLOW-UP NUDGE UNWRAPPING ---
@@ -1179,6 +1295,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                     f"👆 *Udo suppressed auto-reply* for your manual response.",
                     meta=_dm_alert_meta(q_body),
                 )
+                record_dm_silent_hold(contact, "manual_hold")
                 return "[FINANCIAL_MANUAL_HOLD]"
 
     # --- 2. SPECIAL MEDIA HANDLING ---
@@ -1293,6 +1410,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                     f"👆 *Udo held silently unread (no excuse sent).* Watch and reply on your phone.",
                     meta=_dm_alert_meta(),
                 )
+                if not is_super_admin:
+                    record_dm_silent_hold(contact, "manual_hold")
                 return "[VIDEO_ADMIN_HOLD]"
         else:
             why_bits = []
@@ -1315,6 +1434,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 f"👆 *Udo held silently unread (no excuse sent).* Watch and reply on your phone.",
                 meta=_dm_alert_meta(),
             )
+            if not is_super_admin:
+                record_dm_silent_hold(contact, "manual_hold")
             return "[VIDEO_ADMIN_HOLD]"
 
     if "[View Once Forwarded" in message:
@@ -1326,6 +1447,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             except Exception:
                 pass
         if vo_handled_async:
+            if not is_super_admin:
+                record_dm_silent_hold(contact, "manual_hold")
             return "[VIEWONCE_ADMIN_HOLD]"
         vo_meta = _dm_alert_meta("[View Once]")
         if vo_file:
@@ -1343,6 +1466,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             f"{status_line}",
             meta=vo_meta,
         )
+        if not is_super_admin:
+            record_dm_silent_hold(contact, "manual_hold")
         return "[VIEWONCE_ADMIN_HOLD]"
 
     if "[View Once Detected]" in message:
@@ -1358,6 +1483,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
             f"👆 *Udo held silently unread (no excuse sent).* Open on your primary phone to view and reply.",
             meta=_dm_alert_meta("[View Once]"),
         )
+        if not is_super_admin:
+            record_dm_silent_hold(contact, "manual_hold")
         return "[VIEWONCE_ADMIN_HOLD]"
 
     if "[Document Attached" in message and not Config.ENABLE_DOCUMENT_ANALYSIS_DM:
@@ -1375,6 +1502,14 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
     if "[Sticker]" in message:
         non_sticker_txt = message.replace("[Sticker]", "").strip()
         if not non_sticker_txt:
+            if not is_super_admin:
+                _hold_reason = _get_unanswered_dm_silent_hold(contact, brain)
+                if _hold_reason:
+                    print(
+                        f"   🤫 [DM Sticker Hold] Skipping sticker from {sender} "
+                        f"(unanswered {_hold_reason} above — 0 reactions, left unread)."
+                    )
+                    return "[FESTIVE_SILENT]" if _hold_reason == "festive_wish" else "[Sticker Held Silent]"
             if vip_image is not None and hasattr(brain, "analyze_sticker_and_decide"):
                 print("   🎭 Sticker detected — analyzing visual/text content via Gemma 4...")
                 stk_res = brain.analyze_sticker_and_decide(
@@ -1515,7 +1650,28 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         and brain.is_festive_holiday_wish(sender, message, quote_text=quote_text, is_group=False)
     ):
         print(f"   🎄 [DM Festive Skip] '{str(message or '')[:50]}' from {sender} — ignoring silently (left unread for manual reply).")
+        record_dm_silent_hold(contact, "festive_wish")
         return "[FESTIVE_SILENT]"
+
+    if (not is_super_admin) and (not audio_path) and (not document_path):
+        _is_bare_img_followup = (
+            vip_image is not None
+            and re.sub(
+                r"\[(?:Image Attached|Photo Attached|Sticker|Forwarded|Media[^\]]*)\]",
+                "",
+                str(message or ""),
+                flags=re.IGNORECASE,
+            ).strip()
+            == ""
+        )
+        if (_is_bare_img_followup or _is_emoji_or_punct_only(message)) and (
+            _get_unanswered_dm_silent_hold(contact, brain, max_age_festive=900.0) == "festive_wish"
+        ):
+            print(
+                f"   🎄 [DM Festive Follow-up] Skipping bare media/emoji follow-up from {sender} "
+                "after unanswered festive wish (left unread)."
+            )
+            return "[FESTIVE_SILENT]"
 
     # Bare forwarded document with NO caption/question from a non-admin (e.g. family forwarding a school result PDF)
     # -> hold unread & alert Daniel instead of burning tokens on an unsolicited multi-page report back to them.
@@ -1546,6 +1702,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 f"👆 *Udo did not auto-reply or send a PDF back.* Check it manually.",
                 meta=_dm_alert_meta(),
             )
+            record_dm_silent_hold(contact, "manual_hold")
             return "[PERSONAL_ALARM]"
 
     # --- 3.5 ADMIN-ONLY FACE MEMORY (Nexus-prime DM ONLY — never learns from groups or non-admins) ---
@@ -1655,6 +1812,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
 
     if reply and "[FESTIVE_SILENT]" in reply:
         print(f"   🎄 [DM Festive Skip] AI flagged festive/holiday message from {sender} — staying silent (left unread, no alert).")
+        if not is_super_admin:
+            record_dm_silent_hold(contact, "festive_wish")
         return "[FESTIVE_SILENT]"
 
     if not reply or "[IGNORE]" in reply or "[GAME_MANUAL_HOLD]" in reply:
@@ -1670,6 +1829,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 f"👆 *Udo held the chat unread.* Open your phone to drop code and play!",
                 meta=_dm_alert_meta(),
             )
+            if not is_super_admin:
+                record_dm_silent_hold(contact, "manual_hold")
             return "[GAME_MANUAL_HOLD]"
 
         # If a newer DM from the same contact already arrived while thinking, drop this turn silently so the newer turn handles it cleanly!
@@ -1713,6 +1874,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 f"👆 {alert_reason}",
                 meta=_dm_alert_meta(),
             )
+            record_dm_silent_hold(contact, "ai_outage")
         return None
 
     if "[SILENT_ALARM]" in reply or "[PERSONAL_ALARM]" in reply:
@@ -1736,6 +1898,8 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 f"👆 *Udo suppressed reply & kept chat unread* for your manual response.",
                 meta=_dm_alert_meta(),
             )
+        if not is_super_admin:
+            record_dm_silent_hold(contact, "manual_hold")
         return "[PERSONAL_ALARM]" if is_personal_alarm else "[SILENT_ALARM]"
 
     # --- HARD UNVERIFIED EMAIL FABRICATION BLOCKER (Never send invented/guessed emails!) ---
@@ -1761,6 +1925,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                     f"👆 *Udo suppressed this reply & marked unread* so it never sends the wrong email. Send the exact one manually!",
                     meta=_dm_alert_meta(),
                 )
+                record_dm_silent_hold(contact, "manual_hold")
                 return "[PERSONAL_ALARM]"
 
     # --- HARD VOICE-NOTE, VISUAL RECEIPT & OUTGOING CASH-PROMISE FINANCIAL GUARD ---
@@ -1782,6 +1947,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                     f"👆 *Udo suppressed auto-reply so you handle card/payment/transfer details personally!*",
                     meta=_dm_alert_meta(_vn_tr[:160]),
                 )
+                record_dm_silent_hold(contact, "manual_hold")
                 return "[SILENT_ALARM]"
 
         # A) If incoming DM photo is a bank/OPay/PalmPay/Moniepoint transfer receipt -> hold unread & alert Admin!
@@ -1806,6 +1972,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                     f"👆 *Udo held silently so you confirm the bank alert personally before replying!*",
                     meta=_dm_alert_meta(),
                 )
+                record_dm_silent_hold(contact, "manual_hold")
                 return "[SILENT_ALARM]"
 
         # B) Never allow Udo to autonomously promise sending/paying/transferring money or asking for bank/aza details
@@ -1838,6 +2005,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                 f"👆 *Udo suppressed this reply & kept chat unread* so it never promises money without your go-ahead!",
                 meta=_dm_alert_meta(),
             )
+            record_dm_silent_hold(contact, "manual_hold")
             return "[SILENT_ALARM]"
 
         # C) Real-World / Physical-Presence & Family Action Guard (semantic via Gemini Decision 2 — zero whack-a-mole regexes)
@@ -1899,6 +2067,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
                         f"👆 *Udo held this silently* instead of making up a reply. Handle it manually!",
                         meta=_dm_alert_meta(),
                     )
+                    record_dm_silent_hold(contact, "manual_hold")
                     return "[PERSONAL_ALARM]"
             except Exception as _rw_err:
                 print(f"   ⚠️ [Real-World Guard] Skipped ({_rw_err})")
@@ -2006,6 +2175,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
         delay = calculate_typing_delay(reply)
         print(f"   🤖 Generated: \"{reply[:50]}...\" (Length: {word_count} words, Quoting: {bool(target_quote_el)})")
         bot.send_msg(reply, quote_el=target_quote_el, typing_time=delay, reply_to_id=quote_id if should_quote else None, is_group=False, expected_quote_text=message if should_quote else None)
+        clear_dm_silent_hold(contact)
 
         if is_exact_location_request(message):
             header = (
