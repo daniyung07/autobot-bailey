@@ -976,7 +976,7 @@ def handle_dm(bot, brain, contact, sender, message, vip_image, quote_element=Non
     )
     if is_vip_hold and not is_super_admin:
         hold_label = "Royalty" if any(v.lower() in contact.lower() or v.lower() in sender.lower() for v in Config.DM_VIPS) else "VIP Contact"
-        print(f"   👑 VIP Manual Hold ({hold_label}): {contact} ({sender}). Suppressing auto-reply & marking unread.")
+        print(f"   👑 VIP Manual Hold ({hold_label}): {contact} ({sender}). Suppressing auto-reply (leaving chat untouched/unread, never opened).")
         if not analysis_only:
             try:
                 bot.mark_as_unread()

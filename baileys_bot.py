@@ -105,6 +105,7 @@ class BaileysMediaHandler:
         if not is_admin_chat and self.bot.should_abort_reply():
             print("   ✋ [Baileys] Aborted attachment — owner already replied manually.")
             return False
+        sent_read_ids = list(self.bot.pending_read_ids)
         payload = {
             "jid": jid,
             "file_path": os.path.abspath(file_path),
@@ -114,7 +115,7 @@ class BaileysMediaHandler:
             "reply_to_id": reply_to_id or "",
             "expected_quote_text": str(expected_quote_text or ""),
             "require_quote": bool(require_quote and reply_to_id),
-            "read_msg_ids": list(self.bot.pending_read_ids),
+            "read_msg_ids": sent_read_ids,
             "read_jid": self.bot.pending_read_jid or jid,
             "extra_jids": list(self.bot.current_extra_jids),
             "abort_if_owner_replied_after_ms": (
@@ -133,6 +134,8 @@ class BaileysMediaHandler:
             return False
         if res and res.get("ok"):
             self.bot.last_sent_msg_id = str(res.get("id") or "")
+            if sent_read_ids:
+                self.bot.read_receipts_sent_for_active_chat = True
             self.bot.pending_read_ids = []
             print(f"   📎 [Baileys] Sent attachment: {os.path.basename(file_path)}")
             self.bot._emit_activity("out", self.bot.current_contact, f"[Attachment: {os.path.basename(file_path)}]")
@@ -183,6 +186,7 @@ class BaileysBot:
         self.processed_media = set()
         self.pending_read_ids = []
         self.pending_read_jid = ""
+        self.read_receipts_sent_for_active_chat = False
         self.current_batch_received_at = 0.0
         self.current_extra_jids = []
 
@@ -372,6 +376,7 @@ class BaileysBot:
         self.is_current_chat_loaded_as_restricted = bool(is_restricted)
         self.pending_read_ids = list(pending_read_ids or [])
         self.pending_read_jid = pending_read_jid or chat_jid or ""
+        self.read_receipts_sent_for_active_chat = False
         self.current_batch_received_at = float(batch_received_at or 0.0)
         self.current_extra_jids = [j for j in (extra_jids or []) if j]
         if contact_name and chat_jid:
@@ -408,11 +413,20 @@ class BaileysBot:
         elif self.current_msg_id:
             ids = [self.current_msg_id]
         res = self._post("/read", {"jid": target, "msg_ids": ids}, timeout=8.0)
-        return bool(res and res.get("ok"))
+        ok = bool(res and res.get("ok"))
+        if ok and ids and target == self.current_jid:
+            self.read_receipts_sent_for_active_chat = True
+        return ok
 
-    def mark_as_unread(self, msg_id: str = None) -> bool:
+    def mark_as_unread(self, msg_id: str = None, force: bool = False) -> bool:
         if not self.current_jid:
             return False
+        # Never call chatModify({ markRead: false }) on a chat Udo never opened/read:
+        # clear any deferred read IDs so no blue ticks can leak later, and leave it as it arrived.
+        if not force and not getattr(self, "read_receipts_sent_for_active_chat", False):
+            self.pending_read_ids = []
+            print("   🫥 [Baileys] Left chat untouched (never read — no blue ticks sent).")
+            return True
         res = self._post(
             "/mark-unread",
             {"jid": self.current_jid, "msg_id": msg_id or self.current_msg_id or ""},
@@ -525,6 +539,7 @@ class BaileysBot:
         )
 
         timeout_sec = max(20.0, (total_typing_ms / 1000.0) + 15.0)
+        sent_read_ids = list(self.pending_read_ids)
         res = self._post(
             "/send-text",
             {
@@ -535,7 +550,7 @@ class BaileysBot:
                 "require_quote": bool(is_group and target_reply_id),
                 "typing_ms": total_typing_ms,
                 "typing_segments": typing_segments,
-                "read_msg_ids": list(self.pending_read_ids),
+                "read_msg_ids": sent_read_ids,
                 "read_jid": self.pending_read_jid or self.current_jid,
                 "extra_jids": list(self.current_extra_jids),
                 "abort_if_owner_replied_after_ms": abort_after_ms,
@@ -554,6 +569,8 @@ class BaileysBot:
             quoted_ok = bool(res.get("quoted_attached")) if "quoted_attached" in res else bool(target_reply_id)
             quote_src = str(res.get("quote_source") or "")
             self.last_quote_attached = quoted_ok
+            if sent_read_ids:
+                self.read_receipts_sent_for_active_chat = True
             self.pending_read_ids = []
             q_tag = f" [Quoted{f':{quote_src}' if quote_src else ''}]" if quoted_ok else (" [Unquoted]" if target_reply_id else "")
             print(f"   ✅ [Baileys] Sent{q_tag}: {clean_text}")
@@ -611,13 +628,14 @@ class BaileysBot:
         if not msg_id:
             msg_id = self.current_msg_id
 
+        sent_read_ids = list(self.pending_read_ids)
         res = self._post(
             "/react",
             {
                 "jid": self.current_jid,
                 "msg_id": msg_id,
                 "emoji": chosen,
-                "read_msg_ids": list(self.pending_read_ids),
+                "read_msg_ids": sent_read_ids,
                 "read_jid": self.pending_read_jid or self.current_jid,
                 "extra_jids": list(self.current_extra_jids),
                 "abort_if_owner_replied_after_ms": int(self.current_batch_received_at * 1000) if self.current_batch_received_at else 0,
@@ -629,6 +647,8 @@ class BaileysBot:
             self.pending_read_ids = []
             return False
         if res and res.get("ok"):
+            if sent_read_ids:
+                self.read_receipts_sent_for_active_chat = True
             self.pending_read_ids = []
             print(f"   👍 [Baileys] Reacted with {chosen}")
             self._emit_activity("out", self.current_contact, f"[Reacted {chosen}]")
