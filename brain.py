@@ -3863,12 +3863,24 @@ class AIBrain:
                 self._pair_cooldown_until[(key_idx, model_idx)] = now + 3600.0
                 self._stepped_down_on_503 = False
 
-    def _select_next_available_slot(self, excluded_pairs=None, invalid_keys=None, include_current=False, excluded_models=None):
+    def _select_next_available_slot(
+        self,
+        excluded_pairs=None,
+        invalid_keys=None,
+        include_current=False,
+        excluded_models=None,
+        advance_key_first: bool = False,
+        advance_both: bool = False,
+    ):
         """
-        Finds the next healthy (key_idx, model_idx) in Key-First, Model-Sweep order:
-        exhausts all models on the current key (helium -> hydrogen -> 3.8-flash -> 3.6-flash)
-        before rotating forward to the next key and repeating the loop across all keys.
-        Strictly skips any slot currently in active 429 cooldown or global 503 overload.
+        Finds the next healthy (key_idx, model_idx):
+        - `advance_both=True` (timeouts / 503 / 504 / 500 / 502 / network / 404 / interaction failures):
+          moves immediately to `(next_key, next_model)` diagonally across keys & models, then appends
+          the remaining slots so all `n_keys * n_models` pairs stay reachable.
+        - `advance_key_first=True` (429 / quota / rate limits):
+          moves immediately to the next key on the SAME model (Model-First, Key-Sweep), then sweeps
+          the remaining models across all keys.
+        - Default: Key-First, Model-Sweep starting from the current slot (used for initial pick).
         Returns (found: bool, rotated_key: bool).
         """
         excl = excluded_pairs or set()
@@ -3895,19 +3907,41 @@ class AIBrain:
                 self._stepped_down_on_503 = False
                 return True, self._switch_to_slot_locked(cur_k, 0)
 
-            # Key-First, Model-Sweep: exhaust all models on current key before rotating to next key
             ordered = []
-            for k_off in range(n_keys):
-                k = (cur_k + k_off) % n_keys
-                if k_off == 0:
-                    m_order = [cur_m] + list(range(cur_m + 1, n_models)) + list(range(0, cur_m))
-                    for m in m_order:
-                        if m == cur_m and not include_current:
-                            continue
-                        ordered.append((k, m))
-                else:
-                    for m in range(n_models):
-                        ordered.append((k, m))
+            seen = set()
+
+            def _add_slot(k_val: int, m_val: int):
+                if k_val == cur_k and m_val == cur_m and not include_current:
+                    return
+                pair = (k_val, m_val)
+                if pair not in seen:
+                    seen.add(pair)
+                    ordered.append(pair)
+
+            if advance_both:
+                for step in range(max(n_keys, n_models)):
+                    _add_slot((cur_k + 1 + step) % n_keys, (cur_m + 1 + step) % n_models)
+                for m_off in range(n_models):
+                    m = (cur_m + 1 + m_off) % n_models
+                    for k_off in range(n_keys):
+                        k = (cur_k + 1 + k_off) % n_keys
+                        _add_slot(k, m)
+            elif advance_key_first:
+                for m_off in range(n_models):
+                    m = (cur_m + m_off) % n_models
+                    for k_off in range(1, n_keys + 1):
+                        k = (cur_k + k_off) % n_keys
+                        _add_slot(k, m)
+            else:
+                for k_off in range(n_keys):
+                    k = (cur_k + k_off) % n_keys
+                    if k_off == 0:
+                        m_order = [cur_m] + list(range(cur_m + 1, n_models)) + list(range(0, cur_m))
+                        for m in m_order:
+                            _add_slot(k, m)
+                    else:
+                        for m in range(n_models):
+                            _add_slot(k, m)
 
             # Pick first completely healthy slot (cooldown == 0); if every slot is cooling down, return False immediately!
             for k, m in ordered:
@@ -3942,11 +3976,9 @@ class AIBrain:
 
     def handle_quota_or_capacity_error(self, err_msg="", excluded_pairs=None, invalid_keys=None, excluded_models=None):
         """
-        Smart Model-First, Key-Sweep rotation with strict cooldown awareness:
-        1. Records escalating cooldown for 429 / 503-504 spikes on the failed (key, model).
-        2. Selects the next healthy un-cooled slot in Model-First Key-Sweep order.
-        3. If ALL flagship (key, model) slots are currently in cooldown/overloaded, leaves them cooling
-           and returns False so the caller hands off immediately to Gemma 4 / Flash-Lite (<1ms).
+        Immediately moves off the errored key on EVERY failure:
+        - 429 / quota / rate limit -> next key, same best model (`advance_key_first=True`).
+        - timeout / 503 / 504 / 500 / 502 / network / 404 / interaction failed -> next key AND next model (`advance_both=True`).
         """
         with self._key_lock:
             failed_k = self.backup_key_index
@@ -3954,6 +3986,10 @@ class AIBrain:
         if err_msg:
             self._mark_quota_or_overload(failed_k, failed_m, err_msg)
 
+        low = str(err_msg or "").lower()
+        is_quota_429 = bool(low) and any(
+            tok in low for tok in ("429", "resource_exhausted", "quota", "rate limit", "too_many_requests", "exhausted", "403", "permission_denied")
+        )
         excl = set(excluded_pairs or ())
         excl.add((failed_k, failed_m))
         excl_models = set(excluded_models or ())
@@ -3962,11 +3998,13 @@ class AIBrain:
             invalid_keys=invalid_keys,
             include_current=False,
             excluded_models=excl_models,
+            advance_key_first=is_quota_429,
+            advance_both=(not is_quota_429),
         )
         if found:
             return rotated_key
 
-        # Every flagship (key, model) slot is actively cooling down — do NOT force-rotate into another dead 429 slot!
+        # Every flagship (key, model) slot is exhausted/cooling down for this sweep.
         return False
 
     def rotate_model(self):
@@ -6469,12 +6507,21 @@ class AIBrain:
             sweep_state["capacity"] = False
             sweep_no += 1
             self._quiet_rotation = True
+            _only_one_slot = (max(1, len(Config.ALL_KEYS)) <= 1 and len(self.available_models) <= 1)
             found_again, _ = self._select_next_available_slot(
                 excluded_pairs=exhausted_pairs,
                 invalid_keys=invalid_keys,
-                include_current=True,
+                include_current=_only_one_slot,
                 excluded_models=overloaded_models,
+                advance_key_first=(not _only_one_slot),
             )
+            if not found_again:
+                found_again, _ = self._select_next_available_slot(
+                    excluded_pairs=exhausted_pairs,
+                    invalid_keys=invalid_keys,
+                    include_current=True,
+                    excluded_models=overloaded_models,
+                )
             if not found_again:
                 return False
             if sweep_no == 2 or sweep_no % 10 == 0:
@@ -6727,13 +6774,18 @@ class AIBrain:
 
                 # Quota, rate limit, capacity spike, timeout stall, or model unavailable -> INSTANT (<1ms, 0ms sleep) rotation!
                 is_quota_429 = any(tok in e_str for tok in ("429", "resource_exhausted", "quota", "rate limit", "exhausted", "403", "permission_denied"))
-                is_global_503 = (not is_quota_429) and any(
-                    tok in e_str for tok in ("503", "504", "unavailable", "overloaded", "deadline_exceeded", "readtimeout", "timed out", "timeout")
+                is_timeout_err = (not is_quota_429) and any(
+                    tok in e_str for tok in ("timed out", "timeout", "readtimeout", "deadline_exceeded")
                 )
-                if is_quota_429 or is_global_503:
+                is_true_503 = (not is_quota_429) and (not is_timeout_err) and any(
+                    tok in e_str for tok in ("503", "504", "unavailable", "overloaded")
+                )
+                if is_quota_429 or is_timeout_err or is_true_503:
                     sweep_state["capacity"] = True
                     exhausted_pairs.add((key_idx, model_idx))
-                    if is_global_503:
+                    # Never ban a model globally on a client-side timeout; for reply calls keep every
+                    # (key, model) pair available so advance_both sweeps all keys & models cleanly.
+                    if is_true_503 and not is_reply_call:
                         overloaded_models.add(model_idx)
                     rotated_key = self.handle_quota_or_capacity_error(
                         e_str,
@@ -6745,7 +6797,7 @@ class AIBrain:
                     if sweep_no == 1:
                         err_detail = self._format_api_error(e, 420 if is_quota_429 else 220)
                         print(f"   ⚡ Error ({err_detail}) — rotated in {rot_ms:.2f}ms")
-                    if is_global_503 and len(overloaded_models) >= len(self.available_models) and not is_reply_call:
+                    if is_true_503 and len(overloaded_models) >= len(self.available_models) and not is_reply_call:
                         print("   ⚡ All main Gemini models returned global 503/504 right now — handing off immediately to Gemma 4 safety net!")
                         return _try_gemma_overflow()
                     if rotated_key or "403" in e_str or "permission_denied" in e_str:
@@ -6770,6 +6822,9 @@ class AIBrain:
                     continue
 
                 if ("disconnected" in e_str or "timeout" in e_str or "500" in e_str or
+                        "502" in e_str or "bad gateway" in e_str or "interaction failed" in e_str or
+                        "connection" in e_str or "broken pipe" in e_str or
+                        "remoteprotocolerror" in e_str or "internal error" in e_str or
                         "ssl" in e_str or "eof" in e_str or "protocol" in e_str or
                         "getaddrinfo" in e_str or "socket" in e_str or "errno" in e_str or "gaierror" in e_str):
                     network_retries += 1
